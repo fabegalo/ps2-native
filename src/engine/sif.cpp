@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <format>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include "iop_cdvd.hpp"
 #include "ps2native/bios.hpp"
@@ -55,6 +56,9 @@ void Console::sif_command(std::span<const std::uint8_t> packet) {
         throw std::runtime_error("Invalid SIF command packet length");
     const auto cid = ps2::load<std::uint32_t>(packet.data() + 8);
     const auto opt = ps2::load<std::uint32_t>(packet.data() + 12);
+    static const bool trace=std::getenv("PS2N_ENGINE_TRACE_SIF")!=nullptr;static unsigned observed=0;
+    if(trace && !(cid&0x80000000) && observed++<64){std::fprintf(stderr,"[sif-cmd-ee] cid=%08X opt=%08X tick=%llu bytes=%zu",cid,opt,static_cast<unsigned long long>(ticks),packet.size());for(std::size_t j=16;j+4<=packet.size() && j<80;j+=4)std::fprintf(stderr," %08X",ps2::load<std::uint32_t>(packet.data()+j));std::fputc('\n',stderr);}
+
     if (const auto native=sif.iop_handlers.find(cid); native!=sif.iop_handlers.end()) {
         if (sif.iop_commands.size()>=32) throw std::runtime_error("IOP SIF command queue full");
         sif.iop_commands.emplace_back(native->second,std::vector<std::uint8_t>(packet.begin(),packet.end()));
@@ -169,6 +173,9 @@ void Console::iop_send_command(std::uint32_t cid,std::uint32_t packet,std::uint3
                                std::uint32_t source,std::uint32_t destination,std::uint32_t extra) {
     if (size<16 || size>128 || (size&3) || sif.replies.size()>=32) throw std::runtime_error("Invalid/full IOP SIF command");
     const auto bytes=memory(iop_ram,packet,size);
+    static const bool trace=std::getenv("PS2N_ENGINE_TRACE_SIF")!=nullptr;static unsigned observed=0;
+    if(trace && !(cid&0x80000000) && observed++<64){std::fprintf(stderr,"[sif-cmd-iop] cid=%08X tick=%llu bytes=%u src=%08X dst=%08X extra=%u",cid,static_cast<unsigned long long>(ticks),size,source,destination,extra);for(std::size_t j=12;j+4<=bytes.size() && j<80;j+=4)std::fprintf(stderr," %08X",ps2::load<std::uint32_t>(bytes.data()+j));std::fputc('\n',stderr);}
+
     if (extra) {
         if (extra>1u<<20) throw std::runtime_error("IOP SIF extra data exceeds bound");
         const auto from=memory(iop_ram,source,extra),to=memory(ram,destination,extra);

@@ -1,6 +1,8 @@
 // CDVD register/device behavior reuses ps2-native b2959c8^ src/iop.cpp (BSD-3-Clause).
 #include "iop_cdvd.hpp"
 #include "ps2native/engine/console.hpp"
+#include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <chrono>
 namespace ps2native::engine {
@@ -159,6 +161,7 @@ void IopCdvd::complete(){
     } else if(!media && ncommand>=2){error=0x12;status=0;}
     else if(ncommand==5){const auto lba=ps2::load<std::uint32_t>(nparams.data());if(lba>=media->user_sector_count())error=0x20;else position=lba;status=0x0a;}
     else if(ncommand==2 || ncommand==4){status=0x0a;spinning=ncommand==2;}
+    if(std::getenv("PS2N_ENGINE_TRACE_CDVD"))std::fprintf(stderr,"[cdvd] N%02X done lba=%u remaining=%u error=%02X status=%02X\n",ncommand,read_lba,remaining,error,status); // diagnostic
     nparams.clear();irq|=error?1:2;if(console.iop_next_tick<console.ticks)console.iop_next_tick=console.ticks+8;
 }
 void IopCdvd::scmd(std::uint8_t cmd){

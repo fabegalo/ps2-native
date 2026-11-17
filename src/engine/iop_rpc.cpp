@@ -117,7 +117,7 @@ void Console::rpc_finish() {
         ps2::store(ram.data()+packet+16,0u);ps2::store(ram.data()+packet+24,0u);
     }
     auto& server=rpc_servers.at(p[13]);
-    if(server.completions++==0 || std::getenv("PS2N_ENGINE_TRACE"))std::fprintf(stderr,"[engine-rpc] complete sid=%08X fn=%u result=%08X tick=%llu\n",server.sid,p[8],n>=4 && result?iop_read(result,4):0,static_cast<unsigned long long>(ticks));
+    if(server.completions++==0 || std::getenv("PS2N_ENGINE_TRACE") || std::getenv("PS2N_ENGINE_TRACE_SIF"))std::fprintf(stderr,"[engine-rpc] complete sid=%08X fn=%u result=%08X tick=%llu\n",server.sid,p[8],n>=4 && result?iop_read(result,4):0,static_cast<unsigned long long>(ticks));
     iop=call.saved;sif_pump();rpc_next(call.queue);
     if(iop_reschedule)iop_schedule();
 }

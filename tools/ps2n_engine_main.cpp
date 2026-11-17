@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <format>
 #include "ps2native/io.hpp"
+void ps2n_hw_watch(uint8_t*,uint32_t,std::vector<std::pair<uintptr_t,uint32_t>>,ps2native::engine::Console*);
 void register_generated_code();
 void register_generated_vu();
 int main(int argc,char** argv) {
@@ -49,6 +50,11 @@ int main(int argc,char** argv) {
             console.record_code_word(pc,word);
         }
         register_generated_code();register_generated_vu();
+        if(const auto* watch=std::getenv("PS2N_EE_HWWATCH")){
+            char* end{};const auto address=std::strtoul(watch,&end,16);if(!*watch || *end || address>ps2::kRamSize-4 || (address&3))throw std::runtime_error("Invalid EE hardware watch address");
+            std::vector<std::pair<uintptr_t,uint32_t>> functions;for(const auto& [pc,unit]:console.aot)functions.emplace_back(reinterpret_cast<uintptr_t>(unit->function),unit->base);
+            ps2n_hw_watch(console.ram.data(),static_cast<uint32_t>(address),std::move(functions),&console);
+        }
         if (!iop_input.empty()) {
             const auto input=iop_input,output=iop_output;
             if (std::filesystem::exists(ps2native::native_io_path(output)) &&
@@ -80,6 +86,7 @@ int main(int argc,char** argv) {
             if(console.graphics_initialized && !capture.empty()){try{ps2native::engine::capture_graphics(console,capture);}catch(const std::exception& e){std::fprintf(stderr,"[frame] no failure-boundary capture: %s\n",e.what());}}
             std::fprintf(stderr,"[engine-state] ee_pc=%08X tick=%llu iop_pc=%08X gs=%d vblanks=%llu sif_ms=%08X sif_sm=%08X rpc_absent=%08X\n",console.ee.pc,static_cast<unsigned long long>(console.ticks),console.iop.pc,console.graphics_initialized,static_cast<unsigned long long>(console.graphics_frames),console.sif.msflag,console.sif.smflag,console.rpc_missing_server.value_or(0));
             std::fprintf(stderr,"[engine-counters] iop_instructions=%llu sif_started=%u sif_completed=%u\n",static_cast<unsigned long long>(console.iop_instructions),console.sif.transfer_id,console.sif.completed_id);
+            if(const auto* dump=std::getenv("PS2N_ENGINE_RAM_DUMP")){ps2native::write_file_atomically(ps2::os::path(dump),console.ram);ps2native::write_file_atomically(ps2::os::path(std::string(dump)+".iop"),console.iop_ram);} // diagnostic: EE and IOP RAM at the stop boundary
             if(std::getenv("PS2N_ENGINE_STATE_HASH"))std::fprintf(stderr,"[engine-state-hash] ee_ram=%s iop_ram=%s vu0_code=%s vu1_code=%s vu0_mem=%s vu1_mem=%s\n",ps2native::sha256_hex(console.ram).c_str(),ps2native::sha256_hex(console.iop_ram).c_str(),ps2native::sha256_hex(console.vu0_code).c_str(),ps2native::sha256_hex(console.vu1_code).c_str(),ps2native::sha256_hex(console.vu0_memory).c_str(),ps2native::sha256_hex(console.vu1_memory).c_str());
             for(const auto& [id,t]:console.threads)if(t.state!=ps2native::engine::Console::ThreadState::Dormant)
                 std::fprintf(stderr,"[engine-ee-thread] id=%u state=%u priority=%u pc=%08X wait=%u\n",id,static_cast<unsigned>(t.state),t.priority,id==console.current?console.ee.pc:t.context.pc,t.wait);

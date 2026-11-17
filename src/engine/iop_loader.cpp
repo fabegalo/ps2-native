@@ -6,6 +6,7 @@
 #include "ps2native/sha256.hpp"
 #include "ps2/os.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <map>
 #include <format>
@@ -180,6 +181,7 @@ void Console::iop_module_return() {
     const auto id=iop_threads.at(iop_current).module;auto& module=iop_modules.at(id);
     iop_threads.at(iop_current).delete_on_exit=true;module.result=static_cast<std::int32_t>(iop.gpr[2]);module.returned=true;
     module.resident=module.result==0 || module.result==2;
+    if(std::getenv("PS2N_ENGINE_STATE_HASH"))std::fprintf(stderr,"[engine-module-end] id=%u base=%08X result=%d resident=%u origin=%s\n",id,module.base,module.result,module.resident,module.origin.c_str());
     if(const auto waiter=iop_module_waiters.find(id);waiter!=iop_module_waiters.end()) {
         for(const auto& w:waiter->second){
             if(w.result)iop_write(w.result,static_cast<std::uint32_t>(module.result),4);

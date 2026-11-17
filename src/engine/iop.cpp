@@ -273,7 +273,13 @@ void Console::step_iop() {
             if(imported.second>=lib->second.exports.size())throw std::runtime_error("Missing native IOP export ordinal; HLE cannot replace a registered library");
             if(const auto version=iop_import_versions.find(slot);version!=iop_import_versions.end() && ((version->second&0xff00)!=(lib->second.version&0xff00) || (version->second&0xff)>(lib->second.version&0xff)))throw std::runtime_error("IOP import/export ABI version mismatch");
             iop.pc=lib->second.exports[imported.second];iop.branchPending=false;
-        } else iop_import(imported.first,imported.second,(iop_import_versions.contains(slot)?iop_import_versions.at(slot):0));
+        } else {
+            static const bool trace=std::getenv("PS2N_ENGINE_TRACE_IOP")!=nullptr; // diagnostic: HLE import calls and their v0
+            const auto caller=iop_current,ra=iop.gpr[31];
+            if(trace)std::fprintf(stderr,"[iop-hle] t%u %s:%u a=%08X %08X %08X %08X ra=%08X",caller,imported.first.c_str(),imported.second,iop_arg(0),iop_arg(1),iop_arg(2),iop_arg(3),ra);
+            iop_import(imported.first,imported.second,(iop_import_versions.contains(slot)?iop_import_versions.at(slot):0));
+            if(trace)std::fprintf(stderr," -> %08X%s\n",iop.gpr[2],iop_current==caller?"":" (switched)");
+        }
     }
     if (iop.pc==0xffffffe0 && iop_callback_active) {
         iop=iop_suspended; iop_active=iop_suspended_active; iop_callback_active=false;
