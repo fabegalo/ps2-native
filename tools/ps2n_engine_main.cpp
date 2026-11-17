@@ -68,6 +68,8 @@ int main(int argc,char** argv) {
         try {if(!rom0.empty())console.boot_cdvd(rom0,extended); console.run(); }
 
         catch (const ps2native::engine::MissingAotEntry& missing) {
+            std::fprintf(stderr,"[engine-aot-miss] pc=%08X ra=%08X sp=%08X thread=%u tick=%llu\n",missing.pc,console.ee.r[31].w[0],console.ee.r[29].w[0],console.current,static_cast<unsigned long long>(console.ticks));
+            if(const auto* dump=std::getenv("PS2N_ENGINE_RAM_DUMP")){ps2native::write_file_atomically(ps2::os::path(dump),console.ram);ps2native::write_file_atomically(ps2::os::path(std::string(dump)+".iop"),console.iop_ram);} // diagnostic: EE and IOP RAM at the stop boundary
             const auto base=missing.pc & ~0xffffu;
             const auto physical=base & 0x1fffffff;
             if (const auto* root=std::getenv("PS2N_ENGINE_AOT_MISSING_DIR"); root && physical<console.ram.size() && 0x10000<=console.ram.size()-physical) {
