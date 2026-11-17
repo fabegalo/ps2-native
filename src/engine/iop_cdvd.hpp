@@ -33,5 +33,6 @@ public:
     bool irq_ready() const;
     std::uint32_t irq_line() const;
     void update_dicr();
+    void dma_done(std::uint32_t dicr,unsigned bit);
 };
 }

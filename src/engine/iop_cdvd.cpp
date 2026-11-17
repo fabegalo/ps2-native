@@ -42,6 +42,8 @@ std::uint32_t IopCdvd::irq_line() const {
     return ~0u;
 }
 bool IopCdvd::irq_ready() const{return irq_line()!=~0u;}
+// A completion latches its DICR flag only while that channel interrupt is enabled (psx-spx, PCSX2 psxDmaInterrupt).
+void IopCdvd::dma_done(std::uint32_t dicr,unsigned bit){auto& value=dma.at(dicr);if(value&(1u<<(bit-8)))value|=1u<<bit;update_dicr();}
 void IopCdvd::update_dicr(){
     // Each DICR bank owns its master condition; either bank can assert the shared DMA line.
     for(const auto reg:{0x1f8010f4u,0x1f801574u}){
@@ -129,7 +131,7 @@ void IopCdvd::complete(){
             if(!(chcr&0x1000000) || !(dma.at(0x1f8010f0)&0x8000)){due=console.ticks+8;return;}
             if(madr>console.iop_ram.size()-2048 || std::uint64_t{bcr&0xffff}*(bcr>>16)<512)throw std::runtime_error(std::format("Invalid CDVD TOC DMA descriptor MADR={:08X} BCR={:08X} CHCR={:08X}",madr,bcr,chcr));
             const auto toc=dvd_toc();spinning=true;std::copy(toc.begin(),toc.end(),console.iop_ram.begin()+madr);
-            madr+=2048;bcr=0;chcr&=~0x1000000u;dma.at(0x1f8010f4)|=1u<<27;update_dicr();status=0x0a;
+            madr+=2048;bcr=0;chcr&=~0x1000000u;dma_done(0x1f8010f4,27);status=0x0a;
         }
     } else if(ncommand==6 || ncommand==8){
         auto& madr=dma.at(0x1f8010b0);auto& bcr=dma.at(0x1f8010b4);auto& chcr=dma.at(0x1f8010b8);
@@ -150,7 +152,7 @@ void IopCdvd::complete(){
                 prefix=12; // PCSX2 cooked-image profile: physical IED/CPR/EDC are not supplied by ISO.
             }
             std::span<std::uint8_t,2048> target(console.iop_ram.data()+madr+prefix,2048);media->read_sector(read_lba,target);madr+=bytes;position=++read_lba;
-            bcr-=((sector_words/words)<<16);if(!(bcr>>16)){chcr&=~0x1000000u;dma.at(0x1f8010f4)|=1u<<27;update_dicr();}
+            bcr-=((sector_words/words)<<16);if(!(bcr>>16)){chcr&=~0x1000000u;dma_done(0x1f8010f4,27);}
             if(--remaining){sector_ticks=sector_duration(medium==Medium::Dvd,nparams[9],read_lba,medium==Medium::Dvd?media->dvd_layer1_start().value_or(0):0);due=console.ticks+sector_ticks;status=6;return;}status=0x0a;
         }
         remaining=0;

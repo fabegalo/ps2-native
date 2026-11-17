@@ -114,6 +114,7 @@ public:
     std::map<std::string,std::uint32_t> iop_drivers;
     struct IopIrq {std::uint32_t function{},argument{},gp{};bool enabled{};};
     std::map<std::uint32_t,IopIrq> iop_irqs;
+    std::uint64_t iop_irq_lines{}; // intrman line enables; independent of handler registration
     bool iop_intr_enabled{true};
     void iop_native_call(std::uint32_t function,std::uint32_t argument,std::function<void(std::uint32_t)> finish);
     bool iop_services_import(const std::string& library,std::uint32_t ordinal);

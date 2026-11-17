@@ -217,6 +217,7 @@ void Console::service_interrupts() {
                 const auto live_vu0=ee.vu0;ee=saved;ee.vu0=live_vu0;
                 ee.r[4].w[0]=cause;ee.r[5].w[0]=handler.argument;
                 ee.pc=handler.function;ee.r[28].w[0]=handler.gp;ee.r[31].w[0]=0xffffffe0;
+                ee.cop0[12]=(saved.cop0[12]&~0x10001u)|2u; // handlers run at EXL with interrupts masked; restore() returns the thread Status
                 do {ee.pc &= ~ps2::kUnwind;ps2::dispatch(ee,0,0);} while((ee.pc & ~ps2::kUnwind)!=0xffffffe0);
                 account();
                 if(ee.r[2].sw[0]<0)break;

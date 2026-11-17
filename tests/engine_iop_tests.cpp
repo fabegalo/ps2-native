@@ -188,6 +188,8 @@ int main(int argc,char** argv) {
         c.advance_to(16);check(c.iop.gpr[9]==7 && c.iop.gpr[8]==0x12345678,"Load delay uses old GPR then commits");
         c.advance_to(24);check(c.iop.gpr[10]==0x12345678 && c.iop_instructions==3,"Each IOP instruction costs exactly eight shared ticks");
         c.iop_active=false;c.iop={};c.iop.pc=0x2000;c.iop.gpr[29]=0x1ef000;
+        c.ram[0x1234]=0x5a;c.iop.gpr[5]=0x80001234;c.iop.gpr[6]=0x4000;c.iop.gpr[7]=1;c.iop_import("sifcmd",23);
+        check(c.iop_read(0x4000,1)==0x5a && c.iop.gpr[2]==0,"sceSifGetOtherData copies EE RAM into IOP RAM");
         // Register an actual native command handler through the same import contract.
         c.iop.gpr[4]=0x1234;c.iop.gpr[5]=0x3000;c.iop.gpr[6]=0x6000;
         c.iop_import("sifcmd",10);

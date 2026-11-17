@@ -238,7 +238,7 @@ void Console::step_iop() {
             if(!keep){t.count=iop_timer_counter(k);t.base=ticks;t.mode=0;t.due=~0ull;iop_irqs.erase(timer_irq[k]);}
             else {t.compare=k<3?keep&65535:keep;refresh_iop_timer(k);}
         }
-        if(!keep && iop_irqs.contains(iop_irq_cause))iop_irqs.at(iop_irq_cause).enabled=false;if(iop_reschedule)iop_schedule();return;}
+        if(!keep && iop_irqs.contains(iop_irq_cause)){iop_irqs.at(iop_irq_cause).enabled=false;if(iop_irq_cause<64)iop_irq_lines&=~(1ull<<iop_irq_cause);}if(iop_reschedule)iop_schedule();return;}
     if(iop_alarm_step())return;
     if (!iop_active) return;
     if (!iop_instructions) iop_first_tick=ticks;

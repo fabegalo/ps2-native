@@ -148,13 +148,13 @@ std::vector<std::uint8_t> DiscImage::read(std::string_view path) {
     }
     return result;
 }
-// Pinned PCSX2 CDVDisoReader::FindLayer1Start: separate PVD at layer-0 volume size.
+// Pinned PCSX2 CDVDisoReader::FindLayer1Start: layer 1 starts 16 sectors before its PVD, found at the layer-0 volume size.
 std::optional<std::uint32_t> DiscImage::dvd_layer1_start(){
     if(raw_sectors())throw std::runtime_error("DVD layout requires cooked sectors");
     if(volume_sectors_==sectors_)return std::nullopt;
     std::array<std::uint8_t,2048> second{};read_sector(volume_sectors_,second);
-    if(second[0]!=1 || std::memcmp(second.data()+1,"CD001",5) || second[6]!=1 || !both32(second,80))throw std::runtime_error("DVD second-volume geometry is not established");
-    return volume_sectors_;
+    if(volume_sectors_<16 || second[0]!=1 || std::memcmp(second.data()+1,"CD001",5) || second[6]!=1 || !both32(second,80))throw std::runtime_error("DVD second-volume geometry is not established");
+    return volume_sectors_-16;
 }
 std::string DiscImage::boot_path() {
     const auto bytes=read("SYSTEM.CNF;1");

@@ -89,7 +89,7 @@ void Console::start_sio2_dma(unsigned receive){
 void Console::complete_sio2_dma(unsigned receive){
     const bool idle=!iop_work_pending();const auto base=receive?0x1f801550u:0x1f801540u;
     iop_sio2_dma_due[receive]=~0ull;cdvd->dma.at(base+8)&=~0x1000000u;
-    cdvd->dma.at(0x1f801574)|=1u<<(receive?29:28);cdvd->update_dicr();
+    cdvd->dma_done(0x1f801574,receive?29:28);
     if(idle && iop_work_pending())iop_next_tick=std::max(iop_next_tick,ticks+8);
 }
 

@@ -22,8 +22,9 @@ int main(){try{
     check(c.iop_read(0x7300,4)==1 && c.pending_iop_irq()==~0u,"DMA completion executes its original IOP interrupt handler exactly once");
     c.run_iop();check(c.iop_read(0x7300,4)==1,"Acknowledged audio DMA IRQ cannot repeat without another transfer");
     c.iop_write(0xbf90059a,0x20,2);c.iop_write(0xbf9005a8,0,2);c.iop_write(0xbf9005aa,0x6000,2);
+    // libsd order: DisableIntr/EnableIntr before RegisterIntrHandler; the line state must survive registration.
+    c.iop.gpr[4]=40;c.iop.gpr[5]=0;c.iop_import("intrman",7);c.iop.gpr[4]=40;c.iop_import("intrman",6);check(c.iop.gpr[2]==0,"EnableIntr succeeds before a handler is registered");
     c.iop.gpr[4]=40;c.iop.gpr[5]=1;c.iop.gpr[6]=0x7000;c.iop.gpr[7]=0;c.iop_import("intrman",4);
-    c.iop.gpr[4]=40;c.iop_import("intrman",6);
     check(c.iop_read(0xbf801574,4)&0x800000,"Core 1 interrupt enable belongs to DICR2");
     c.iop_write(0xbf801500,0x1000,4);c.iop_write(0xbf801504,0x10010,4);c.iop_write(0xbf801508,0x1000201,4);
     c.iop_write(0xbf801570,8,4);c.run_iop();

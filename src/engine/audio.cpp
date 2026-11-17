@@ -26,7 +26,7 @@ void Console::advance_audio(){
         if(audio->dmaBusy(core) || (events&(2u<<core)))cdvd->dma.at(base)=audio->madr(core);
         if(events&(2u<<core)){
             cdvd->dma.at(base+8)&=~0x1000000u;cdvd->dma.at(base+4)&=0xffff;
-            cdvd->dma.at(core?0x1f801574:0x1f8010f4)|=1u<<(24+(core?0:4));cdvd->update_dicr();
+            cdvd->dma_done(core?0x1f801574:0x1f8010f4,24+(core?0:4));
         }
     }
     if(idle && iop_work_pending())iop_next_tick=std::max(iop_next_tick,ticks+8);

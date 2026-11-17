@@ -192,7 +192,7 @@ int main(int argc,char** argv){try{
     auto toc=c.cdvd->dvd_toc();check(toc[0]==4 && toc[14]==1 && !c.cdvd->media->dvd_layer1_start(),"Single-volume DVD TOC derives its end from the mounted image");
     c.cdvd->media.reset();dvd.resize(48*2048);std::copy_n(dvd.begin()+16*2048,2048,dvd.begin()+24*2048);
     ps2native::write_file_atomically(scratch/"dvd.iso",dvd);c.cdvd->mount(scratch/"dvd.iso",IopCdvd::Medium::Dvd);toc=c.cdvd->dvd_toc();
-    check(c.cdvd->media->user_sector_count()==48 && c.cdvd->media->dvd_layer1_start()==24 && toc[0]==0x24 && toc[14]==0x21 && toc[21]==3 && toc[23]==23,"Second PVD establishes logical DVD9 geometry without truncating physical sectors");
+    check(c.cdvd->media->user_sector_count()==48 && c.cdvd->media->dvd_layer1_start()==8 && toc[0]==0x24 && toc[14]==0x21 && toc[21]==3 && toc[23]==7,"Layer 1 starts 16 sectors before its PVD (PCSX2 FindLayer1Start); second PVD establishes logical DVD9 geometry without truncating physical sectors");
     std::array<std::uint8_t,2048> layer_sector{};c.cdvd->media->read_sector(24,layer_sector);check(layer_sector[0]==1 && layer_sector[1]=='C',"Second-volume sectors come from the original image");
     c.cdvd->dma.at(0x1f8010b0)=0x100000;c.cdvd->dma.at(0x1f8010b4)=0x810004;c.cdvd->dma.at(0x1f8010b8)=0x1000000;c.cdvd->dma.at(0x1f8010f0)=0x8000;
     c.cdvd->write(0x1f402005,0,1);const auto toc_start=c.ticks;c.cdvd->write(0x1f402004,9,1);
@@ -202,7 +202,7 @@ int main(int argc,char** argv){try{
     c.cdvd->write(0x1f402006,0x8c,1);for(const auto byte:std::array<std::uint8_t,11>{24,0,0,0,1,0,0,0,20,0x83,0})c.cdvd->write(0x1f402005,byte,1);
     c.cdvd->write(0x1f402004,8,1);const auto dvd_due=c.cdvd->due;c.advance_to(dvd_due-1);
     check(c.iop_read(0x110000,4)==0 && !c.cdvd->irq,"DVD payload and framing cannot arrive before the seek/sector deadline");
-    c.advance_to(dvd_due);check(c.iop_read(0x110000,4)==0x00000321 && std::equal(layer_sector.begin(),layer_sector.end(),c.iop_ram.begin()+0x11000c) && c.cdvd->dma.at(0x1f8010b0)==0x110810 && c.cdvd->irq==2,"DVD9 second-volume DMA uses the computed layer address and exact mounted payload");
+    c.advance_to(dvd_due);check(c.iop_read(0x110000,4)==0x10000321 && std::equal(layer_sector.begin(),layer_sector.end(),c.iop_ram.begin()+0x11000c) && c.cdvd->dma.at(0x1f8010b0)==0x110810 && c.cdvd->irq==2,"DVD9 second-volume DMA uses the computed layer address and exact mounted payload");
     c.cdvd->write(0x1f402006,0x80,1);
     c.cdvd->irq=0;c.cdvd->dma.at(0x1f8010f0)=0;c.cdvd->dma.at(0x1f8010f4)=0;
     c.cdvd->media.reset();dvd[24*2048]=0;ps2native::write_file_atomically(scratch/"dvd.iso",dvd);c.cdvd->mount(scratch/"dvd.iso",IopCdvd::Medium::Dvd);
@@ -238,7 +238,10 @@ int main(int argc,char** argv){try{
     check(c.iop_read(0x1000,4)==0 && due>c.ticks+8,"CDVD read waits for its scheduled seek/sector transfer");
     c.advance_to(due);check(c.iop_read(0x1000,4)==0x30444301 && c.iop_read(0x1004,2)==0x3130,"Mounted media sector bytes reach actual IOP RAM");
     check(c.cdvd->dma.at(0x1f8010b0)==0x1800 && !(c.cdvd->dma.at(0x1f8010b8)&0x1000000) && c.cdvd->irq==2,"CDVD DMA advances and completes before its IRQ");
-    check(c.iop_read(0x1f8010f4,4)&(1u<<27),"DMA3 completion sets its shared controller flag");
+    check(!(c.iop_read(0x1f8010f4,4)&(1u<<27)),"DMA3 completion with its interrupt disabled cannot latch a stale flag");
+    c.cdvd->write(0x1f8010f4,1u<<19,4);c.cdvd->write(0x1f8010b0,0x1000,4);c.cdvd->write(0x1f8010b4,0x40080,4);c.cdvd->write(0x1f8010b8,0x1000200,4);
+    for(const auto byte:params)c.cdvd->write(0x1f402005,byte,1);
+    c.cdvd->write(0x1f402008,0xff,1);c.cdvd->write(0x1f402004,6,1);c.advance_to(c.cdvd->due);check(c.iop_read(0x1f8010f4,4)&(1u<<27),"DMA3 completion sets its enabled shared controller flag");
     c.cdvd->write(0x1f402008,0xff,1);
     c.cdvd->write(0x1f8010b0,0x3000,4);c.cdvd->write(0x1f8010b4,0x80080,4);c.cdvd->write(0x1f8010b8,0x1000200,4);
     const std::uint8_t cav_params[]={16,0,0,0,2,0,0,0,5,0x85,0};for(const auto byte:cav_params)c.cdvd->write(0x1f402005,byte,1);
@@ -269,6 +272,7 @@ int main(int argc,char** argv){try{
     std::vector<std::uint8_t> elf(88);const auto w=[&](unsigned at,std::uint32_t value){ps2::store(elf.data()+at,value);};const auto h=[&](unsigned at,std::uint16_t value){ps2::store(elf.data()+at,value);};
     w(0,0x464c457f);elf[4]=elf[5]=elf[6]=1;h(16,2);h(18,8);w(20,1);w(24,0x100000);w(28,52);h(40,52);h(42,32);h(44,1);w(52,1);w(56,84);w(60,0x100000);w(68,4);w(72,4);w(76,5);w(80,4);
     ps2native::write_file_atomically(scratch/"reset.elf",elf);c.load(scratch/"reset.elf");
+    check(c.ee.cop0[12]==0x70010C01,"ELF entry runs as a user thread with interrupts enabled (Status.IE/EIE)");
     check(c.rpc_servers.empty() && c.rpc_calls.empty() && c.rpc_queues.empty() && c.sif.replies.empty() && c.iop_modules.empty() && c.iop_allocations.empty(),"Reset retires modules, allocations, RPC requests and responses together");
     check(c.cdvd->due==~0ull && !c.cdvd->irq && c.cdvd->read(0x1f40200f,1)==0x12,"Reset cancels CDVD work while retaining the original mounted disc");
     check(ps2native::read_file(scratch/"disc.bin")==iso,"Reads and reset preserve the original media bytes");

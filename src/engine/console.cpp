@@ -80,7 +80,7 @@ void Console::reset_iop() {
     iop_current=0; iop_next_thread=1; iop_next_object=1; iop_dispatch_depth=0; iop_order=0; iop_reschedule=false;iop_module_returned=false;
     {auto mounted=std::move(cdvd->media);const auto medium=cdvd->medium;const auto* hardware=cdvd->hardware;const auto rtc=cdvd->rtc_epoch;cdvd=std::make_unique<IopCdvd>(*this);cdvd->media=std::move(mounted);cdvd->medium=medium;cdvd->hardware=hardware;cdvd->rtc_epoch=rtc;if(cdvd->media)cdvd->status=0x0a;}
     iop_irq_active=false;
-    iop_native_calls.clear();iop_drivers.clear();iop_irqs.clear();iop_intr_enabled=true;
+    iop_native_calls.clear();iop_drivers.clear();iop_irqs.clear();iop_irq_lines=0;iop_intr_enabled=true;
     rpc_missing_server.reset();
     rpc_servers.clear();rpc_queues.clear();rpc_calls.clear();
     iop_modules.clear();iop_libraries.clear();iop_allocations.clear();
@@ -118,6 +118,7 @@ void Console::load(const std::filesystem::path& path) {
     ps2::g_live_tlb_enabled=false;
     initialize_sif();
     ee.pc = elf.entry;
+    ee.cop0[12] = 0x70010C01; // ExecPS2 user Status: COP0-2 usable, EIE, INTC/DMAC lines, IE (as the pinned MIT kernel)
     ee.vu0.vf[0].w[3]=0x3f800000;
     ee.budget = 100000;
     ee.r[29].w[0] = ps2::kRamSize - 4096;
@@ -583,7 +584,7 @@ void syscall(Cpu& c, std::uint32_t pc) {
     case 0x20: {
         (void)mapped(a0,36);
         const auto entry = ld32(a0 + 4), stack = ld32(a0 + 8), size = ld32(a0 + 12), gp = ld32(a0 + 16), priority = ld32(a0 + 20);
-        if (!s.aot.contains(entry) || stack > kRamSize || size > kRamSize - stack || size < context_reserve || priority < 1 || priority > 127) {
+        if (!s.aot.contains(entry) || stack > kRamSize || size > kRamSize - stack || size < context_reserve || priority > 127) { // 0 is the highest valid EE priority
             if (std::getenv("PS2N_ENGINE_TRACE")) std::fprintf(stderr,"[thread] rejected entry=%08X aot=%d stack=%08X size=%08X priority=%u\n",entry,s.aot.contains(entry),stack,size,priority);
             result = -1; break;
         }

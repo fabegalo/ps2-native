@@ -16,7 +16,7 @@ static std::int64_t syscall(Console& s, std::uint32_t n, std::uint32_t a=0, std:
     ps2::syscall(s.ee, 0x1000);
     return s.ee.r[2].sd[0];
 }
-static void irq(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::st32(0x9800,c.r[4].w[0]);ps2::st32(0x9804,c.r[5].w[0]);c.vu0.vf[2].w[0]=77;c.r[2].sw[0]=-1;c.pc=c.r[31].w[0];}
+static void irq(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::st32(0x9808,c.cop0[12]);ps2::st32(0x9800,c.r[4].w[0]);ps2::st32(0x9804,c.r[5].w[0]);c.vu0.vf[2].w[0]=77;c.r[2].sw[0]=-1;c.pc=c.r[31].w[0];}
 static void syscall_clobber(ps2::Cpu& c,std::uint32_t,std::uint32_t){const auto target=c.r[31].w[0];c.r[2].w[0]=456;c.r[4].w[0]=0xdead;c.r[28].w[0]=0xdead;c.r[29].w[0]=0;c.hi.w[0]=0;c.lo.w[0]=0;c.sa=0;c.pc=target;}
 static void unit(ps2::Cpu& c, std::uint32_t, std::uint32_t) { c.r[2].w[0] = 123; c.pc = c.r[31].w[0]; }
 int main(int argc,char** argv) {
@@ -93,12 +93,12 @@ int main(int argc,char** argv) {
         rejects([&] { syscall(s,0xff); });
         require(syscall(s,0x7c,1)==-1 && syscall(s,0x7c,3)==-1 && s.sif.replies.empty(),"Absent DECI2 transport fails without fabricating debugger completion");
         static const ps2::UnitInfo irq_units[]={{0x1010,4,irq,entries}};ps2::register_units(irq_units,1);
-        s.ee.pc=0x1234;s.ee.cop0[12]|=0x10000;s.ee.r[6].sw[0]=-1;s.ee.r[7].w[0]=0x12345678;
+        s.ee.pc=0x1234;s.ee.cop0[12]=0x70010C01;s.ee.r[6].sw[0]=-1;s.ee.r[7].w[0]=0x12345678;
         const auto irq_id=syscall(s,0x10,2,0x1010);
         s.intc_mask=4;s.intc_status=4;
         require(s.interrupt_ready(),"Graphics INTC shares original EE handler delivery");
         s.service_interrupts();
-        require(ps2::ld32(0x9800)==2 && ps2::ld32(0x9804)==0x12345678 && !s.intc_status && s.ee.pc==0x1234 && s.ee.vu0.vf[2].w[0]==77,"Interrupt arguments, acknowledgement, continuation and shared VU0 state survive callback");
+        require(ps2::ld32(0x9800)==2 && ps2::ld32(0x9804)==0x12345678 && !s.intc_status && s.ee.pc==0x1234 && s.ee.vu0.vf[2].w[0]==77 && ps2::ld32(0x9808)==0x70000C02 && s.ee.cop0[12]==0x70010C01,"Interrupt Status (EXL, IE/EIE masked), arguments, acknowledgement, continuation and shared VU0 state survive callback");
         syscall(s,0x11,2,irq_id);s.intc_mask=0;s.ee.cop0[12]=0;
         s.record_code_word(0x1000,0xabcdef01);
         syscall(s,0x64);
@@ -149,6 +149,9 @@ int main(int argc,char** argv) {
         ps2::st32(0x5010,0x1234); ps2::st32(0x5014,48);
         const auto thread = syscall(s,0x20,0x5000);
         require(thread > 0 && s.threads.at(thread).entry == 0x1000, "CreateThread consumes PS2SDK ABI");
+        ps2::st32(0x5014,0);const auto highest=syscall(s,0x20,0x5000);
+        require(highest > 0 && s.threads.at(highest).priority==0 && s.threads.erase(highest),"CreateThread accepts priority 0, the highest EE priority");
+        ps2::st32(0x5014,128);require(syscall(s,0x20,0x5000)==-1,"CreateThread rejects priorities outside 0..127");ps2::st32(0x5014,48);
         ps2::st32(0x6230,0x12345678);
         require(syscall(s,0x30,thread,0x6200)==16 && ps2::ld32(0x6204)==0x1000 && ps2::ld32(0x6208)==0x10000 && ps2::ld32(0x6214)==48 && ps2::ld32(0x6230)==0x12345678,"Dormant thread status uses the complete bounded ABI");
         require(syscall(s,0x29,thread,0)==-1 && s.threads.at(thread).priority==48,"Dormant threads reject priority changes without modifying metadata");

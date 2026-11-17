@@ -33,6 +33,11 @@ bool Console::iop_rpc_import(const std::string& library,std::uint32_t ordinal) {
         rpc_servers.emplace(a,server);std::fprintf(stderr,"[engine-rpc] register sid=%08X handler=%08X queue=%08X thread=%u\n",b,server.function,queue,rpc_queues.at(queue).thread);
         iop.gpr[2]=0;return true;
     }
+    if(ordinal==23){ // sceSifGetOtherData(rd,ee_src,iop_dst,size,mode): EE->IOP SIF DMA, completed synchronously as exoteric33.
+        const auto src=b&0x1fffffffu,dst=iop_arg(2)&0x1fffffu,size=iop_arg(3);
+        if(size>ram.size() || src>ram.size()-size || size>iop_ram.size()-dst)throw std::runtime_error("sceSifGetOtherData outside EE/IOP RAM");
+        std::memcpy(iop_ram.data()+dst,ram.data()+src,size);iop.gpr[2]=0;return true;
+    }
     if(ordinal==22){rpc_next(a);return true;}
     if(ordinal==24){
         const auto found=rpc_servers.find(a);if(found==rpc_servers.end()){iop.gpr[2]=0;return true;}
