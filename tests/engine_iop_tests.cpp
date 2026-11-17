@@ -24,6 +24,7 @@ int main(int argc,char** argv) {
         const auto low=c.iop_allocate(0x70000),high=c.iop_allocate(0x11adf8,true);
         check(low==0x10000 && high>=low+0x70000 && high+0x11ae00==0x1d0000,"Top and bottom allocations share one non-overlapping RAM reservation map");
         check(!c.iop_allocate(0x1c0001),"Oversized IOP allocation cannot wrap");
+        {const auto a=c.iop_allocate(0x10),b=c.iop_allocate(0x10);check(b==a+0x100 && !(a&0xff),"IOP sysmem allocates whole 256-byte blocks");c.iop_release(b);c.iop_release(a);}
         c.iop_release(high);check(c.iop_allocate(0x11adf8,true)==high,"Released top memory is reused without relocating live reservations");c.iop_release(high);c.iop_release(low);
 
         if(argc==2 && std::string_view(argv[1])=="--irq-bench"){

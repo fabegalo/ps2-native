@@ -43,9 +43,9 @@ std::uint32_t Console::load_iop(std::span<const std::uint8_t> file,std::string o
     const auto whole=std::max<std::uint64_t>(size,std::uint64_t{word(info+12)}+word(info+16)+word(info+20));
     if (whole>0x180000) throw std::runtime_error("IRX memory size overflows module arena");
     size=static_cast<std::uint32_t>(whole);
-    const auto reserved=(size+15)&~15u;
+    const auto reserved=(size+255)&~255u; // sysmem hands out 256-byte blocks; IRX .bss alignment may exceed memsz (SMPD_IOP).
     for(const auto& [at,bytes]:iop_allocations){if(reserved<=at-base)break;base=std::max(base,at+bytes);}
-    base=(base+15)&~15u;
+    base=(base+255)&~255u;
     if (base>=0x180000 || size>0x180000-base || word(info+4)>=size || word(info+8)>0x1fffff-base)
         throw std::runtime_error("IRX outside IOP module/stack/service boundaries");
     std::vector<std::uint8_t> image(size);
@@ -107,7 +107,7 @@ std::uint32_t Console::load_iop(std::span<const std::uint8_t> file,std::string o
     thread.context.pc=thread.entry;thread.context.gpr[28]=thread.gp;thread.context.gpr[29]=stack+stack_size-16;thread.context.gpr[31]=0xfffffff0;
     std::copy(image.begin(),image.end(),iop_ram.begin()+base);
     iop_import_versions.insert(versions.begin(),versions.end());
-    iop_imports.insert(imports.begin(),imports.end());iop_allocations[base]=(size+15)&~15u;iop_heap_top=std::max(iop_heap_top,base+size);
+    iop_imports.insert(imports.begin(),imports.end());iop_allocations[base]=reserved;iop_heap_top=std::max(iop_heap_top,base+size);
     iop_modules.emplace(id,IopModule{base,size,thread.entry,thread.gp,id,std::move(origin)});
     iop_threads.emplace(id,thread);iop_module_returned=false;iop_reschedule=true;
     if(!iop_active){iop_schedule();iop_next_tick=now()+8;}
@@ -157,7 +157,7 @@ void Console::boot_cdvd(const std::filesystem::path& path,bool extended) {
 }
 std::uint32_t Console::iop_allocate(std::uint32_t bytes,bool from_top) {
     constexpr auto first=0x10000u,limit=0x1d0000u;
-    if(!bytes || bytes>limit-first)return 0;bytes=(bytes+15)&~15u;auto base=first;
+    if(!bytes || bytes>limit-first)return 0;bytes=(bytes+255)&~255u;auto base=first;
     if(from_top){
         auto end=limit;
         for(auto it=iop_allocations.rbegin();it!=iop_allocations.rend();++it){
