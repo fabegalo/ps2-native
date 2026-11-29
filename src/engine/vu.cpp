@@ -26,7 +26,7 @@ void Console::start_vu(unsigned n,std::uint32_t address) {
     v.unit={&r,n ? vu1_code.data() : vu0_code.data(),n ? vu1_memory.data() : vu0_memory.data(),
         n ? 16383u : 4095u,n ? 1024u : 256u,top,itop,n,&v.pipe};
     v.pc=address&v.unit.code_mask;v.entry=v.pc;v.npc=(v.pc+8)&v.unit.code_mask;
-    v.busy=true;v.next_tick=ticks+1;v.pipe.start(r);vu_selected[n]=nullptr;
+    v.busy=true;v.next_tick=ticks+1;v.pipe.start(r);v.q_reach_valid=false;vu_selected[n]=nullptr;
     for(auto* program:vu_programs)if(program->unit==n && std::equal(program->image,program->image+program->bytes,v.unit.code)) {vu_selected[n]=program;break;}
 }
 void Console::step_vu(unsigned n) {
@@ -54,7 +54,7 @@ void Console::step_vu(unsigned n) {
     if(v.busy) {
         const auto lo=ps2::load<std::uint32_t>(u.code+v.pc),hi=ps2::load<std::uint32_t>(u.code+v.pc+4);
         const auto use=ps2::vu::vf_use(lo,hi);
-        const auto issue=ps2::vu::issue_cycle(use,v.pipe.t+1,v.vf_ready,v.vi_ready,v.pipe.q_ready);
+        const auto issue=ps2::vu::issue_cycle(use,v.pipe.t+1,v.vf_ready,v.vi_ready,v.pipe.q_ready,v.pipe.p_ready);
         v.next_tick=ticks+issue-v.pipe.t;
     }
 }

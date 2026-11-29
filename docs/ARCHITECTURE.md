@@ -86,7 +86,7 @@ data and stalls at matched boundaries, interleaving real IOP stores and EE memor
 they also reject changed code and preserve pending loads across IOP context switches.
 
 **Graphics decision approved 16/11/2026: prefer isolated exoteric33 compute GS.**
-The maintainer selected MIT exoteric33 GS at the existing `a50471a` pin after comparison:
+The maintainer selected MIT exoteric33 GS at the existing `a50471a` pin after comparison (updated 2026-11-29 to upstream `998cbc1`; its depth round trip and deferred PATH1 signals need the runtime's drawing/vector threads, so they stay off in the single-threaded Console):
 
 | Candidate | Evidence and tradeoff |
 | --- | --- |

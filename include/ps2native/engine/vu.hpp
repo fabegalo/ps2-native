@@ -8,6 +8,8 @@ struct VuExecution {
     vu_detail::BranchView branch{};
     std::uint32_t vf_ready[32][4]{},vi_ready[16]{};
     std::uint32_t pc{},npc{},entry{},cmsar{};
+    std::vector<std::uint32_t> q_reach;  // pairs reachable from entry, for Q read decisions; filled on the first one of a run
+    bool q_reach_valid{};
     std::uint64_t next_tick{},pairs{},aot_pairs{},interpreted_pairs{};
     bool busy{},ending{},reported{};
 };
@@ -24,10 +26,12 @@ PS2_VU_INLINE void execute_vu_pair(VuExecution& v,std::uint32_t lo,std::uint32_t
     auto& u=v.unit;auto& r=*u.regs;
     if(hi&0x18000000u) throw std::runtime_error("VU D/T interrupt delivery is not integrated");
     const auto use=ps2::vu::vf_use(lo,hi);
-    v.pipe.t=ps2::vu::issue_cycle(use,v.pipe.t+1,v.vf_ready,v.vi_ready,v.pipe.q_ready);
+    v.pipe.t=ps2::vu::issue_cycle(use,v.pipe.t+1,v.vf_ready,v.vi_ready,v.pipe.q_ready,v.pipe.p_ready);
+    if(use.p_set)v.pipe.p_ready=v.pipe.t+use.p_set;
     ps2::vu::retire(use,v.pipe.t,v.vf_ready,v.vi_ready);
     if(v.pipe.q_pending && ps2::vu::reads_q(hi)) {
-        const auto kind=ps2::vu::q_read_kind(u.code,u.code_mask,v.pc);
+        if(!v.q_reach_valid){v.q_reach=ps2::vu::reachable(u.code,u.code_mask,v.entry);v.q_reach_valid=true;}
+        const auto kind=ps2::vu::q_read_kind(u.code,u.code_mask,v.q_reach,v.entry,v.pc);
         if(kind==ps2::vu::kQNew)v.pipe.flush_q(r);
         else if(kind==ps2::vu::kQDynamic)v.pipe.sync_q(r);
     }

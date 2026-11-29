@@ -16,6 +16,8 @@ std::uint64_t scheduled_at(int kind){auto& c=ps2native::engine::active_console()
 void schedule(int kind,std::uint64_t at,std::function<void()> action){ps2native::engine::active_console().graphics_events[kind]={at,[action=std::move(action)]{ps2::gs::gpu::wait_idle();action();}};}
 std::uint32_t video_options(){return ps2native::engine::active_console().host_video_options;}
 void set_video_options(std::uint32_t value){ps2native::engine::active_console().host_video_options=value;}
+std::uint32_t video_scale(){return ps2native::engine::active_console().host_video_scale;}
+void set_video_scale(std::uint32_t value){ps2native::engine::active_console().host_video_scale=value;}
 }
 namespace ps2::gs {
 State& state_registers(){return ps2native::engine::active_console().gs_state;}

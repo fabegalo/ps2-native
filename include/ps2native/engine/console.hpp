@@ -202,7 +202,7 @@ public:
     ps2::gs::State gs_state{};
     std::vector<std::uint8_t> gs_vram=std::vector<std::uint8_t>(4u<<20);
     ps2::GsHostOptions gs_options{};
-    std::uint32_t gs_crt_mode{},host_video_options{};
+    std::uint32_t gs_crt_mode{},host_video_options{},host_video_scale{1};
     std::uint64_t graphics_frames{};
     std::uint32_t gs_finish_pending{},gs_finish_queued{};
     bool gs_odd_field{};
