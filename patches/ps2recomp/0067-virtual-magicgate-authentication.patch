@@ -1,16 +1,20 @@
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index 90a8403426ed50d882435f350a0678cc618b9ec9..50be848a305a72f2f225579e0e39948e3f9aceea 100644
 --- a/ps2xIOP/CMakeLists.txt
 +++ b/ps2xIOP/CMakeLists.txt
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ add_library(ps2_iop STATIC
      src/emulator/iop_emulator.cpp
      src/emulator/core/iop_cpu.cpp
      src/emulator/core/iop_kernel.cpp
 +    src/emulator/core/iop_magicgate.cpp
      src/emulator/core/iop_memory.cpp
-     src/emulator/services/iop_module_loader.cpp
-     src/emulator/services/iop_aot_registry.cpp
+     src/emulator/core/iop_sio2.cpp
+     src/emulator/core/iop_spu2.cpp
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index 57b572cbefe9c24e339bc27fa0d51d478d91fa24..310f6a1b53280210519833ea21178ff351eaff8e 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
-@@ -67,6 +67,9 @@
+@@ -67,6 +67,9 @@ namespace ps2x::iop
          virtual bool writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return false; }
          virtual bool eraseMemoryCard(int port, uint32_t page) { return false; }
          virtual bool flushMemoryCard(int port) { return false; }
@@ -20,339 +24,9 @@
  
          virtual bool readGuest(uint32_t address, void *destination, size_t size) const = 0;
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -1,12 +1,14 @@
- #pragma once
- 
- #include "ps2x/iop/iop_host.h"
-+#include "iop_magicgate.h"
- #include <cstddef>
- #include <cstdint>
- #include <array>
- #include <deque>
- #include <optional>
- #include <span>
-+#include <stdexcept>
- #include <string>
- #include <unordered_map>
- #include <vector>
-@@ -46,6 +48,10 @@
-         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
-         void attachHost(IopHost* host) { m_host = host; }
-         bool completeSio2Dma(int irq);
-+        bool applyScmd(uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output) {
-+            if(!m_host) throw std::runtime_error("CDVD SCMD requires a host adapter");
-+            return m_magicGate.mecha(*m_host,command,input,output);
-+        }
-         uint32_t advanceSpu2();
-         uint64_t nextSpu2Event() const;
- 
-@@ -95,6 +101,7 @@
-             bool config = false;
-             std::array<uint8_t, 6> motors{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-         };
-+        IopMagicGate m_magicGate;
-         IopHost* m_host = nullptr;
-         std::array<SerialPad, 2> m_serialPads{};
-         struct SerialCard {
---- a/ps2xIOP/src/emulator/core/iop_memory.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -34,6 +34,7 @@
-             for (int port = 0; port < 2; ++port) m_host->setPadRumble(port, 0, 0, 0);
-         m_serialPads = {};
-         m_serialCards = {};
-+        m_magicGate.reset();
-         m_sio2Commands = {};
-         m_sio2Input.clear();
-         m_sio2Output.clear();
-@@ -478,18 +479,33 @@
-         }
-         case 0xbf: end(5); break;
-         case 0xf0: {
--            require(5); const uint8_t mode = input[2];
--            if (mode == 1 || mode == 2 || mode == 4 || mode == 0xf || mode == 0x11 || mode == 0x13) {
--                require(14); reply[3] = 0x2b;
--                for (size_t i = 3; i < 11; ++i) reply[12] ^= input[i];
--                reply[13] = card.terminator;
--            } else if (mode == 6 || mode == 7 || mode == 0xb) end(14);
--            else if (mode <= 0x14) end(5);
--            else throw std::runtime_error("Unsupported memory-card authentication subcommand");
-+            require(5); const uint8_t mode=input[2]; MgBlock bytes{},output{};
-+            const bool read=mode==1||mode==2||mode==4||mode==0xf||mode==0x11||mode==0x13;
-+            const bool write=mode==6||mode==7||mode==0xb;
-+            bool valid=true;
-+            if(read||write) require(14);
-+            if(write) {
-+                uint8_t checksum=0;
-+                for(unsigned i=0;i<8;++i) { bytes[7-i]=input[3+i];checksum^=input[3+i]; }
-+                valid=checksum==input[11];
-+            }
-+            if(!valid) { MgBlock ignored{};(void)m_magicGate.card(*m_host,port,0xf3,0,{},ignored); }
-+            else valid=m_magicGate.card(*m_host,port,0xf0,mode,write?std::span<const uint8_t>(bytes):std::span<const uint8_t>{},output);
-+            if(read) {
-+                reply[3]=0x2b;
-+                for(unsigned i=0;i<8;++i) {reply[4+i]=output[7-i];reply[12]^=reply[4+i];}
-+                reply[13]=valid?card.terminator:0x66;
-+            } else end(write?14:5,valid);
-             break;
-         }
--        case 0xf3: card.terminator = 0x55; end(5); break;
--        case 0xf7: end(5); break;
-+        case 0xf3:
-+        case 0xf7: {
-+            require(5); MgBlock ignored{};
-+            if(input[1]==0xf3)card.terminator=0x55;
-+            end(5,m_magicGate.card(*m_host,port,input[1],input[2],{},ignored));break;
-+        }
-+        case 0xf1:
-+        case 0xf2: throw std::runtime_error("MagicGate encrypted content requires its original identity and is unsupported by the virtual card");
-         default: throw std::runtime_error("Unsupported SIO2 memory-card command " + std::to_string(input[1]));
-         }
-     }
---- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-+++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -279,6 +279,20 @@
-             case 13: // sceCdDiskReady
-                 cpu.gpr[2] = kCdvdReadyComplete;
-                 return true;
-+
-+            case 29: // sceCdApplySCmd
-+            {
-+                const auto outputAddress=cpu.gpr[7];
-+                if(a0>0xff || a2>16 || (a2&&!memory.ownsRamRange(a1,a2)) || !memory.ownsRamRange(outputAddress,16)) {
-+                    cpu.gpr[2]=0;return true;
-+                }
-+                std::vector<uint8_t> input(a2),output;
-+                if(a2&&!memory.readRam(a1,input.data(),input.size())) {cpu.gpr[2]=0;return true;}
-+                if(!memory.applyScmd(uint8_t(a0),input,output))
-+                    throw std::runtime_error("Unsupported CDVD SCMD command "+std::to_string(a0));
-+                if(output.empty()||output.size()>16||!memory.writeRam(outputAddress,output.data(),output.size())) {cpu.gpr[2]=0;return true;}
-+                cpu.gpr[2]=1;return true;
-+            }
- 
-             case 28: // sceCdStatus
-                 cpu.gpr[2] = kCdvdStatusPause;
---- a/ps2xRuntime/src/lib/ps2_iop_host.h
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.h
-@@ -49,6 +49,8 @@
-     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
-     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
-     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
-+    bool memoryCardKeyset(int port,uint8_t* data,size_t size) override;
-+    bool randomBytes(uint8_t* data,size_t size) override;
-     bool memoryCardPresent(int port, int slot) override;
-     bool readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) override;
-     bool writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) override;
---- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -17,6 +17,9 @@
- #include "Kernel/Stubs/SIF.h"
- #include "runtime/ps2_memory.h"
- #include "Kernel/Stubs/MemoryCard.h"
-+#include "Kernel/Stubs/Ps2CardImage.h"
-+bool PS2IopHostAdapter::memoryCardKeyset(int port,uint8_t* data,size_t size) {return ps2_stubs::mcSecurityKeyset(port,data,size);}
-+bool PS2IopHostAdapter::randomBytes(uint8_t* data,size_t size) {if(!data&&size)return false;ps2card::Image::secureRandom(std::span<uint8_t>(data,size));return true;}
- bool PS2IopHostAdapter::memoryCardPresent(int port, int slot) { return ps2_stubs::mcNandPresent(port, slot); }
- bool PS2IopHostAdapter::readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) { return ps2_stubs::mcNandRead(port,address,data,size); }
- bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return ps2_stubs::mcNandWrite(port,address,data,size); }
---- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
-@@ -17,6 +17,7 @@
-     bool mcNandWrite(int port, uint32_t address, const uint8_t* data, size_t size);
-     bool mcNandErase(int port, uint32_t page);
-     bool mcNandFlush(int port);
-+    bool mcSecurityKeyset(int port,uint8_t* data,size_t size);
-     void mcFlushStorage();
-     void mcCloseStorage();
-     std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port, std::string_view path, uint32_t flags, const std::filesystem::path& root);
---- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-@@ -544,6 +544,11 @@
-     bool mcNandFlush(int port) {
-         std::lock_guard<std::mutex> lock(g_mcStateMutex);
-         cardForPortLocked(port).flush(); return true;
-+    }
-+    bool mcSecurityKeyset(int port,uint8_t* data,size_t size) {
-+        if(!isValidMcPortSlot(port,0)||!data||size!=72)return false;
-+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
-+        const auto keyset=cardForPortLocked(port).securityKeyset();std::copy(keyset.begin(),keyset.end(),data);return true;
-     }
-     void mcFlushStorage() {
-         std::lock_guard<std::mutex> lock(g_mcStateMutex);
---- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
-@@ -30,6 +30,8 @@
-     Image(const Image&) = delete;
-     Image& operator=(const Image&) = delete;
-     bool formatted() const;
-+    std::array<uint8_t,72> securityKeyset() const;
-+    static void secureRandom(std::span<uint8_t> output);
-     uint32_t freeClusters() const;
-     void format(bool formatted = true);
-     void flush();
---- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
-@@ -1,3 +1,6 @@
-+#if defined(_MSC_VER)
-+#define _CRT_RAND_S
-+#endif
- #include "Ps2CardImage.h"
- #include <algorithm>
- #include <bit>
-@@ -5,6 +8,8 @@
- #include <cstdio>
- #include <cstring>
- #include <ctime>
-+#include <cstdlib>
-+#include <cerrno>
- #include <fstream>
- #include <limits>
- #ifdef _WIN32
-@@ -19,6 +24,9 @@
- #include <fcntl.h>
- #include <sys/file.h>
- #include <unistd.h>
-+#if defined(__linux__)
-+#include <sys/random.h>
-+#endif
- #endif
- 
- namespace ps2card {
-@@ -103,6 +111,7 @@
-     try {
-         auto pending=m_path; pending += ".pending";
-         if(std::filesystem::exists(pending)) throw Error(-5,"Unfinished memory-card transaction; preserving recovery files");
-+        if(std::filesystem::exists(m_path.parent_path()/".ps2n-card.keys.pending"))throw Error(-5,"Unfinished virtual-card identity transaction; preserving recovery files");
-         if(std::filesystem::exists(m_path)) {
-             if(std::filesystem::file_size(m_path)!=m_raw.size()) throw Error(-5,"Unexpected memory-card image size; preserving it");
-             std::ifstream input(m_path,std::ios::binary);
-@@ -327,6 +336,7 @@
- void Image::import(const std::filesystem::path& directory,const std::string& path) {
-     for(const auto& item:std::filesystem::directory_iterator(directory)) {
-         if(item.path()==m_path||item.path()==std::filesystem::path(m_path.native()+std::filesystem::path(".lock").native())) continue;
-+        if(directory==m_path.parent_path()&&item.path().filename()==".ps2n-card.keys")continue;
-         if(item.is_symlink()) throw Error(-5,"Memory-card import refuses symbolic links");
-         const auto utf8=item.path().filename().u8string(); const std::string name(utf8.begin(),utf8.end());
-         const auto child=path=="/"?path+name:path+"/"+name;
-@@ -351,20 +361,68 @@
-         std::copy_n(date,8,metadata.bytes.data()+24); update(metadata);
-     }
- }
--void Image::flush() {
--    if(!m_dirty) return;
--    auto temporary=m_path; temporary += ".pending";
-+namespace {
-+void publish(const std::filesystem::path& path,std::span<const uint8_t> bytes,bool restricted=false) {
-+    auto temporary=path; temporary += ".pending";
-     std::ofstream output(temporary,std::ios::binary|std::ios::trunc);
--    if(!output.write(reinterpret_cast<const char*>(m_raw.data()),m_raw.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
-+#ifndef _WIN32
-+    if(restricted) std::filesystem::permissions(temporary,std::filesystem::perms::owner_read|std::filesystem::perms::owner_write);
-+#endif
-+    if(!output.write(reinterpret_cast<const char*>(bytes.data()),bytes.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
-     output.close(); if(!output) throw Error(-5,"Cannot close memory-card transaction");
- #ifdef _WIN32
--    if(!MoveFileExW(temporary.c_str(),m_path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw Error(-5,"Cannot publish memory-card transaction");
-+    if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw Error(-5,"Cannot publish memory-card transaction");
- #else
-     const int fd=open(temporary.c_str(),O_RDONLY);
-     if(fd<0) throw Error(-5,"Cannot open memory-card transaction for synchronization");
-     const bool synced=fsync(fd)==0; close(fd); if(!synced) throw Error(-5,"Cannot synchronize memory-card transaction");
--    std::filesystem::rename(temporary,m_path);
--#endif
--    m_dirty=false;
--}
--}
-+    std::filesystem::rename(temporary,path);
-+#endif
-+}
-+}
-+void Image::flush() {
-+    if(!m_dirty) return;
-+    publish(m_path,m_raw);m_dirty=false;
-+}
-+void Image::secureRandom(std::span<uint8_t> output) {
-+#if defined(_WIN32)
-+    while(!output.empty()) {
-+        unsigned int value=0;
-+        if(rand_s(&value)!=0) throw Error(-5,"Cannot obtain system entropy for the virtual card");
-+        const auto count=std::min(output.size(),sizeof value);std::memcpy(output.data(),&value,count);output=output.subspan(count);
-+    }
-+#elif defined(__APPLE__)
-+    arc4random_buf(output.data(),output.size());
-+#elif defined(__linux__)
-+    while(!output.empty()) {
-+        const auto count=getrandom(output.data(),output.size(),0);
-+        if(count<0&&errno==EINTR)continue;
-+        if(count<=0)throw Error(-5,"Cannot obtain system entropy for the virtual card");
-+        output=output.subspan(size_t(count));
-+    }
-+#else
-+    throw Error(-5,"System entropy adapter is unavailable on this host");
-+#endif
-+}
-+std::array<uint8_t,72> Image::securityKeyset() const {
-+    const auto path=m_path.parent_path()/".ps2n-card.keys";
-+    auto pending=path;pending+=".pending";
-+    if(std::filesystem::is_symlink(path)||std::filesystem::is_symlink(pending))throw Error(-5,"Virtual-card identity refuses symbolic links");
-+    if(std::filesystem::exists(pending))throw Error(-5,"Unfinished virtual-card identity transaction; preserving recovery files");
-+    const auto checksum=[](std::span<const uint8_t> input) {
-+        uint32_t value=0xffffffff;
-+        for(auto byte:input) {value^=byte;for(unsigned bit=0;bit<8;++bit)value=(value>>1)^(0xedb88320u&uint32_t(-int32_t(value&1)));}
-+        return ~value;
-+    };
-+    std::array<uint8_t,84> bytes{};constexpr uint8_t signature[8]={'P','S','2','N','M','G','1',0};
-+    if(std::filesystem::exists(path)) {
-+        if(std::filesystem::file_size(path)!=bytes.size())throw Error(-5,"Invalid virtual-card identity size; preserving it");
-+        std::ifstream input(path,std::ios::binary);
-+        if(!input.read(reinterpret_cast<char*>(bytes.data()),bytes.size())||!std::equal(std::begin(signature),std::end(signature),bytes.begin())||get(bytes.data()+80)!=checksum(std::span(bytes).first(80)))
-+            throw Error(-5,"Invalid virtual-card identity; preserving it");
-+    } else {
-+        std::copy(std::begin(signature),std::end(signature),bytes.begin());secureRandom(std::span(bytes).subspan(8,72));put(bytes.data()+80,checksum(std::span(bytes).first(80)));publish(path,bytes,true);
-+    }
-+    std::array<uint8_t,72> result{};std::copy_n(bytes.begin()+8,result.size(),result.begin());return result;
-+}
-+}
---- /dev/null
-+++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
-@@ -0,0 +1,36 @@
-+#pragma once
-+#include "ps2x/iop/iop_host.h"
-+#include <array>
-+#include <span>
-+#include <vector>
-+namespace ps2x::iop::detail {
-+using MgBlock = std::array<uint8_t,8>;
-+using MgKey = std::array<uint8_t,16>;
-+MgBlock mgTripleDes(const MgKey& key, const MgBlock& block, bool decrypt=false);
-+// One device state connects the original card wire protocol and CDVD SCMD interface.
-+class IopMagicGate {
-+public:
-+    void reset();
-+    bool card(IopHost& host,unsigned port,uint8_t command,uint8_t mode,
-+              std::span<const uint8_t> input,MgBlock& output);
-+    bool mecha(IopHost& host,uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output);
-+private:
-+    struct Card {
-+        std::array<uint8_t,72> identity{};
-+        MgKey key{};
-+        MgBlock iv{},material{},nonce{},mechaNonce{},session{};
-+        std::array<MgBlock,3> challenges{},responses{};
-+        unsigned phase=0;
-+        bool authenticated=false,identityLoaded=false;
-+    };
-+    struct Mecha {
-+        MgKey key{};
-+        MgBlock iv{},material{},cardNonce{},nonce{},session{};
-+        std::array<MgBlock,3> challenges{},responses{};
-+        unsigned port=0,phase=0;
-+        bool authenticated=false;
-+    } m_mecha;
-+    std::array<Card,2> m_cards{};
-+    Card& identity(IopHost& host,unsigned port);
-+};
-+}
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..497b5f365b839016516fc65e9d10cd876f4cfd66
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -0,0 +1,145 @@
@@ -501,3 +175,355 @@
 +    return false;
 +}
 +}
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.h b/ps2xIOP/src/emulator/core/iop_magicgate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d1f2cdcc96dafd0feb58522b48c53c1c0487463
+--- /dev/null
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
+@@ -0,0 +1,36 @@
++#pragma once
++#include "ps2x/iop/iop_host.h"
++#include <array>
++#include <span>
++#include <vector>
++namespace ps2x::iop::detail {
++using MgBlock = std::array<uint8_t,8>;
++using MgKey = std::array<uint8_t,16>;
++MgBlock mgTripleDes(const MgKey& key, const MgBlock& block, bool decrypt=false);
++// One device state connects the original card wire protocol and CDVD SCMD interface.
++class IopMagicGate {
++public:
++    void reset();
++    bool card(IopHost& host,unsigned port,uint8_t command,uint8_t mode,
++              std::span<const uint8_t> input,MgBlock& output);
++    bool mecha(IopHost& host,uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output);
++private:
++    struct Card {
++        std::array<uint8_t,72> identity{};
++        MgKey key{};
++        MgBlock iv{},material{},nonce{},mechaNonce{},session{};
++        std::array<MgBlock,3> challenges{},responses{};
++        unsigned phase=0;
++        bool authenticated=false,identityLoaded=false;
++    };
++    struct Mecha {
++        MgKey key{};
++        MgBlock iv{},material{},cardNonce{},nonce{},session{};
++        std::array<MgBlock,3> challenges{},responses{};
++        unsigned port=0,phase=0;
++        bool authenticated=false;
++    } m_mecha;
++    std::array<Card,2> m_cards{};
++    Card& identity(IopHost& host,unsigned port);
++};
++}
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index fecefa75fbd866fcab01f993c1657700fa92f323..e4c4a4d91a8618b2b57d19e3a39062a3a271e430 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -39,6 +39,7 @@ namespace ps2x::iop::detail
+             for (int port = 0; port < 2; ++port) m_host->setPadRumble(port, 0, 0, 0);
+         m_serialPads = {};
+         m_serialCards = {};
++        m_magicGate.reset();
+         m_sio2Commands = {};
+         m_sio2Input.clear();
+         m_sio2Output.clear();
+@@ -542,18 +543,33 @@ namespace ps2x::iop::detail
+         }
+         case 0xbf: end(5); break;
+         case 0xf0: {
+-            require(5); const uint8_t mode = input[2];
+-            if (mode == 1 || mode == 2 || mode == 4 || mode == 0xf || mode == 0x11 || mode == 0x13) {
+-                require(14); reply[3] = 0x2b;
+-                for (size_t i = 3; i < 11; ++i) reply[12] ^= input[i];
+-                reply[13] = card.terminator;
+-            } else if (mode == 6 || mode == 7 || mode == 0xb) end(14);
+-            else if (mode <= 0x14) end(5);
+-            else throw std::runtime_error("Unsupported memory-card authentication subcommand");
++            require(5); const uint8_t mode=input[2]; MgBlock bytes{},output{};
++            const bool read=mode==1||mode==2||mode==4||mode==0xf||mode==0x11||mode==0x13;
++            const bool write=mode==6||mode==7||mode==0xb;
++            bool valid=true;
++            if(read||write) require(14);
++            if(write) {
++                uint8_t checksum=0;
++                for(unsigned i=0;i<8;++i) { bytes[7-i]=input[3+i];checksum^=input[3+i]; }
++                valid=checksum==input[11];
++            }
++            if(!valid) { MgBlock ignored{};(void)m_magicGate.card(*m_host,port,0xf3,0,{},ignored); }
++            else valid=m_magicGate.card(*m_host,port,0xf0,mode,write?std::span<const uint8_t>(bytes):std::span<const uint8_t>{},output);
++            if(read) {
++                reply[3]=0x2b;
++                for(unsigned i=0;i<8;++i) {reply[4+i]=output[7-i];reply[12]^=reply[4+i];}
++                reply[13]=valid?card.terminator:0x66;
++            } else end(write?14:5,valid);
+             break;
+         }
+-        case 0xf3: card.terminator = 0x55; end(5); break;
+-        case 0xf7: end(5); break;
++        case 0xf3:
++        case 0xf7: {
++            require(5); MgBlock ignored{};
++            if(input[1]==0xf3)card.terminator=0x55;
++            end(5,m_magicGate.card(*m_host,port,input[1],input[2],{},ignored));break;
++        }
++        case 0xf1:
++        case 0xf2: throw std::runtime_error("MagicGate encrypted content requires its original identity and is unsupported by the virtual card");
+         default: throw std::runtime_error("Unsupported SIO2 memory-card command " + std::to_string(input[1]));
+         }
+     }
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index 9a3d63b91f9d67e0c9539c15b0dc32887c5b4e08..a32d1b0e0a0c4d0952c7776a2f94a9fdcd03969d 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -8,6 +8,7 @@
+ 
+ #include "ps2x/iop/iop_spu2.h"
+ #include "ps2x/iop/iop_host.h"
++#include "iop_magicgate.h"
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -15,6 +16,7 @@
+ #include <deque>
+ #include <optional>
+ #include <span>
++#include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -58,6 +60,10 @@ namespace ps2x::iop::detail
+         [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
+         void attachHost(IopHost* host) { m_host = host; }
+         bool completeSio2Dma(int irq);
++        bool applyScmd(uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output) {
++            if(!m_host) throw std::runtime_error("CDVD SCMD requires a host adapter");
++            return m_magicGate.mecha(*m_host,command,input,output);
++        }
+         uint32_t advanceSpu2();
+         uint64_t nextSpu2Event() const;
+ 
+@@ -179,6 +185,7 @@ namespace ps2x::iop::detail
+             bool config = false;
+             std::array<uint8_t, 6> motors{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+         };
++        IopMagicGate m_magicGate;
+         IopHost* m_host = nullptr;
+         std::array<SerialPad, 2> m_serialPads{};
+         struct SerialCard {
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 3051be32d7257872ce4ae8b6a2893bf89542040b..cc83204a839c614181481478de7695fab3f096bd 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -285,6 +285,20 @@ namespace ps2x::iop::detail
+                 cpu.gpr[2] = readClock(a0) ? 1u : 0u;
+                 return true;
+ 
++            case 29: // sceCdApplySCmd
++            {
++                const auto outputAddress=cpu.gpr[7];
++                if(a0>0xff || a2>16 || (a2&&!memory.ownsRamRange(a1,a2)) || !memory.ownsRamRange(outputAddress,16)) {
++                    cpu.gpr[2]=0;return true;
++                }
++                std::vector<uint8_t> input(a2),output;
++                if(a2&&!memory.readRam(a1,input.data(),input.size())) {cpu.gpr[2]=0;return true;}
++                if(!memory.applyScmd(uint8_t(a0),input,output))
++                    throw std::runtime_error("Unsupported CDVD SCMD command "+std::to_string(a0));
++                if(output.empty()||output.size()>16||!memory.writeRam(outputAddress,output.data(),output.size())) {cpu.gpr[2]=0;return true;}
++                cpu.gpr[2]=1;return true;
++            }
++
+             case 28: // sceCdStatus
+                 cpu.gpr[2] = kCdvdStatusPause;
+                 return true;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 05c8ff66ac7a12d4e1794be42385fed567c5b9d4..851c1b91090d4be956d59c8686daca4357a0a6d9 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+@@ -545,6 +545,11 @@ namespace ps2_stubs
+         std::lock_guard<std::mutex> lock(g_mcStateMutex);
+         cardForPortLocked(port).flush(); return true;
+     }
++    bool mcSecurityKeyset(int port,uint8_t* data,size_t size) {
++        if(!isValidMcPortSlot(port,0)||!data||size!=72)return false;
++        std::lock_guard<std::mutex> lock(g_mcStateMutex);
++        const auto keyset=cardForPortLocked(port).securityKeyset();std::copy(keyset.begin(),keyset.end(),data);return true;
++    }
+     void mcFlushStorage() {
+         std::lock_guard<std::mutex> lock(g_mcStateMutex);
+         for(auto& image:g_mcImages) if(image) image->flush();
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
+index 85a3312b5d3a3545486f969de80c7ab6faad8ccd..60690531e2fd95a3255f22a423653530a951f9db 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
+@@ -17,6 +17,7 @@ namespace ps2_stubs
+     bool mcNandWrite(int port, uint32_t address, const uint8_t* data, size_t size);
+     bool mcNandErase(int port, uint32_t page);
+     bool mcNandFlush(int port);
++    bool mcSecurityKeyset(int port,uint8_t* data,size_t size);
+     void mcFlushStorage();
+     void mcCloseStorage();
+     std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port, std::string_view path, uint32_t flags, const std::filesystem::path& root);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+index 3aa6e29a80ca9ed27f86ba5d3fef189403183231..91b69e91653e620c9f82dc5c98d2b4635dca570c 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+@@ -1,3 +1,6 @@
++#if defined(_MSC_VER)
++#define _CRT_RAND_S
++#endif
+ #include "Ps2CardImage.h"
+ #include <algorithm>
+ #include <bit>
+@@ -5,6 +8,8 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <ctime>
++#include <cstdlib>
++#include <cerrno>
+ #include <fstream>
+ #include <limits>
+ #ifdef _WIN32
+@@ -19,6 +24,9 @@
+ #include <fcntl.h>
+ #include <sys/file.h>
+ #include <unistd.h>
++#if defined(__linux__)
++#include <sys/random.h>
++#endif
+ #endif
+ 
+ namespace ps2card {
+@@ -103,6 +111,7 @@ Image::Image(const std::filesystem::path& root) : m_path(cardNativePath(root) /
+     try {
+         auto pending=m_path; pending += ".pending";
+         if(std::filesystem::exists(pending)) throw Error(-5,"Unfinished memory-card transaction; preserving recovery files");
++        if(std::filesystem::exists(m_path.parent_path()/".ps2n-card.keys.pending"))throw Error(-5,"Unfinished virtual-card identity transaction; preserving recovery files");
+         if(std::filesystem::exists(m_path)) {
+             if(std::filesystem::file_size(m_path)!=m_raw.size()) throw Error(-5,"Unexpected memory-card image size; preserving it");
+             std::ifstream input(m_path,std::ios::binary);
+@@ -327,6 +336,7 @@ void Image::format(bool enabled) {
+ void Image::import(const std::filesystem::path& directory,const std::string& path) {
+     for(const auto& item:std::filesystem::directory_iterator(directory)) {
+         if(item.path()==m_path||item.path()==std::filesystem::path(m_path.native()+std::filesystem::path(".lock").native())) continue;
++        if(directory==m_path.parent_path()&&item.path().filename()==".ps2n-card.keys")continue;
+         if(item.is_symlink()) throw Error(-5,"Memory-card import refuses symbolic links");
+         const auto utf8=item.path().filename().u8string(); const std::string name(utf8.begin(),utf8.end());
+         const auto child=path=="/"?path+name:path+"/"+name;
+@@ -351,20 +361,68 @@ void Image::import(const std::filesystem::path& directory,const std::string& pat
+         std::copy_n(date,8,metadata.bytes.data()+24); update(metadata);
+     }
+ }
+-void Image::flush() {
+-    if(!m_dirty) return;
+-    auto temporary=m_path; temporary += ".pending";
++namespace {
++void publish(const std::filesystem::path& path,std::span<const uint8_t> bytes,bool restricted=false) {
++    auto temporary=path; temporary += ".pending";
+     std::ofstream output(temporary,std::ios::binary|std::ios::trunc);
+-    if(!output.write(reinterpret_cast<const char*>(m_raw.data()),m_raw.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
++#ifndef _WIN32
++    if(restricted) std::filesystem::permissions(temporary,std::filesystem::perms::owner_read|std::filesystem::perms::owner_write);
++#endif
++    if(!output.write(reinterpret_cast<const char*>(bytes.data()),bytes.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
+     output.close(); if(!output) throw Error(-5,"Cannot close memory-card transaction");
+ #ifdef _WIN32
+-    if(!MoveFileExW(temporary.c_str(),m_path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw Error(-5,"Cannot publish memory-card transaction");
++    if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw Error(-5,"Cannot publish memory-card transaction");
+ #else
+     const int fd=open(temporary.c_str(),O_RDONLY);
+     if(fd<0) throw Error(-5,"Cannot open memory-card transaction for synchronization");
+     const bool synced=fsync(fd)==0; close(fd); if(!synced) throw Error(-5,"Cannot synchronize memory-card transaction");
+-    std::filesystem::rename(temporary,m_path);
++    std::filesystem::rename(temporary,path);
+ #endif
+-    m_dirty=false;
++}
++}
++void Image::flush() {
++    if(!m_dirty) return;
++    publish(m_path,m_raw);m_dirty=false;
++}
++void Image::secureRandom(std::span<uint8_t> output) {
++#if defined(_WIN32)
++    while(!output.empty()) {
++        unsigned int value=0;
++        if(rand_s(&value)!=0) throw Error(-5,"Cannot obtain system entropy for the virtual card");
++        const auto count=std::min(output.size(),sizeof value);std::memcpy(output.data(),&value,count);output=output.subspan(count);
++    }
++#elif defined(__APPLE__)
++    arc4random_buf(output.data(),output.size());
++#elif defined(__linux__)
++    while(!output.empty()) {
++        const auto count=getrandom(output.data(),output.size(),0);
++        if(count<0&&errno==EINTR)continue;
++        if(count<=0)throw Error(-5,"Cannot obtain system entropy for the virtual card");
++        output=output.subspan(size_t(count));
++    }
++#else
++    throw Error(-5,"System entropy adapter is unavailable on this host");
++#endif
++}
++std::array<uint8_t,72> Image::securityKeyset() const {
++    const auto path=m_path.parent_path()/".ps2n-card.keys";
++    auto pending=path;pending+=".pending";
++    if(std::filesystem::is_symlink(path)||std::filesystem::is_symlink(pending))throw Error(-5,"Virtual-card identity refuses symbolic links");
++    if(std::filesystem::exists(pending))throw Error(-5,"Unfinished virtual-card identity transaction; preserving recovery files");
++    const auto checksum=[](std::span<const uint8_t> input) {
++        uint32_t value=0xffffffff;
++        for(auto byte:input) {value^=byte;for(unsigned bit=0;bit<8;++bit)value=(value>>1)^(0xedb88320u&uint32_t(-int32_t(value&1)));}
++        return ~value;
++    };
++    std::array<uint8_t,84> bytes{};constexpr uint8_t signature[8]={'P','S','2','N','M','G','1',0};
++    if(std::filesystem::exists(path)) {
++        if(std::filesystem::file_size(path)!=bytes.size())throw Error(-5,"Invalid virtual-card identity size; preserving it");
++        std::ifstream input(path,std::ios::binary);
++        if(!input.read(reinterpret_cast<char*>(bytes.data()),bytes.size())||!std::equal(std::begin(signature),std::end(signature),bytes.begin())||get(bytes.data()+80)!=checksum(std::span(bytes).first(80)))
++            throw Error(-5,"Invalid virtual-card identity; preserving it");
++    } else {
++        std::copy(std::begin(signature),std::end(signature),bytes.begin());secureRandom(std::span(bytes).subspan(8,72));put(bytes.data()+80,checksum(std::span(bytes).first(80)));publish(path,bytes,true);
++    }
++    std::array<uint8_t,72> result{};std::copy_n(bytes.begin()+8,result.size(),result.begin());return result;
+ }
+ }
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
+index f93e911491faf9dc9fe4dc3d1d4ba1f60d6ac28d..874241dbd052df61eeba55ca9fd83d77468cccea 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
+@@ -30,6 +30,8 @@ public:
+     Image(const Image&) = delete;
+     Image& operator=(const Image&) = delete;
+     bool formatted() const;
++    std::array<uint8_t,72> securityKeyset() const;
++    static void secureRandom(std::span<uint8_t> output);
+     uint32_t freeClusters() const;
+     void format(bool formatted = true);
+     void flush();
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index d9523ff24514b57e1d1168c2b8082c014c989d65..945fd8396022e7335865918cbf14e5cc13619b2d 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -17,6 +17,9 @@ void PS2IopHostAdapter::setPadRumble(int port, int slot, uint8_t small, uint8_t
+ #include "Kernel/Stubs/SIF.h"
+ #include "runtime/ps2_memory.h"
+ #include "Kernel/Stubs/MemoryCard.h"
++#include "Kernel/Stubs/Ps2CardImage.h"
++bool PS2IopHostAdapter::memoryCardKeyset(int port,uint8_t* data,size_t size) {return ps2_stubs::mcSecurityKeyset(port,data,size);}
++bool PS2IopHostAdapter::randomBytes(uint8_t* data,size_t size) {if(!data&&size)return false;ps2card::Image::secureRandom(std::span<uint8_t>(data,size));return true;}
+ bool PS2IopHostAdapter::memoryCardPresent(int port, int slot) { return ps2_stubs::mcNandPresent(port, slot); }
+ bool PS2IopHostAdapter::readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) { return ps2_stubs::mcNandRead(port,address,data,size); }
+ bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return ps2_stubs::mcNandWrite(port,address,data,size); }
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index 9179d469bbb711aa50db8d145c21d9364b6e7cff..37fde3c53766d9365e4dbddc94f73aa596fd8500 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -50,6 +50,8 @@ public:
+     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
+     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
+     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
++    bool memoryCardKeyset(int port,uint8_t* data,size_t size) override;
++    bool randomBytes(uint8_t* data,size_t size) override;
+     bool memoryCardPresent(int port, int slot) override;
+     bool readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) override;
+     bool writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) override;

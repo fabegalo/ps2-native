@@ -1,6 +1,46 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+index 7a8f8560f252c86733dd05f48ae34117cf51e250..4b2a70ecda17202ea25f33c509dbd1cbc5d27d51 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
++++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+@@ -297,6 +297,9 @@ namespace ps2x::iop::detail
+         case 41:
+             setV0(0);
+             return true;
++        case 43: // GetSystemTimeLow
++            setV0(static_cast<int32_t>(static_cast<uint32_t>(currentCycle)));
++            return true;
+         default:
+             return false;
+         }
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+index 96a5dd2aae32095c2d978d126bf534f2421ac24f..0a77e481a6f412da410e2a11d01ec5934d49d634 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -87,6 +87,12 @@ namespace ps2x::iop::detail
+         // ready so the regular import reports the error).
+         [[nodiscard]] bool eventFlagReady(int id, uint32_t bits, uint32_t mode) const;
+         [[nodiscard]] bool semaphoreReady(int id) const;
++        [[nodiscard]] IopThread *currentThread() noexcept { return m_currentThread; }
++        [[nodiscard]] IopThread *findThread(int id) noexcept
++        {
++            const auto it = m_threads.find(id);
++            return it == m_threads.end() ? nullptr : &it->second;
++        }
+ 
+     private:
+         struct Semaphore
+@@ -121,5 +127,6 @@ namespace ps2x::iop::detail
+         uint32_t m_nextSemaphoreId = 1;
+         uint32_t m_nextEventFlagId = 1;
+         IopThread *m_currentThread = nullptr;
++        int m_preemptedThread = 0;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 8431a2107c13ba7fd12fd0e41936951db1f7198a..820ba8d6387154a471e4520e35e8c47690a3e171 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -409,6 +409,11 @@
+@@ -458,6 +458,11 @@ namespace ps2x::iop::detail
                  cpu.stopped = true;
                  return false;
              }
@@ -12,17 +52,17 @@
              if (physicalAddress(cpu.pc) >= kRamSize)
              {
                  std::ostringstream out;
-@@ -548,6 +553,9 @@
-         {
+@@ -603,6 +608,9 @@ namespace ps2x::iop::detail
              return callFunction(address, a0, a1, a2, a3, gp, instructionBudget);
          }
-+
+ 
 +        bool canRunThreads() const override { return activeCpu == nullptr; }
 +        void runThreads(uint64_t cycles) override { runCycles(cycles); }
- 
++
          // Not that good to use exception handling for control flow but will do for now
          void servicePendingDmaInterrupts()
-@@ -650,6 +658,8 @@
+         {
+@@ -708,6 +716,8 @@ namespace ps2x::iop::detail
                      }
                      const uint64_t before = totalCycles;
                      runCpu(next->cpu, static_cast<uint32_t>(std::min<uint64_t>(kDefaultSlice, target - totalCycles)));
@@ -31,6 +71,8 @@
                      kernel.endTimeslice(*next, kThreadReturnSentinel);
                      if (totalCycles == before)
                          ++totalCycles;
+diff --git a/ps2xIOP/src/emulator/iop_emulator_const.h b/ps2xIOP/src/emulator/iop_emulator_const.h
+index 700459740dd51ae1d979d9845ee6016840388b02..84468a3d88c56252c2ce0a2acb439c17c8730d93 100644
 --- a/ps2xIOP/src/emulator/iop_emulator_const.h
 +++ b/ps2xIOP/src/emulator/iop_emulator_const.h
 @@ -3,6 +3,7 @@
@@ -41,6 +83,8 @@
  constexpr uint64_t kIopClockHz = 36'864'000ull;
  // NTSC field cadence (approximately 59.94 Hz).  VBlank imports are
  // scheduler waits, not no-op timing hints: returning immediately lets
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index d5ad6d28688a369f27fb5f304dc3e493184978c3..ac2e65e5a3c78d11fc6b6f8735f302a33fa58ddd 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -3,6 +3,7 @@
@@ -51,7 +95,7 @@
  #include "ps2x/iop/iop_host.h"
  
  #include <algorithm>
-@@ -30,6 +31,8 @@
+@@ -30,6 +31,8 @@ namespace ps2x::iop::detail
          m_eeCommandBuffer = 0;
          m_sifRegisters.clear();
          m_pendingCommands.clear();
@@ -60,7 +104,7 @@
      }
  
      bool IopRpcBridge::dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu)
-@@ -240,20 +243,30 @@
+@@ -241,14 +244,17 @@ namespace ps2x::iop::detail
          case 18:
              setV0(0);
              return true;
@@ -80,23 +124,7 @@
              m_kernel.sleepCurrent(cpu);
              setV0(0);
              return true;
--        case 23:
--            setV0(0);
--            return true;
-+        case 23: // sceSifGetOtherData(receive, eeSource, iopDestination, size, mode)
-+        {
-+            const uint32_t source = cpu.gpr[5], destination = cpu.gpr[6], size = cpu.gpr[7];
-+            std::vector<uint8_t> data(size);
-+            const bool copied = size != 0u && size <= IopMemory::RamSize &&
-+                                m_host.readGuest(source, data.data(), data.size()) &&
-+                                m_memory.writeRam(destination, data.data(), data.size());
-+            setV0(copied || size == 0u ? 0u : static_cast<uint32_t>(-1));
-+            return true;
-+        }
-         case 24: // RemoveRpc
-         {
-             const uint32_t serverData = cpu.gpr[4];
-@@ -299,12 +312,53 @@
+@@ -316,12 +322,53 @@ namespace ps2x::iop::detail
              }
          }
  
@@ -156,7 +184,7 @@
          if (returnPointer == 0u)
              returnPointer = server.buffer;
          if (request.receive.address != 0u && request.receive.size != 0u && returnPointer != 0u)
-@@ -411,6 +465,17 @@
+@@ -428,6 +475,17 @@ namespace ps2x::iop::detail
          return previous;
      }
  
@@ -174,6 +202,8 @@
      void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
      {
          for (auto server = m_servers.begin(); server != m_servers.end();)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 9f055944bc14ce452a6d85cec765d98e6beacd10..5ae913085c35ce0ed3cfa59c6db53f43d5c96811 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -1,6 +1,7 @@
@@ -184,7 +214,7 @@
  
  #include <cstddef>
  #include <cstdint>
-@@ -16,6 +17,7 @@
+@@ -16,6 +17,7 @@ namespace ps2x::iop
  namespace ps2x::iop::detail
  {
      struct IopCpuState;
@@ -192,7 +222,7 @@
      class IopKernel;
      class IopMemory;
  
-@@ -40,6 +42,9 @@
+@@ -40,6 +42,9 @@ namespace ps2x::iop::detail
          {
              return executeGuestFunction(address, a0, a1, a2, a3, gp);
          }
@@ -202,7 +232,7 @@
      };
  
      class IopRpcBridge
-@@ -56,6 +61,8 @@
+@@ -56,6 +61,8 @@ namespace ps2x::iop::detail
          uint32_t readSifRegister(uint32_t reg);
          uint32_t writeSifRegister(uint32_t reg, uint32_t value);
          void removeServersInRange(uint32_t base, uint32_t size);
@@ -210,8 +240,8 @@
 +        bool finishServerCall(IopThread &thread);
  
          [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
-         [[nodiscard]] size_t serverCount() const noexcept { return m_servers.size(); }
-@@ -83,5 +90,14 @@
+         // Priority of the thread that registered the server, or -1 if it was registered outside a thread.
+@@ -86,5 +93,14 @@ namespace ps2x::iop::detail
          uint32_t m_eeCommandBuffer = 0;
          std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
          std::deque<std::vector<uint8_t>> m_pendingCommands;
@@ -224,75 +254,5 @@
 +            uint32_t result = 0;
 +            IopCpuState savedCpu{};
 +        } m_call;
-     };
- }
---- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
-@@ -32,6 +32,7 @@
-         m_nextSemaphoreId = 1;
-         m_nextEventFlagId = 1;
-         m_currentThread = nullptr;
-+        m_preemptedThread = 0;
-     }
- 
-     bool IopKernel::dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle)
-@@ -294,6 +295,9 @@
-         }
-         case 41:
-             setV0(0);
-+            return true;
-+        case 43: // GetSystemTimeLow
-+            setV0(static_cast<int32_t>(static_cast<uint32_t>(currentCycle)));
-             return true;
-         default:
-             return false;
-@@ -682,8 +686,11 @@
-         {
-             if (thread.state != IopThreadState::Ready)
-                 continue;
-+            // The IOP kernel does not time-slice: a thread that the host slice
-+            // interrupted keeps the CPU against threads of equal priority.
-             if (next == nullptr || thread.priority < next->priority ||
--                (thread.priority == next->priority && thread.id < next->id))
-+                (thread.priority == next->priority && next->id != m_preemptedThread &&
-+                 (thread.id == m_preemptedThread || thread.id < next->id)))
-                 next = &thread;
-         }
-         if (next == nullptr)
-@@ -709,10 +716,14 @@
- 
-     void IopKernel::endTimeslice(IopThread &thread, uint32_t returnSentinel)
-     {
-+        m_preemptedThread = 0;
-         if (thread.cpu.pc == returnSentinel || thread.cpu.stopped)
-             thread.state = IopThreadState::Dormant;
-         else if (thread.state == IopThreadState::Running)
-+        {
-             thread.state = IopThreadState::Ready;
-+            m_preemptedThread = thread.id;
-+        }
-         m_currentThread = nullptr;
-         cleanupDeadThreads();
-     }
---- a/ps2xIOP/src/emulator/core/iop_kernel.h
-+++ b/ps2xIOP/src/emulator/core/iop_kernel.h
-@@ -67,6 +67,12 @@
-         void terminateThreadsInRange(uint32_t base, uint32_t size);
- 
-         [[nodiscard]] size_t threadCount() const noexcept { return m_threads.size(); }
-+        [[nodiscard]] IopThread *currentThread() noexcept { return m_currentThread; }
-+        [[nodiscard]] IopThread *findThread(int id) noexcept
-+        {
-+            const auto it = m_threads.find(id);
-+            return it == m_threads.end() ? nullptr : &it->second;
-+        }
- 
-     private:
-         struct Semaphore
-@@ -99,5 +105,6 @@
-         uint32_t m_nextSemaphoreId = 1;
-         uint32_t m_nextEventFlagId = 1;
-         IopThread *m_currentThread = nullptr;
-+        int m_preemptedThread = 0;
      };
  }

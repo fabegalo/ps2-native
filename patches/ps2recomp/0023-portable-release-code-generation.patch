@@ -1,9 +1,11 @@
 Keep Release code generation portable; ISA variants belong to runtime-dispatched device components.
 Preserve normal floating-point and compiler safety semantics.
 
+diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
+index b7704ceb4d1e0b797a82b3297b4d687e3ab7802c..5e6a4545f6f0c3501a090c9742fd3df970579d1e 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
 +++ b/ps2xRuntime/cmake/ReleaseMode.cmake
-@@ -16,11 +16,7 @@
+@@ -18,11 +18,7 @@ function(EnableFastReleaseMode TargetName)
                  /Gw # global data in COMDAT
                  /GF # string pooling
                  /Zc:inline # remove unreferenced inline

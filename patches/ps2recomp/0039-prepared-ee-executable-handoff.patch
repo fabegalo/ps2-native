@@ -1,3 +1,5 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 5fc4b46db14ad85ffc08d5dd8316143a9154fc21..159b2b40bb911fd6a300338318d540a1888cec08 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -19,6 +19,8 @@
@@ -9,7 +11,7 @@
  struct EeDispatcherTransfer final
  {
  };
-@@ -295,6 +297,7 @@
+@@ -299,6 +301,7 @@ public:
      void setExecutableArguments(std::vector<std::string> arguments);
      void writeExecutableArguments(uint8_t* ram, uint32_t address, const std::string& defaultPath) const;
  
@@ -17,16 +19,16 @@
      void reset(uint8_t *rdram, const R5900Context &mainContext);
      void run();
      void requestStop();
-@@ -394,6 +397,8 @@
+@@ -399,6 +402,8 @@ private:
          uint64_t sequence = 0;
      };
  
 +    void resetKernelObjects(uint8_t* ram, const R5900Context& context, bool preserveTime);
 +    bool transferExecutable(const GuestExecutableRequest& request);
      void assertExecutor() const;
-     [[nodiscard]] int allocateThreadId();
-     GuestThread &acquireInvocationThread();
-@@ -449,6 +454,7 @@
+     void advanceGuestCycles(uint32_t cycles) noexcept;
+     void flushIopCycles() noexcept;
+@@ -456,6 +461,7 @@ private:
      int m_dmacTailOrder = 1000;
      uint32_t m_enabledIntcMask = 0xFFFFFFFFu;
      uint32_t m_enabledDmacMask = 0xFFFFFFFFu;
@@ -34,6 +36,8 @@
      int m_currentThreadId = 0;
      bool m_rescheduleRequested = false;
      bool m_timeSliceExpired = false;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3cb1f019c 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,4 +1,5 @@
@@ -42,30 +46,32 @@
  
  #include "ps2_log.h"
  #include "ps2_runtime_macros.h"
-@@ -226,6 +227,12 @@
+@@ -226,6 +227,12 @@ EeScheduler::~EeScheduler()
+ }
  
  void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
- {
++{
 +    m_mainThreadId = kMainThreadId;
 +    resetKernelObjects(rdram, mainContext, false);
 +}
 +
 +void EeScheduler::resetKernelObjects(uint8_t *rdram, const R5900Context &mainContext, bool preserveTime)
-+{
+ {
      m_executorThread = std::this_thread::get_id();
      m_rdram = rdram;
-     m_readyQueues = {};
-@@ -253,31 +260,53 @@
+@@ -254,32 +261,54 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      m_timeSliceExpired = false;
      m_insideInterrupt = false;
      m_pendingEeTimerInterrupts = 0u;
 -    m_eeCycle = 0u;
+-    m_iopPendingEeCycles = 0u;
 -    m_cop0CountOffset = mainContext.cop0_count;
 -    m_sliceEndCycle = kDefaultTimeSliceCycles;
 -    m_stopRequested.store(false, std::memory_order_release);
 +    if (!preserveTime)
 +    {
 +        m_eeCycle = 0u;
++        m_iopPendingEeCycles = 0u;
 +        m_cop0CountOffset = mainContext.cop0_count;
 +        m_stopRequested.store(false, std::memory_order_release);
 +    }
@@ -90,10 +96,6 @@
 +            m_deadlines.clear();
 +        }
          m_pendingInvocations.clear();
--    }
--    m_eventSequence = 0;
--    m_invocationSequence = 0;
--    m_vsyncTick = 0;
 +        uint64_t next = std::numeric_limits<uint64_t>::max();
 +        for (const auto& event : m_deadlines) next = std::min(next, event.deadlineCycle);
 +        m_nextDeadlineCycle.store(next, std::memory_order_release);
@@ -105,7 +107,10 @@
 +        m_eventSequence = 0;
 +        m_invocationSequence = 0;
 +        m_vsyncTick = 0;
-+    }
+     }
+-    m_eventSequence = 0;
+-    m_invocationSequence = 0;
+-    m_vsyncTick = 0;
      m_vsyncFlagAddress = 0;
      m_vsyncTickAddress = 0;
      m_gsVSyncCallback = 0;
@@ -121,7 +126,7 @@
      main.context = mainContext;
      main.entry = mainContext.pc;
      // $sp is live execution state, not the stable initial stack descriptor
-@@ -288,11 +317,83 @@
+@@ -290,13 +319,85 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
      main.currentPriority = 0;
      main.status = EeThreadStatus::Ready;
      m_threads.emplace(main.id, std::move(main));
@@ -129,15 +134,14 @@
 -    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
 -                  std::chrono::steady_clock::now() + kVBlankPeriod,
 -                  EeEvent{EeEventType::VBlankStart, 0, 0});
--    publishSnapshot();
 +    m_readyQueues[0].push_back(m_mainThreadId);
 +    if (!preserveTime)
 +        scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
 +                      std::chrono::steady_clock::now() + kVBlankPeriod,
 +                      EeEvent{EeEventType::VBlankStart, 0, 0});
-+    publishSnapshot();
-+}
-+
+     publishSnapshot();
+ }
+ 
 +bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
 +{
 +    if (request.syscall != 7) return false;
@@ -207,10 +211,12 @@
 +              << next.pc << std::dec << " argc=" << argc << " thread=" << retainedThread
 +              << " ee_cycle=" << m_eeCycle << '\n';
 +    return true;
- }
- 
++}
++
  void EeScheduler::run()
-@@ -448,6 +549,24 @@
+ {
+     assertExecutor();
+@@ -455,6 +556,24 @@ void EeScheduler::run()
              m_guestExecuting.store(false, std::memory_order_release);
              m_insideInterrupt = false;
          }
@@ -235,7 +241,7 @@
          catch (...)
          {
              m_guestExecuting.store(false, std::memory_order_release);
-@@ -607,7 +726,7 @@
+@@ -635,7 +754,7 @@ int EeScheduler::deleteThread(int id, uint32_t &ownedStack)
  {
      assertExecutor();
      ownedStack = 0;
@@ -244,7 +250,7 @@
      {
          return KE_ILLEGAL_THID;
      }
-@@ -670,7 +789,7 @@
+@@ -698,7 +817,7 @@ int EeScheduler::startThread(int id, uint32_t arg, const R5900Context &caller, b
      const uint32_t ownedStack = deleteThreadRecord && exiting->ownsStack ? exiting->stack : 0u;
      makeDormant(*exiting);
      m_currentThreadId = 0;
@@ -253,7 +259,7 @@
      {
          m_threads.erase(id);
      }
-@@ -1621,7 +1740,7 @@
+@@ -1649,7 +1768,7 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      m_rdram = rdram;
      if (m_currentThreadId == 0)
      {
@@ -262,7 +268,7 @@
          assert(main != nullptr);
          assert(main->status == EeThreadStatus::Ready);
          removeReady(*main);
-@@ -2259,7 +2378,7 @@
+@@ -2293,7 +2412,7 @@ void EeScheduler::renewTimeSlice()
  
  void EeScheduler::copyMainContextToRuntime()
  {
@@ -271,7 +277,7 @@
      if (main)
      {
          m_runtime.m_cpuContext = main->context;
-@@ -2279,7 +2398,7 @@
+@@ -2313,7 +2432,7 @@ void EeScheduler::publishIdleDebugContext()
      // Temporary IRQ/RPC/alarm invocations deliberately return to PC=0. Once
      // the scheduler is idle, show a real EE thread context instead of leaving
      // the debugger pinned to that completed dispatcher frame.
@@ -280,17 +286,18 @@
      if (!selected)
      {
          for (const auto &[id, candidate] : m_threads)
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+index c3400aaa35251c741d8114ca0cd9ad248766c195..3c2a31646a85fb555c4c363a0a7f3adfde1fbdac 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-@@ -180,9 +180,9 @@
+@@ -181,9 +181,9 @@ namespace ps2_syscalls
          setReturnS32(ctx, KE_OK);
      }
  
 -    void InitThread(uint8_t *, R5900Context *ctx, PS2Runtime *)
--    {
--        setReturnS32(ctx, EeScheduler::kMainThreadId);
 +    void InitThread(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
-+    {
+     {
+-        setReturnS32(ctx, EeScheduler::kMainThreadId);
 +        setReturnS32(ctx, runtime->eeScheduler().mainThreadId());
      }
  

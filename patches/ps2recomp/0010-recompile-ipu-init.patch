@@ -1,9 +1,11 @@
 Recompile sceIpuInit instead of calling the title-specific upstream HLE.
 Applies to new analyzer output and existing recompiler stub selectors, including aliases.
 
+diff --git a/ps2xRuntime/include/ps2_runtime_calls.h b/ps2xRuntime/include/ps2_runtime_calls.h
+index 50dc8848e18b35c1875d5807c3d79af059844155..834c886a3bb3e0135a0b4d7dd8e347a20a147ab1 100644
 --- a/ps2xRuntime/include/ps2_runtime_calls.h
 +++ b/ps2xRuntime/include/ps2_runtime_calls.h
-@@ -71,7 +71,9 @@
+@@ -71,7 +71,9 @@ namespace ps2_runtime_calls
  
      inline std::string_view resolveStubName(std::string_view name)
      {

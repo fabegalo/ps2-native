@@ -1,6 +1,21 @@
 Bind prepared IOP instructions by exact content and module-relative offsets.
 Keep memory, interrupts, DMA and scheduling in the existing executor.
 
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index 492bd5b558919385288c2a270d857e5612910048..58f7a2d2695344db099bd5608fe89bc5f1e86ff0 100644
+--- a/ps2xIOP/CMakeLists.txt
++++ b/ps2xIOP/CMakeLists.txt
+@@ -15,6 +15,7 @@ add_library(ps2_iop STATIC
+     src/emulator/core/iop_sio2.cpp
+     src/emulator/core/iop_spu2.cpp
+     src/emulator/services/iop_module_loader.cpp
++    src/emulator/services/iop_aot_registry.cpp
+     src/emulator/services/iop_rpc.cpp
+     src/emulator/imports/iop_cdvd.cpp
+     src/emulator/imports/iop_dmacman.cpp
+diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb1835156ec876ab3f4e742ac92cf059af62abe1
 --- /dev/null
 +++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
 @@ -0,0 +1,24 @@
@@ -28,32 +43,84 @@ Keep memory, interrupts, DMA and scheduling in the existing executor.
 +// loaded addresses, instruction validation and lifetime belong to each console.
 +void registerIopAotModule(IopAotModule module);
 +}
---- /dev/null
-+++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
-@@ -0,0 +1,23 @@
-+#pragma once
-+#include "ps2x/iop/iop_aot.h"
-+#include <map>
-+#include <optional>
-+#include <span>
-+#include <vector>
-+
-+namespace ps2x::iop::detail {
-+class IopAotRegistry {
-+public:
-+    size_t bind(std::span<const uint8_t> image, uint32_t base, uint32_t size,
-+                bool relocationsComplete, const IopMemory& memory);
-+    std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
-+    void eraseRange(uint32_t base, uint32_t size);
-+    void clear() { entries.clear(); }
-+private:
-+    struct BoundEntry {
-+        uint32_t base, instruction;
-+        IopAotInstruction execute;
-+    };
-+    std::map<uint32_t, BoundEntry> entries;
-+};
-+}
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index c63c8959b64205828980046d4adb2db5acb34b6e..07d49af6c9c99fbfb8b7c6d9ee98ce136d364ea9 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -10,6 +10,7 @@
+ #include "imports/iop_loadcore.h"
+ #include "core/iop_memory.h"
+ #include "services/iop_module_loader.h"
++#include "services/iop_aot_registry.h"
+ #include "services/iop_rpc.h"
+ #include "imports/iop_stdio.h"
+ #include "imports/iop_sysclib.h"
+@@ -127,6 +128,7 @@ namespace ps2x::iop::detail
+             attachMemoryCard();
+             kernel.reset();
+             modules.clear();
++            aot.clear();
+             imports.reset();
+             rpc.reset();
+             cdvd.reset();
+@@ -459,7 +461,15 @@ namespace ps2x::iop::detail
+                 }
+             }
+ 
+-            const bool running = cpuCore.executeInstruction(cpu);
++            std::optional<bool> native;
++            try { native = aot.execute(cpu, memory); }
++            catch (const std::exception& error) {
++                cpu.stopped = true;
++                lastError = error.what();
++                log(LogLevel::Error, lastError);
++                throw;
++            }
++            const bool running = native ? *native : cpuCore.executeInstruction(cpu);
+             schedulePendingDma();
+             ++totalInstructions;
+             ++totalCycles;
+@@ -799,6 +809,21 @@ namespace ps2x::iop::detail
+             module.gp = loaded.gp;
+             module.reserved = loaded.reserved;
+ 
++            size_t nativeEntries = 0;
++            try {
++                nativeEntries = aot.bind(image, loaded.base, loaded.size,
++                                         loaded.relocationsComplete, memory);
++            } catch (...) {
++                aot.eraseRange(loaded.base, loaded.size);
++                memory.freeAllocation(loaded.base);
++                throw;
++            }
++            if (nativeEntries) {
++                std::ostringstream nativeLog;
++                nativeLog << "[IOP-AOT] bound instructions=" << nativeEntries
++                          << " base=0x" << std::hex << loaded.base;
++                log(LogLevel::Info, nativeLog.str());
++            }
+             // Module entries take (argc, argv); drivers such as CRI ADX read their configuration
+             // ("spucore=1", thread priorities) from argv and silently fall back to defaults otherwise.
+             const std::span<const uint8_t> rawArguments(static_cast<const uint8_t *>(arguments),
+@@ -879,6 +904,7 @@ namespace ps2x::iop::detail
+             kernel.terminateThreadsInRange(it->second.base, it->second.size);
+             rpc.removeServersInRange(it->second.base, it->second.size);
+             imports.eraseRange(it->second.base, it->second.size);
++            aot.eraseRange(it->second.base, it->second.size);
+             if (it->second.reserved)
+                 (void)memory.freeAllocation(it->second.base);
+             modules.erase(it);
+@@ -890,6 +916,7 @@ namespace ps2x::iop::detail
+ 
+         IopHost &host;
+         IopMemory memory;
++        IopAotRegistry aot;
+         IopSysmem sysmem;
+         IopKernel kernel;
+         IopCdvd cdvd;
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0bf3e92482facbe0955d3c06be20a6e339f3b95
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 @@ -0,0 +1,81 @@
@@ -138,86 +205,32 @@ Keep memory, interrupts, DMA and scheduling in the existing executor.
 +}
 +}
 +}
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -9,6 +9,7 @@
- #include "imports/iop_loadcore.h"
- #include "core/iop_memory.h"
- #include "services/iop_module_loader.h"
-+#include "services/iop_aot_registry.h"
- #include "services/iop_rpc.h"
- #include "imports/iop_stdio.h"
- #include "imports/iop_sysclib.h"
-@@ -121,6 +122,7 @@
-             memory.reset();
-             kernel.reset();
-             modules.clear();
-+            aot.clear();
-             imports.reset();
-             rpc.reset();
-             cdvd.reset();
-@@ -405,7 +407,15 @@
-                 return !cpu.stopped;
-             }
- 
--            const bool running = cpuCore.executeInstruction(cpu);
-+            std::optional<bool> native;
-+            try { native = aot.execute(cpu, memory); }
-+            catch (const std::exception& error) {
-+                cpu.stopped = true;
-+                lastError = error.what();
-+                log(LogLevel::Error, lastError);
-+                throw;
-+            }
-+            const bool running = native ? *native : cpuCore.executeInstruction(cpu);
-             schedulePendingDma();
-             ++totalInstructions;
-             ++totalCycles;
-@@ -650,6 +660,21 @@
-             module.entry = loaded.entry;
-             module.gp = loaded.gp;
- 
-+            size_t nativeEntries = 0;
-+            try {
-+                nativeEntries = aot.bind(image, loaded.base, loaded.size,
-+                                         loaded.relocationsComplete, memory);
-+            } catch (...) {
-+                aot.eraseRange(loaded.base, loaded.size);
-+                memory.freeAllocation(loaded.base);
-+                throw;
-+            }
-+            if (nativeEntries) {
-+                std::ostringstream nativeLog;
-+                nativeLog << "[IOP-AOT] bound instructions=" << nativeEntries
-+                          << " base=0x" << std::hex << loaded.base;
-+                log(LogLevel::Info, nativeLog.str());
-+            }
-             uint32_t args = 0u;
-             if (arguments && argumentSize)
-             {
-@@ -713,6 +738,7 @@
-             kernel.terminateThreadsInRange(it->second.base, it->second.size);
-             rpc.removeServersInRange(it->second.base, it->second.size);
-             imports.eraseRange(it->second.base, it->second.size);
-+            aot.eraseRange(it->second.base, it->second.size);
-             memory.freeAllocation(it->second.base);
-             modules.erase(it);
-             kernel.cleanupDeadThreads();
-@@ -723,6 +749,7 @@
- 
-         IopHost &host;
-         IopMemory memory;
-+        IopAotRegistry aot;
-         IopSysmem sysmem;
-         IopKernel kernel;
-         IopCdvd cdvd;
---- a/ps2xIOP/CMakeLists.txt
-+++ b/ps2xIOP/CMakeLists.txt
-@@ -13,6 +13,7 @@
-     src/emulator/core/iop_kernel.cpp
-     src/emulator/core/iop_memory.cpp
-     src/emulator/services/iop_module_loader.cpp
-+    src/emulator/services/iop_aot_registry.cpp
-     src/emulator/services/iop_rpc.cpp
-     src/emulator/imports/iop_cdvd.cpp
-     src/emulator/imports/iop_heaplib.cpp
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a2e2952754f52640a257bfeef723cb18c62188b
+--- /dev/null
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+@@ -0,0 +1,23 @@
++#pragma once
++#include "ps2x/iop/iop_aot.h"
++#include <map>
++#include <optional>
++#include <span>
++#include <vector>
++
++namespace ps2x::iop::detail {
++class IopAotRegistry {
++public:
++    size_t bind(std::span<const uint8_t> image, uint32_t base, uint32_t size,
++                bool relocationsComplete, const IopMemory& memory);
++    std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
++    void eraseRange(uint32_t base, uint32_t size);
++    void clear() { entries.clear(); }
++private:
++    struct BoundEntry {
++        uint32_t base, instruction;
++        IopAotInstruction execute;
++    };
++    std::map<uint32_t, BoundEntry> entries;
++};
++}

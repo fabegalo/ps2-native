@@ -2,9 +2,11 @@ Serve IOMAN open/close/read/write/lseek/ioctl/dir/stat/format through the guest 
 As ps2sdk ioman.c: a 16-entry iop_io_file_t table in IOP RAM, "dev[unit]:path" parsing,
 fd = table index and -EBADF/-ENODEV/-EMFILE/-EINVAL, replacing the missing-import v0=0.
 
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+index 3eb41190f592d93e98306535754579ce1e1dd5a8..78a99aa1725c0bfbe7191a5eb002548970e9bb73 100644
 --- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
-@@ -16,6 +16,27 @@
+@@ -16,6 +16,27 @@ namespace ps2x::iop::detail
      void IopIoman::reset()
      {
          m_devices.clear();
@@ -32,7 +34,7 @@ fd = table index and -EBADF/-ENODEV/-EMFILE/-EINVAL, replacing the missing-impor
      }
  
      bool IopIoman::dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor)
-@@ -85,7 +106,127 @@
+@@ -85,6 +106,126 @@ namespace ps2x::iop::detail
              return true;
          }
          default:
@@ -41,7 +43,7 @@ fd = table index and -EBADF/-ENODEV/-EMFILE/-EINVAL, replacing the missing-impor
 +
 +        // File services (ps2sdk ioman exports 4-18): run the registered guest driver's operation.
 +        if (ordinal < 4u || ordinal > 18u)
-             return false;
++            return false;
 +        constexpr uint32_t kEBADF = 9u, kENODEV = 19u, kEINVAL = 22u, kEMFILE = 24u;
 +        constexpr uint32_t kRead = 1u, kWrite = 2u;
 +        const auto fail = [&](uint32_t error) { setV0(0u - error); return true; };
@@ -156,13 +158,14 @@ fd = table index and -EBADF/-ENODEV/-EMFILE/-EINVAL, replacing the missing-impor
 +            return true;
 +        default:
 +            (void)a3;
-+            return false;
+             return false;
          }
      }
- }
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
+index 182f786b1763c570e78af60d39dc41584e37d9dc..67189e4adafbf8e57a5b820835de2c9bb9bcb498 100644
 --- a/ps2xIOP/src/emulator/imports/iop_ioman.h
 +++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
-@@ -26,7 +26,15 @@
+@@ -26,7 +26,15 @@ namespace ps2x::iop::detail
              std::string name;
          };
  

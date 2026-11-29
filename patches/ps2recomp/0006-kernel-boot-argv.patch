@@ -1,9 +1,11 @@
 Kernel boot arguments: SetupThread fills crt0 argc/argv with the disc boot path, as the BIOS does.
 Motivation: gow-native-pc 5b1a25a (God of War builds its IRX paths from argv[0]).
 
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index f047af5b22d3447219e8103ea2724ca9beec2a2c..9bc1329e2b5961a6f602b384759f1ca94f7c987d 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
-@@ -383,6 +383,7 @@ public:
+@@ -384,6 +384,7 @@ public:
      // Guest memory owned by HLE kernel/library stubs (GS, font, SIF, MPEG packets). It comes from
      // EE kernel RAM, which games do not allocate, never from the heap a game declares with SetupHeap.
      uint32_t kernelMalloc(uint32_t size, uint32_t alignment = 16u);
@@ -11,6 +13,8 @@ Motivation: gow-native-pc 5b1a25a (God of War builds its IRX paths from argv[0])
      void kernelFree(uint32_t guestAddr);
      uint32_t guestHeapBase() const;
      uint32_t guestHeapEnd() const;
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 401e53e7144da86882323531f17a78270dd66801..8653e12a049cc51c97d9d420f1f3132b1f211e93 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 @@ -530,6 +530,21 @@ namespace ps2_syscalls
@@ -33,5 +37,5 @@ Motivation: gow-native-pc 5b1a25a (God of War builds its IRX paths from argv[0])
 +        }
 +
          scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
-         setReturnU32(ctx, sp);
-     }
+         if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE)
+         {

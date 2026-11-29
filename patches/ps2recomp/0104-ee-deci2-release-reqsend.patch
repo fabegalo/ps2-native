@@ -2,6 +2,8 @@ Compile Deci2Call in Release and complete reqsend without a host debugger.
 The empty Release syscall left v0 stale, so OSDSYS TTY output waited forever for its busy
 word. As PCSX2 __Deci2Call does, reqsend shows the packet text and clears word 3 of opt.
 
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Deci2.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Deci2.cpp
+index 039da2fb04ebd159ff19d7d5a5fca9b2e1082c56..3b94d5ee6665449c26a5f7c4f2a115633b6639ca 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Deci2.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Deci2.cpp
 @@ -125,7 +125,7 @@ namespace ps2_syscalls

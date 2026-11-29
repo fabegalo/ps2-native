@@ -4,6 +4,8 @@ send routine completes instead of polling absent registers. Add the boot front-p
 drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0x29, 0x31,
 0x32); any other command fails naming its parameters.
 
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+index 55479d30942f335009c0b41b221eb81f1eda5aa0..b6ff8f96eb28ca3aab4209a32490881d018d51c1 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -1,5 +1,6 @@
@@ -56,9 +58,11 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
      if(command<0x81 || command>0x88) {
          if(command==0x8f) { if(!input.empty() || m.phase<4)return fail();return true; }
          return false;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 9a5aea3fa15e324b63a1ec0a1962c40ec22267d4..cc7f577bc45e5e849a6f3ff5bc277bc59fb95d69 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -49,6 +49,9 @@ namespace ps2x::iop::detail
+@@ -54,6 +54,9 @@ namespace ps2x::iop::detail
          m_sio2Command = m_sio2Received = m_sio2BlockSize = 0;
          m_sio2Status = 0x1d100;
          m_sio2Interrupt = 0;
@@ -68,17 +72,17 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
          std::fill(m_ram.begin(), m_ram.end(), uint8_t{0});
          std::fill(m_owned.begin(), m_owned.end(), uint8_t{0});
          std::fill(m_scratch.begin(), m_scratch.end(), uint8_t{0});
-@@ -101,6 +104,8 @@ namespace ps2x::iop::detail
-             return m_ram[phys];
-         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+@@ -109,6 +112,8 @@ namespace ps2x::iop::detail
              return m_scratch[phys - ScratchBase];
+         if (IopSpu2::contains(phys))
+             return static_cast<uint8_t>(m_spu2.read16(phys & ~1u) >> ((phys & 1u) * 8u));
 +        if (phys >= CdvdScmd && phys < CdvdScmd + 3u)
 +            return readScmd(phys);
          if (phys >= Rom0Base)
          {
              const auto &rom = rom0();
-@@ -168,6 +173,11 @@ namespace ps2x::iop::detail
-             m_scratch[phys - ScratchBase] = value;
+@@ -187,6 +192,11 @@ namespace ps2x::iop::detail
+             m_spu2.write16(phys & ~1u, static_cast<uint16_t>((current & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
              return;
          }
 +        if (phys >= CdvdScmd && phys < CdvdScmd + 3u)
@@ -89,8 +93,8 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
          const uint32_t aligned = phys & ~3u;
          uint32_t current = readHardware32(aligned);
          const uint32_t shift = (phys & 3u) * 8u;
-@@ -205,7 +215,7 @@ namespace ps2x::iop::detail
-             std::memcpy(m_scratch.data() + (phys - ScratchBase), &value, sizeof(value));
+@@ -235,7 +245,7 @@ namespace ps2x::iop::detail
+             m_spu2.write16(phys + 2u, static_cast<uint16_t>(value >> 16u));
              return;
          }
 -        if ((phys & 3u) == 0u)
@@ -98,7 +102,7 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
          {
              writeHardware32(phys, value);
              return;
-@@ -269,6 +279,48 @@ namespace ps2x::iop::detail
+@@ -299,6 +309,48 @@ namespace ps2x::iop::detail
          std::fill(m_owned.begin() + address, m_owned.begin() + address + size, uint8_t{1});
      }
  
@@ -147,9 +151,11 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
      bool IopMemory::isHardwareAddress(uint32_t address) const
      {
          const uint32_t phys = physicalAddress(address);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index b020df003671aa348c3b95cb634ad950bc6b9399..b706304eca741dbf5a0e1f509807d69abe7d4746 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -27,6 +27,7 @@ namespace ps2x::iop::detail
+@@ -36,6 +36,7 @@ namespace ps2x::iop::detail
          static constexpr uint32_t HardwareEnd = 0x1F900000u;
          static constexpr uint32_t Spu2Base = 0x1F900000u;
          static constexpr uint32_t Spu2End = 0x1FA00000u;
@@ -157,7 +163,7 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
          static constexpr uint32_t Rom0Base = 0x1FC00000u;
          static constexpr uint32_t Rom0Size = 4u * 1024u * 1024u;
          static constexpr uint32_t SifBase = 0x1D000000u;
-@@ -104,6 +105,8 @@ namespace ps2x::iop::detail
+@@ -188,6 +189,8 @@ namespace ps2x::iop::detail
          void finishSio2Packet();
          void memoryCardPacket(unsigned port, std::vector<uint8_t>& reply);
          void startSio2Dma(uint32_t address, uint32_t value);
@@ -166,7 +172,7 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
  
          struct SerialPad {
              uint8_t mode = 0x41;
-@@ -124,6 +127,11 @@ namespace ps2x::iop::detail
+@@ -208,6 +211,11 @@ namespace ps2x::iop::detail
          mutable std::deque<uint8_t> m_sio2Output;
          uint32_t m_sio2Command = 0, m_sio2Received = 0, m_sio2BlockSize = 0;
          uint32_t m_sio2Status = 0x1d100, m_sio2Interrupt = 0;
@@ -176,5 +182,5 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
 +        mutable std::deque<uint8_t> m_scmdResults;
 +        uint8_t m_scmdCommand = 0;
  
-         IopSpu2Backend* m_spu2 = nullptr;
+         IopSpu2Backend* m_spu2Backend = nullptr;  // the host SPU2 (PCSX2); with none attached the built-in IopSpu2 serves
          const uint64_t* m_spu2Cycle = nullptr;

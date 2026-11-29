@@ -1,17 +1,8 @@
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -44,7 +44,7 @@
- 
-         IopMemory();
- 
--        void reset();
-+        void reset(uint64_t cycle = 0);
-         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
-         void attachHost(IopHost* host) { m_host = host; }
-         bool completeSio2Dma(int irq);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index e4c4a4d91a8618b2b57d19e3a39062a3a271e430..b283524c8841fa1e9dbd04aca15dd945245e14f6 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -28,7 +28,7 @@
+@@ -33,7 +33,7 @@ namespace ps2x::iop::detail
          reset();
      }
  
@@ -20,161 +11,70 @@
      {
          if (m_host)
              for (int port = 0; port < 2; ++port) m_host->setPadRumble(port, 0, 0, 0);
-@@ -52,7 +52,7 @@
-         m_interruptMask = 0;
-         m_interruptControl = 1;
-         m_dmaStart.reset();
--        if (m_spu2) m_spu2->reset(m_ram.data(), RamSize, 0);
-+        if (m_spu2) m_spu2->reset(m_ram.data(), RamSize, cycle);
+@@ -58,7 +58,7 @@ namespace ps2x::iop::detail
+         m_dmaStarts.clear();
+         m_sio2.reset();
+         m_spu2.reset();
+-        if (m_spu2Backend) m_spu2Backend->reset(m_ram.data(), RamSize, 0);
++        if (m_spu2Backend) m_spu2Backend->reset(m_ram.data(), RamSize, cycle);
      }
  
      void IopMemory::attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle)
---- a/ps2xIOP/src/emulator/services/iop_rpc.h
-+++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -6,6 +6,8 @@
- #include <cstddef>
- #include <cstdint>
- #include <deque>
-+#include <optional>
-+#include <string>
- #include <vector>
- #include <unordered_map>
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index a32d1b0e0a0c4d0952c7776a2f94a9fdcd03969d..c7408dc9418a3bab3758a24ce60c8d9a9c15767e 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -55,7 +55,7 @@ namespace ps2x::iop::detail
  
-@@ -58,6 +60,8 @@
-         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
-         void onSifTransfer(const SifTransfer &transfer);
-         void flushSifCommands();
-+        std::optional<std::string> takeResetRequest();
-+        void holdBootEnd(bool hold) { m_holdBootEnd = hold; }
-         uint32_t readSifRegister(uint32_t reg);
-         uint32_t writeSifRegister(uint32_t reg, uint32_t value);
-         void removeServersInRange(uint32_t base, uint32_t size);
-@@ -86,6 +90,8 @@
-         std::unordered_map<uint32_t, RpcServer> m_servers;
-         uint32_t m_nextDmaId = 1u;
-         bool m_sifInitialized = false;
-+        bool m_holdBootEnd = false;
-+        std::optional<std::string> m_resetRequest;
-         uint32_t m_commandBuffer = 0;
-         uint32_t m_eeCommandBuffer = 0;
-         std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
---- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
-+++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -25,6 +25,8 @@
-     void IopRpcBridge::reset()
-     {
-         m_servers.clear();
-+        m_resetRequest.reset();
-+        m_holdBootEnd = false;
-         m_nextDmaId = 1u;
-         m_sifInitialized = false;
-         m_commandBuffer = 0;
-@@ -407,6 +409,22 @@
-             }
-             m_host.log(LogLevel::Debug, message.str());
-         }
-+        if (command == 0x80000003u)
-+        {
-+            if (bytes < 24 || packet[4] > bytes - 24 || packet[5] != 0)
-+                throw std::runtime_error("[IOP-BOOT] malformed or unsupported RESET packet");
-+            const char* args = reinterpret_cast<const char*>(packet.data()) + 24;
-+            const uint32_t count = packet[4];
-+            std::string arguments(args, count);
-+            if (!arguments.empty() && arguments.back() == '\0') arguments.pop_back();
-+            if (arguments.find('\0') != std::string::npos)
-+                throw std::runtime_error("[IOP-BOOT] RESET command line contains an embedded NUL");
-+            if (m_resetRequest)
-+                throw std::runtime_error("[IOP-BOOT] RESET already pending");
-+            m_resetRequest = std::move(arguments);
-+            m_holdBootEnd = true;
-+            return;
-+        }
-         if ((command == 0x80000002u && option == 0) || command == 0x80000000u)
-         {
-             if (bytes < 20 || !packet[4]) return;
-@@ -429,6 +447,13 @@
-         }
-     }
+         IopMemory();
  
-+    std::optional<std::string> IopRpcBridge::takeResetRequest()
-+    {
-+        auto request = std::move(m_resetRequest);
-+        m_resetRequest.reset();
-+        return request;
-+    }
-+
-     void IopRpcBridge::flushSifCommands()
-     {
-         while (!m_pendingCommands.empty())
-@@ -451,7 +476,8 @@
-             if (!m_commandBuffer) return 0;
-             if (reg == 2u) return m_commandBuffer;
-             const auto found = m_sifRegisters.find(reg);
--            return found == m_sifRegisters.end() ? 0x00020000u : found->second;
-+            const uint32_t value = found == m_sifRegisters.end() ? 0x00020000u : found->second;
-+            return m_holdBootEnd ? value & ~0x00040000u : value;
-         }
-         const auto found = m_sifRegisters.find(reg);
-         return found == m_sifRegisters.end() ? 0u : found->second;
---- a/ps2xIOP/src/emulator/iop_emulator.h
-+++ b/ps2xIOP/src/emulator/iop_emulator.h
-@@ -5,6 +5,7 @@
- 
- #include <cstdint>
- #include <memory>
-+#include <optional>
- #include <string>
- #include <string_view>
- #include <vector>
-@@ -21,6 +22,9 @@
-         IopEmulator &operator=(const IopEmulator &) = delete;
- 
-         void reset();
-+        void reboot();
-+        std::optional<std::string> takeResetRequest();
-+        void holdBootEnd(bool hold);
-         void setUsbDisconnectedMode(bool active);
-         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
-         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
+-        void reset();
++        void reset(uint64_t cycle = 0);
+         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
+         [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
+         void attachHost(IopHost* host) { m_host = host; }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index e254423a8707ed0fcb1c0cc5dbfbabeb1cbb0762..e5507ce9bf01432ea4602eb9f4ae2d5dd99d24fa 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -119,9 +119,10 @@
+@@ -124,9 +124,10 @@ namespace ps2x::iop::detail
              reset();
          }
  
 -        void reset()
--        {
--            memory.reset();
 +        void reset(uint64_t cycle = 0)
-+        {
+         {
+-            memory.reset();
 +            aotOnly = false;
 +            memory.reset(cycle);
+             attachMemoryCard();
              kernel.reset();
              modules.clear();
-             aot.clear();
-@@ -136,7 +137,7 @@
+@@ -142,8 +143,8 @@ namespace ps2x::iop::detail
+             earliestDmaInterrupt = UINT64_MAX;
              pendingGuestCallbacks.clear();
              nextModuleId = 1;
-             moduleCursor = kModuleLoadBase;
 -            totalCycles = 0;
+-            spu2Cycle = 0;
 +            totalCycles = cycle;
++            spu2Cycle = cycle;
+             spu2Output.clear();
              totalInstructions = 0;
              totalNativeInstructions = totalDecodedInstructions = 0;
-             eeCycleCarry = 0;
-@@ -512,6 +513,12 @@
-                 lastError = error.what();
+@@ -547,6 +548,12 @@ namespace ps2x::iop::detail
                  log(LogLevel::Error, lastError);
                  throw;
-+            }
+             }
 +            if (!native && aotOnly) {
 +                std::ostringstream error;
 +                error << "[IOP-BOOT] AOT entry missing pc=0x" << std::hex << cpu.pc
 +                      << "; prepare the original IOP module before execution";
 +                throw std::runtime_error(error.str());
-             }
++            }
              const bool running = native ? *native : cpuCore.executeInstruction(cpu);
              if (native) ++totalNativeInstructions; else ++totalDecodedInstructions;
-@@ -900,6 +907,7 @@
+             schedulePendingDma();
+@@ -1052,6 +1059,7 @@ namespace ps2x::iop::detail
          uint64_t eeCycleCarry = 0;
          CpuState *activeCpu = nullptr;
          std::string lastError;
@@ -182,7 +82,7 @@
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
          uint32_t callDepth = 0u;
-@@ -970,6 +978,26 @@
+@@ -1133,6 +1141,26 @@ namespace ps2x::iop::detail
          return m_impl->rpc.writeSifRegister(reg, value);
      }
  
@@ -209,24 +109,30 @@
      void IopEmulator::onSifTransfer(const SifTransfer &transfer)
      {
          m_impl->rpc.onSifTransfer(transfer);
---- a/ps2xIOP/src/emulator/services/iop_module_loader.h
-+++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
-@@ -4,6 +4,7 @@
- #include <functional>
- #include <span>
- #include <string_view>
-+#include <string>
- #include <vector>
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index fd134aa3b2d38cf1f6b870997bca99c32ce71351..4d68cb8b2e1c032db04e845d1b1705df2138ba81 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -5,6 +5,7 @@
  
- namespace ps2x::iop
-@@ -42,6 +43,7 @@
-     class IopModuleLoader
-     {
-     public:
-+        [[nodiscard]] static std::vector<std::string> readBootModules(IopHost &host, std::string_view arguments);
-         [[nodiscard]] static bool readWholeHostFile(IopHost &host, std::string_view guestPath, std::vector<uint8_t> &bytes);
-         [[nodiscard]] static bool readElf(const std::function<bool(uint32_t, void *, size_t)> &read, uint32_t address, std::vector<uint8_t> &bytes);
-         [[nodiscard]] static IopImageLoadResult load(std::span<const uint8_t> image, IopMemory &memory, uint32_t moduleCursor);
+ #include <cstdint>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -21,6 +22,9 @@ namespace ps2x::iop::detail
+         IopEmulator &operator=(const IopEmulator &) = delete;
+ 
+         void reset();
++        void reboot();
++        std::optional<std::string> takeResetRequest();
++        void holdBootEnd(bool hold);
+         void setUsbDisconnectedMode(bool active);
+         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
+         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+index e079455abd9c053cd8d6ec453b90c6d9b5a0be0c..a3d0175c47558b95ebb5f11ae899accc3ac5cf94 100644
 --- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
 @@ -7,6 +7,8 @@
@@ -238,7 +144,7 @@
  
  namespace ps2x::iop::detail
  {
-@@ -298,6 +300,83 @@
+@@ -298,6 +300,83 @@ namespace ps2x::iop::detail
          }
      }
  
@@ -322,6 +228,119 @@
      bool IopModuleLoader::readWholeHostFile(IopHost &host, std::string_view guestPath, std::vector<uint8_t> &bytes)
      {
          const std::string translated = host.translateGuestPath(guestPath);
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.h b/ps2xIOP/src/emulator/services/iop_module_loader.h
+index e3da58f067f47fcfd1929d4041a0724fd2982471..e6962da0a4d7c1c08bd6965b796340c7b1d08662 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.h
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
+@@ -4,6 +4,7 @@
+ #include <functional>
+ #include <span>
+ #include <string_view>
++#include <string>
+ #include <vector>
+ 
+ namespace ps2x::iop
+@@ -42,6 +43,7 @@ namespace ps2x::iop::detail
+     class IopModuleLoader
+     {
+     public:
++        [[nodiscard]] static std::vector<std::string> readBootModules(IopHost &host, std::string_view arguments);
+         [[nodiscard]] static bool readWholeHostFile(IopHost &host, std::string_view guestPath, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool readElfFromGuest(IopHost &host, uint32_t guestAddress, std::vector<uint8_t> &bytes);
+         [[nodiscard]] static bool readElfFromIopRam(const IopMemory &memory, uint32_t iopAddress, std::vector<uint8_t> &bytes);
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index ac2e65e5a3c78d11fc6b6f8735f302a33fa58ddd..0d22a0724e091975cbc1c6af26d5bd93bcfe9bf2 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -25,6 +25,8 @@ namespace ps2x::iop::detail
+     void IopRpcBridge::reset()
+     {
+         m_servers.clear();
++        m_resetRequest.reset();
++        m_holdBootEnd = false;
+         m_nextDmaId = 1u;
+         m_sifInitialized = false;
+         m_commandBuffer = 0;
+@@ -417,6 +419,22 @@ namespace ps2x::iop::detail
+             }
+             m_host.log(LogLevel::Debug, message.str());
+         }
++        if (command == 0x80000003u)
++        {
++            if (bytes < 24 || packet[4] > bytes - 24 || packet[5] != 0)
++                throw std::runtime_error("[IOP-BOOT] malformed or unsupported RESET packet");
++            const char* args = reinterpret_cast<const char*>(packet.data()) + 24;
++            const uint32_t count = packet[4];
++            std::string arguments(args, count);
++            if (!arguments.empty() && arguments.back() == '\0') arguments.pop_back();
++            if (arguments.find('\0') != std::string::npos)
++                throw std::runtime_error("[IOP-BOOT] RESET command line contains an embedded NUL");
++            if (m_resetRequest)
++                throw std::runtime_error("[IOP-BOOT] RESET already pending");
++            m_resetRequest = std::move(arguments);
++            m_holdBootEnd = true;
++            return;
++        }
+         if ((command == 0x80000002u && option == 0) || command == 0x80000000u)
+         {
+             if (bytes < 20 || !packet[4]) return;
+@@ -439,6 +457,13 @@ namespace ps2x::iop::detail
+         }
+     }
+ 
++    std::optional<std::string> IopRpcBridge::takeResetRequest()
++    {
++        auto request = std::move(m_resetRequest);
++        m_resetRequest.reset();
++        return request;
++    }
++
+     void IopRpcBridge::flushSifCommands()
+     {
+         while (!m_pendingCommands.empty())
+@@ -461,7 +486,8 @@ namespace ps2x::iop::detail
+             if (!m_commandBuffer) return 0;
+             if (reg == 2u) return m_commandBuffer;
+             const auto found = m_sifRegisters.find(reg);
+-            return found == m_sifRegisters.end() ? 0x00020000u : found->second;
++            const uint32_t value = found == m_sifRegisters.end() ? 0x00020000u : found->second;
++            return m_holdBootEnd ? value & ~0x00040000u : value;
+         }
+         const auto found = m_sifRegisters.find(reg);
+         return found == m_sifRegisters.end() ? 0u : found->second;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 5ae913085c35ce0ed3cfa59c6db53f43d5c96811..a887bc92435295e182478e8334318221961843e2 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -6,6 +6,8 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <deque>
++#include <optional>
++#include <string>
+ #include <vector>
+ #include <unordered_map>
+ 
+@@ -58,6 +60,8 @@ namespace ps2x::iop::detail
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+         void onSifTransfer(const SifTransfer &transfer);
+         void flushSifCommands();
++        std::optional<std::string> takeResetRequest();
++        void holdBootEnd(bool hold) { m_holdBootEnd = hold; }
+         uint32_t readSifRegister(uint32_t reg);
+         uint32_t writeSifRegister(uint32_t reg, uint32_t value);
+         void removeServersInRange(uint32_t base, uint32_t size);
+@@ -89,6 +93,8 @@ namespace ps2x::iop::detail
+         std::unordered_map<uint32_t, RpcServer> m_servers;
+         uint32_t m_nextDmaId = 1u;
+         bool m_sifInitialized = false;
++        bool m_holdBootEnd = false;
++        std::optional<std::string> m_resetRequest;
+         uint32_t m_commandBuffer = 0;
+         uint32_t m_eeCommandBuffer = 0;
+         std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 34ba1c5098b1b9ed6e562b2758f910abec0b1ac5..85cef1b8f0f1a9c21136adcb90185f1b5c5b8def 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -3,10 +3,12 @@
@@ -337,7 +356,7 @@
  #include <stdexcept>
  #include <unordered_map>
  #include <unordered_set>
-@@ -251,6 +253,35 @@
+@@ -256,6 +258,35 @@ namespace ps2x::iop
              }
          }
          m_impl->emulator.onSifTransfer(transfer);

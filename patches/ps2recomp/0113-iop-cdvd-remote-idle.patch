@@ -1,6 +1,8 @@
 Answer sceRemote2Read (S-command 0x1E, 0:5) as an idle IR receiver, status 0 and code 0x14
 with no key, as PCSX2 CDVD.cpp cdvdWrite16 does; the OSD polls it during boot.
 
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+index e2df025cc2ff79c87037a4dc01fc9cf177b6842f..dd3a2ce4f740eb8ae8fcc50c422dd1395b49c22a 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -124,6 +124,9 @@ bool IopMagicGate::mecha(IopHost& host,uint8_t command,std::span<const uint8_t>

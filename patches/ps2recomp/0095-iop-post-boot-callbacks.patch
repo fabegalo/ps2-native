@@ -2,9 +2,12 @@ IOP LOADCORE post-boot callbacks: preserve original EESYNC as the BOOTEND produc
 Behavioral reference: ps2dev/ps2sdk iop/system/loadcore/src/loadcore.c (AddRebootNotifyHandler and boot phases).
 Maintainer approved completing this existing HLE contract on 2026-11-15.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 489b832159742359f07f84cbbdb038a861bdb2ac..a16c0f2c59f26f1a69a686decda48cda28a0ffc9 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -98,4 +98,7 @@
+@@ -101,6 +101,9 @@ namespace ps2x::iop::detail
+             uint32_t argument = 0u;
          };
  
 +        struct BootCallback : GuestCallback { uint32_t priority; };
@@ -12,15 +15,19 @@ Maintainer approved completing this existing HLE contract on 2026-11-15.
 +
          explicit Impl(IopHost &hostRef)
              : host(hostRef),
-@@ -137,4 +140,7 @@
+               sysmem(host, memory),
+@@ -143,6 +146,9 @@ namespace ps2x::iop::detail
              pendingDmaInterrupts.clear();
+             earliestDmaInterrupt = UINT64_MAX;
              pendingGuestCallbacks.clear();
 +            bootCallbacks.clear();
 +            bootState = BootState::Inactive;
 +            bootPriority = 0;
              nextModuleId = 1;
-             moduleCursor = kModuleLoadBase;
-@@ -360,4 +366,26 @@
+             totalCycles = cycle;
+             spu2Cycle = cycle;
+@@ -381,6 +387,28 @@ namespace ps2x::iop::detail
+                 return ImportDisposition::Handled;
              }
  
 +            // PS2SDK loadcore:20 defers notifications through boot phases 0..3.
@@ -47,11 +54,11 @@ Maintainer approved completing this existing HLE contract on 2026-11-15.
 +            }
              if (iequals(call.library, "loadcore") && loadcore.dispatchImport(call.ordinal, cpu))
                  return ImportDisposition::Handled;
-@@ -639,4 +667,45 @@
-         {
+ 
+@@ -672,6 +700,47 @@ namespace ps2x::iop::detail
              return callFunction(address, a0, a1, a2, a3, gp, instructionBudget);
-+        }
-+
+         }
+ 
 +        uint32_t invokeBootCallback(const BootCallback& callback, uint32_t next, uint32_t delayed)
 +        {
 +            const auto argument = allocate(sizeof(uint32_t));
@@ -91,9 +98,13 @@ Maintainer approved completing this existing HLE contract on 2026-11-15.
 +                bootState = BootState::Complete;
 +            }
 +            catch (...) { bootState = BootState::Failed; throw; }
-         }
++        }
++
+         bool canRunThreads() const override { return activeCpu == nullptr; }
+         void runThreads(uint64_t cycles) override { runCycles(cycles); }
  
-@@ -923,4 +992,7 @@
+@@ -1064,6 +1133,9 @@ namespace ps2x::iop::detail
+         uint64_t eeCycleCarry = 0;
          CpuState *activeCpu = nullptr;
          std::string lastError;
 +        std::vector<BootCallback> bootCallbacks;
@@ -101,7 +112,9 @@ Maintainer approved completing this existing HLE contract on 2026-11-15.
 +        uint32_t bootPriority = 0;
          bool aotOnly = false;
          bool servicingDmaInterrupts = false;
-@@ -1008,4 +1080,10 @@
+         bool servicingGuestCallbacks = false;
+@@ -1154,6 +1226,12 @@ namespace ps2x::iop::detail
+         m_impl->eeCycleCarry = carry;
          m_impl->rpc.holdBootEnd(true);
          m_impl->aotOnly = true;
 +        m_impl->bootState = Impl::BootState::Pending;
@@ -112,19 +125,28 @@ Maintainer approved completing this existing HLE contract on 2026-11-15.
 +        m_impl->finishBootstrap();
      }
  
+     std::optional<std::string> IopEmulator::takeResetRequest()
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index 4d68cb8b2e1c032db04e845d1b1705df2138ba81..cc62bc623ce8856d6d7806285344de77f2197158 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
-@@ -24,4 +24,5 @@
+@@ -23,6 +23,7 @@ namespace ps2x::iop::detail
+ 
          void reset();
          void reboot();
 +        void finishBootstrap();
          std::optional<std::string> takeResetRequest();
          void holdBootEnd(bool hold);
+         void setUsbDisconnectedMode(bool active);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index e1249c223507522a60374d82d93c0a27aa7a89c9..f7d87045025edbcf3e382fb0af430efe1357a1fb 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -283,4 +283,5 @@
+@@ -287,6 +287,7 @@ namespace ps2x::iop
+             } else if (!hle) m_impl->moduleManager.observePhysicalLoad(result.moduleId, path);
              m_impl->rebuildRoutes();
          }
 +        m_impl->emulator.finishBootstrap();
          // EESYNC must actually publish BOOTEND; a loaded-module count is not completion.
          m_impl->emulator.holdBootEnd(false);
+         m_impl->host.log(LogLevel::Info, (m_impl->emulator.readSifRegister(4) & 0x40000u)

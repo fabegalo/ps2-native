@@ -1,3 +1,5 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 3a895f5ea2f8373591163c0e995909d98e9458c7..f3dbf725cf7c5ad726b617d7f19a0a4710cf4c8d 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -7,6 +7,7 @@
@@ -6,9 +8,9 @@
  #include <cassert>
 +#include <cstdlib>
  #include <cstring>
+ #include <iostream>
  #include <limits>
- #include <stdexcept>
-@@ -404,6 +405,10 @@
+@@ -406,6 +407,10 @@ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
  void EeScheduler::run()
  {
      assertExecutor();

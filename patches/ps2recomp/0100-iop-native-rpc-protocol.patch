@@ -3,9 +3,23 @@ The EE original completion handler receives RPC_END over the real SIF0 transport
 Reference: ps2dev/ps2sdk common/include/sifrpc-common.h and iop/system/sifcmd/src/sifrpc.c.
 Maintainer approved this HLE protocol coverage on 2026-11-15.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 607eb41c96d67997333d3a85e6e4469357a8d535..9bcf74db46944d13690b94c99f48bdef2b9a7746 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -912,6 +912,7 @@ namespace ps2x::iop::detail
+                 const uint64_t target = totalCycles + cycles;
+                 while (totalCycles < target)
+                 {
++                    rpc.advanceNativeRpc();
+                     rpc.flushSifCommands();
+                     if (memory.hasSpu2Backend()) serviceSpu2();
+                     else advanceSpu2();
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index ba2ebf0df63d8aae2a194e4f173d84be9e7a485a..c5b4d07f1ab2f445fd15407e8b00dfd25dcd03cd 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -42,6 +42,8 @@
+@@ -42,6 +42,8 @@ namespace ps2x::iop::detail
          m_eeCommandBuffer = 0;
          m_sifRegisters.clear();
          m_pendingCommands.clear();
@@ -14,7 +28,7 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          m_queueThreads.clear();
          m_call = {};
      }
-@@ -371,10 +373,27 @@
+@@ -381,10 +383,27 @@ namespace ps2x::iop::detail
      {
          RpcResult result{};
          const auto serverIt = m_servers.find(request.sid);
@@ -36,15 +50,14 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
 +        }
          if (serverIt == m_servers.end() || serverIt->second.function == 0u)
              return result;
--
--        RpcServer &server = serverIt->second;
 +        if (m_call.active) throw std::runtime_error("IOP RPC server is already executing a request");
-+
+ 
+-        RpcServer &server = serverIt->second;
 +        const RpcServer server = serverIt->second;
          if (request.send.size != 0u && server.buffer != 0u)
          {
              const uint32_t copySize = std::min<uint32_t>(request.send.size, IopMemory::RamSize - std::min(server.buffer, IopMemory::RamSize));
-@@ -390,27 +409,8 @@
+@@ -400,27 +419,8 @@ namespace ps2x::iop::detail
          // sceSifRpcLoop, under the IOP priority scheduler, so its semaphores
          // and locks exclude the module's other threads as on the console.
          uint32_t returnPointer = 0u;
@@ -52,7 +65,8 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
 -        if (const auto queue = m_queueThreads.find(server.queue); queue != m_queueThreads.end())
 -            loop = m_kernel.findThread(queue->second);
 -        if (loop != nullptr && loop->state == IopThreadState::Sleep && !m_call.active && executor.canRunThreads())
--        {
++        if (executor.canRunThreads() && startServerCall(server, request.function, request.send.size))
+         {
 -            m_call = {};
 -            m_call.active = true;
 -            m_call.thread = loop->id;
@@ -69,17 +83,13 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
 -            cpu.branchPending = cpu.pendingLoad = false;
 -            cpu.stopped = cpu.yielded = cpu.exception = false;
 -            loop->state = IopThreadState::Ready;
-+        if (executor.canRunThreads() && startServerCall(server, request.function, request.send.size))
-+        {
              constexpr uint64_t kSlice = 4096u;
              for (uint64_t ran = 0u; !m_call.done && ran < kIopClockHz; ran += kSlice)
                  executor.runThreads(kSlice);
-@@ -453,6 +453,122 @@
-         result.signalNowaitCompletion = true;
-         result.signalCompletion = true;
+@@ -465,6 +465,122 @@ namespace ps2x::iop::detail
          return result;
-+    }
-+
+     }
+ 
 +    bool IopRpcBridge::startServerCall(const RpcServer& server, uint32_t function, uint32_t size)
 +    {
 +        const auto queue = m_queueThreads.find(server.queue);
@@ -194,10 +204,12 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
 +            m_nativeCall = request;
 +        }
 +        m_pendingRpc.pop_front();
-     }
- 
++    }
++
      void IopRpcBridge::onSifTransfer(const SifTransfer &transfer)
-@@ -466,8 +582,10 @@
+     {
+         // Decode only packets delivered to the allocated IOP SIF mailbox.
+@@ -476,8 +592,10 @@ namespace ps2x::iop::detail
          std::array<uint32_t, 28> packet{};
          if (!m_memory.readRam(transfer.destinationAddress, packet.data(), transfer.size)) return;
          const uint32_t bytes = packet[0] & 0xffu;
@@ -209,13 +221,13 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          if (const char* trace = std::getenv("PS2N_DEVICE_TRACE"); trace && trace[0] && trace[0] != '0')
          {
              std::ostringstream message;
-@@ -479,7 +597,45 @@
+@@ -489,8 +607,46 @@ namespace ps2x::iop::detail
                  message << " reset-mode=" << packet[5] << " arg=";
                  message.write(reinterpret_cast<const char*>(packet.data()) + 24, count);
              }
 +            if (command == 0x80000009u && bytes == 64) message << " sid=0x" << std::hex << packet[8];
              m_host.log(LogLevel::Debug, message.str());
-+        }
+         }
 +        if (command == 0x80000009u || command == 0x8000000au) {
 +            if (bytes != 64u) return;
 +            RpcPacket request{};
@@ -252,9 +264,12 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
 +                m_pendingRpc.push_back(request);
 +            }
 +            return;
-         }
++        }
          if (command == 0x80000003u)
          {
+             if (bytes < 24 || packet[4] > bytes - 24 || packet[5] != 0)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 8c19ffb8768cf7f90cb0ce24ba0765f1b1ac11cc..63ec9d844f3ab7119acac59429486788b529a76a 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -4,6 +4,7 @@
@@ -265,7 +280,7 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
  #include <cstdint>
  #include <deque>
  #include <optional>
-@@ -60,6 +61,7 @@
+@@ -60,6 +61,7 @@ namespace ps2x::iop::detail
          [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
          void onSifTransfer(const SifTransfer &transfer);
          void flushSifCommands();
@@ -273,8 +288,8 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          std::optional<std::string> takeResetRequest();
          void holdBootEnd(bool hold) { m_holdBootEnd = hold; }
          void beginBoot();
-@@ -87,6 +89,12 @@
-             uint32_t queue = 0;
+@@ -90,6 +92,12 @@ namespace ps2x::iop::detail
+             int priority = -1;
          };
  
 +        using RpcPacket = std::array<uint32_t, 16>;
@@ -286,7 +301,7 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          IopHost &m_host;
          IopMemory &m_memory;
          IopKernel &m_kernel;
-@@ -102,6 +110,8 @@
+@@ -105,6 +113,8 @@ namespace ps2x::iop::detail
          uint32_t m_eeCommandBuffer = 0;
          std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
          std::deque<std::vector<uint8_t>> m_pendingCommands;
@@ -295,19 +310,11 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          std::unordered_map<uint32_t, int> m_queueThreads; // RPC queue -> server thread
          struct ServerCall
          {
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -875,6 +875,7 @@
-                 const uint64_t target = totalCycles + cycles;
-                 while (totalCycles < target)
-                 {
-+                    rpc.advanceNativeRpc();
-                     rpc.flushSifCommands();
-                     serviceSpu2();
-                     servicePendingDmaInterrupts();
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index cceb852ea6379b42012b91739c6b9dc14fba0fcc..5a4d35af8ac291935699f74bfa4fdf4a06fff52d 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -277,27 +277,6 @@
+@@ -282,27 +282,6 @@ namespace ps2x::iop
  
          RpcResult emulated = m_impl->emulator.handleRpc(request);
          if (emulated.handled) return emulated;
@@ -335,9 +342,11 @@ Maintainer approved this HLE protocol coverage on 2026-11-15.
          return hle ? hle->handleRpc(request) : emulated;
      }
  
+diff --git a/ps2xIOP/tests/iop_compat_test_support.h b/ps2xIOP/tests/iop_compat_test_support.h
+index c6309beeef439fc622d33a2a44e1ed39ce8f9c2d..6de55a83b5d1cc7617716feefdc7664b7fc8478a 100644
 --- a/ps2xIOP/tests/iop_compat_test_support.h
 +++ b/ps2xIOP/tests/iop_compat_test_support.h
-@@ -22,7 +22,7 @@
+@@ -22,7 +22,7 @@ namespace iop_test
              throw std::runtime_error(message);
      }
  

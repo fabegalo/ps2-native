@@ -1,19 +1,20 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+index 94be78914e25b111ee593160fb287d8b4618f0f2..92de9b3f1ac76cae4b58e1d90c743fbfb7637ebe 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
-@@ -283,8 +283,10 @@
+@@ -283,8 +283,10 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
      }
      case 0x24: // JR
      {
--        uint8_t is = VIS(instr);
--        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
 +        // Only conditional branches read the pre-write VI value; JR/JALR
 +        // use the current one (PCSX2 mVUanalyzeJump has no VI delay).
-+        uint8_t is = VIS(instr);
+         uint8_t is = VIS(instr);
+-        uint32_t target = ((uint32_t)(uint16_t)readBranchVi(is) * 8u) & pcMask;
 +        uint32_t target = ((uint32_t)(uint16_t)(is ? m_state.vi[is] : 0) * 8u) & pcMask;
          m_state.branchPending = true;
          m_state.branchTarget = target;
          m_state.branchDelay = 1;
-@@ -294,7 +296,7 @@
+@@ -294,7 +296,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
      {
          uint8_t it = VIT(instr);
          uint8_t is = VIS(instr);

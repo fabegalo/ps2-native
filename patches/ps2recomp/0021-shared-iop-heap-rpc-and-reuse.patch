@@ -2,19 +2,20 @@ Use the same IOP sysmem allocator for original heap RPC clients and direct HLE c
 Original heap initialization binds the client, preserving its compiled FreeIopHeap routine.
 API reference only: https://github.com/ps2dev/ps2sdk/blob/master/ee/kernel/src/iopheap.c (no source copied).
 
---- a/ps2xRuntime/include/ps2_runtime_calls.h
-+++ b/ps2xRuntime/include/ps2_runtime_calls.h
-@@ -73,7 +73,9 @@
-     {
-         const auto resolved = detail::resolveNameWithOptionalLeadingUnderscoreAlias(name, kStubNames);
-         // The IPU init HLE calls title-specific addresses; recompile the guest routine instead.
--        return resolved == "sceIpuInit" ? std::string_view{} : resolved;
-+        // Heap init must bind its original RPC client; a no-op leaves FreeIopHeap unbound.
-+        return resolved == "sceIpuInit" || resolved == "sceSifInitIopHeap"
-+                   ? std::string_view{} : resolved;
-     }
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 33e0405a78807d75f0e482606ff45be539d37f02..0d18a03572dd2dc62ff693c6f0ae79d28c0a88e8 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -410,6 +410,7 @@ namespace ps2x::iop::detail
  
-     inline bool isSyscallName(std::string_view name)
+     uint32_t IopMemory::allocate(uint32_t size, uint32_t alignment, std::optional<uint32_t> fixed)
+     {
++        if (size > HeapLimit - HeapBase) return 0u;
+         size = alignUp(std::max(size, 1u), 16u);
+         alignment = std::max<uint32_t>(alignment, 4u);
+         uint32_t address = 0u;
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 299d4225357ced4835cfaac4faf11284e8030d90..43bfb670f060c91a45298f02538ea5cfa3b5345d 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -7,6 +7,7 @@
@@ -25,7 +26,7 @@ API reference only: https://github.com/ps2dev/ps2sdk/blob/master/ee/kernel/src/i
  #include <unordered_map>
  #include <unordered_set>
  #include <utility>
-@@ -192,7 +193,7 @@
+@@ -197,7 +198,7 @@ namespace ps2x::iop
  
      bool IopSubsystem::canBindRpc(uint32_t sid) const noexcept
      {
@@ -34,18 +35,15 @@ API reference only: https://github.com/ps2dev/ps2sdk/blob/master/ee/kernel/src/i
          {
              return true;
          }
-@@ -205,11 +206,29 @@
+@@ -210,11 +211,29 @@ namespace ps2x::iop
          detail::IopService *hle = route != m_impl->routes.end() ? route->second : nullptr;
  
          RpcResult emulated = m_impl->emulator.handleRpc(request);
 -        if (emulated.handled || !hle)
--        {
--            return emulated;
--        }
--        return hle->handleRpc(request);
 +        if (emulated.handled) return emulated;
 +        if (request.sid == 0x80000003u)
-+        {
+         {
+-            return emulated;
 +            uint32_t argument = 0u;
 +            if (request.send.size != sizeof(argument) || request.receive.size < sizeof(argument) ||
 +                !m_impl->host.readGuest(request.send.address, &argument, sizeof(argument)))
@@ -64,44 +62,24 @@ API reference only: https://github.com/ps2dev/ps2sdk/blob/master/ee/kernel/src/i
 +            result.resultAddress = request.receive.address;
 +            result.serverDispatchPolicy = ServerDispatchPolicy::Suppress;
 +            return result;
-+        }
+         }
+-        return hle->handleRpc(request);
 +        return hle ? hle->handleRpc(request) : emulated;
      }
  
      void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
---- a/ps2xIOP/src/emulator/core/iop_memory.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -284,6 +284,7 @@
- 
-     uint32_t IopMemory::allocate(uint32_t size, uint32_t alignment, std::optional<uint32_t> fixed)
+diff --git a/ps2xRuntime/include/ps2_runtime_calls.h b/ps2xRuntime/include/ps2_runtime_calls.h
+index 834c886a3bb3e0135a0b4d7dd8e347a20a147ab1..e955e88dd6283a0cdb5a9a9d3d7539870d0d18b4 100644
+--- a/ps2xRuntime/include/ps2_runtime_calls.h
++++ b/ps2xRuntime/include/ps2_runtime_calls.h
+@@ -73,7 +73,9 @@ namespace ps2_runtime_calls
      {
-+        if (size > HeapLimit - HeapBase) return 0u;
-         size = alignUp(std::max(size, 1u), 16u);
-         alignment = std::max<uint32_t>(alignment, 4u);
-         if (fixed)
-@@ -299,7 +300,7 @@
-             return address;
-         }
- 
--        uint32_t candidate = alignUp(m_heapCursor, alignment);
-+        uint32_t candidate = alignUp(HeapBase, alignment);
-         for (;;)
-         {
-             bool overlap = false;
-@@ -339,7 +340,15 @@
- 
-     uint32_t IopMemory::maxFreeMemory() const
-     {
--        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
-+        auto blocks = m_allocations;
-+        std::sort(blocks.begin(), blocks.end(), [](const Allocation &a, const Allocation &b) { return a.address < b.address; });
-+        uint32_t cursor = HeapBase, largest = 0u;
-+        for (const auto &block : blocks)
-+        {
-+            if (block.address > cursor) largest = std::max(largest, block.address - cursor);
-+            cursor = std::max(cursor, block.address + block.size);
-+        }
-+        return std::max(largest, HeapLimit - cursor);
+         const auto resolved = detail::resolveNameWithOptionalLeadingUnderscoreAlias(name, kStubNames);
+         // The IPU init HLE calls title-specific addresses; recompile the guest routine instead.
+-        return resolved == "sceIpuInit" ? std::string_view{} : resolved;
++        // Heap init must bind its original RPC client; a no-op leaves FreeIopHeap unbound.
++        return resolved == "sceIpuInit" || resolved == "sceSifInitIopHeap"
++                   ? std::string_view{} : resolved;
      }
  
-     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const
+     inline bool isSyscallName(std::string_view name)

@@ -3,6 +3,68 @@ Preserve the existing console state and scheduler; validate non-relocated opcode
 Fix branch delay exceptions, zero-link JALR and paired unaligned load forwarding.
 Instruction semantics derive from the pinned ps2xIOP core (GPL-3.0).
 
+diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
+index fb1835156ec876ab3f4e742ac92cf059af62abe1..b535be64843557cd87185964e547055e3cb7f400 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_aot.h
++++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
+@@ -12,6 +12,8 @@ using IopAotInstruction = bool (*)(detail::IopCpuState&, detail::IopMemory&, uin
+ struct IopAotEntry {
+     uint32_t offset;
+     IopAotInstruction execute;
++    uint32_t instruction = 0;
++    uint32_t relocationMask = 0;
+ };
+ struct IopAotModule {
+     // Exact original bytes: neither a filename nor a load address identifies code.
+diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
+index 511e3a8d56eefe2efd4761e268070b12d5abb2fd..930f2e451aebddabc8bb816b43340495c09b5b48 100644
+--- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
++++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
+@@ -82,11 +82,9 @@ namespace ps2x::iop::detail
+ 
+         auto branch = [&](bool condition)
+         {
+-            if (condition)
+-            {
+-                newBranch = true;
+-                newBranchTarget = nextPc + (static_cast<uint32_t>(simm) << 2u);
+-            }
++            newBranch = true;
++            newBranchTarget = condition
++                ? nextPc + (static_cast<uint32_t>(simm) << 2u) : pc + 8u;
+         };
+         auto write = [&](uint32_t reg, uint32_t value)
+         {
+@@ -148,9 +146,9 @@ namespace ps2x::iop::detail
+                 newBranchTarget = cpu.gpr[rs];
+                 break;
+             case 0x09:
+-                write(rd ? rd : 31u, pc + 8u);
+-                newBranch = true;
+                 newBranchTarget = cpu.gpr[rs];
++                write(rd, pc + 8u);
++                newBranch = true;
+                 break;
+             case 0x0C:
+                 raiseException(cpu, 8u, pc, wasDelaySlot);
+@@ -262,12 +260,12 @@ namespace ps2x::iop::detail
+                 branch(static_cast<int32_t>(cpu.gpr[rs]) >= 0);
+                 break;
+             case 0x10:
+-                write(31u, pc + 8u);
+                 branch(static_cast<int32_t>(cpu.gpr[rs]) < 0);
++                write(31u, pc + 8u);
+                 break;
+             case 0x11:
+-                write(31u, pc + 8u);
+                 branch(static_cast<int32_t>(cpu.gpr[rs]) >= 0);
++                write(31u, pc + 8u);
+                 break;
+             default:
+                 raiseException(cpu, 10u, pc, wasDelaySlot);
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_frame.h b/ps2xIOP/src/emulator/services/iop_aot_frame.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3eb943e17815333996716c19d06a64b09611c3d
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
 @@ -0,0 +1,54 @@
@@ -60,6 +122,28 @@ Instruction semantics derive from the pinned ps2xIOP core (GPL-3.0).
 +    }
 +};
 +}
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+index e0bf3e92482facbe0955d3c06be20a6e339f3b95..b9a82734d9385366dcb35d52c827341628ca4287 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+@@ -52,9 +52,13 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
+         base >= IopMemory::RamSize || size > IopMemory::RamSize - base)
+         throw std::runtime_error("IOP AOT cannot bind an incomplete or invalid relocation");
+     // Validate every entry before publishing any of them.
+-    for (const auto& e : module->entries)
++    for (const auto& e : module->entries) {
+         if (size < 4u || e.offset > size - 4u || entries.contains(base + e.offset))
+             throw std::runtime_error("IOP AOT entry outside image or overlapping loaded code");
++        const auto word = memory.read32(base + e.offset);
++        if ((word & ~e.relocationMask) != (e.instruction & ~e.relocationMask))
++            throw std::runtime_error("IOP AOT loaded instruction does not match prepared content");
++    }
+     for (const auto& e : module->entries) {
+         const auto address = base + e.offset;
+         entries.emplace(address, BoundEntry{base, memory.read32(address), e.execute});
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1805247dbfa9bca22ec92b4c9c2a44b2665cc3a
 --- /dev/null
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -0,0 +1,170 @@
@@ -233,95 +317,3 @@ Instruction semantics derive from the pinned ps2xIOP core (GPL-3.0).
 +
 +if __name__ == '__main__':
 +    main()
---- a/ps2xIOP/include/ps2x/iop/iop_aot.h
-+++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
-@@ -12,6 +12,8 @@
- struct IopAotEntry {
-     uint32_t offset;
-     IopAotInstruction execute;
-+    uint32_t instruction = 0;
-+    uint32_t relocationMask = 0;
- };
- struct IopAotModule {
-     // Exact original bytes: neither a filename nor a load address identifies code.
---- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-+++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-@@ -52,9 +52,13 @@
-         base >= IopMemory::RamSize || size > IopMemory::RamSize - base)
-         throw std::runtime_error("IOP AOT cannot bind an incomplete or invalid relocation");
-     // Validate every entry before publishing any of them.
--    for (const auto& e : module->entries)
-+    for (const auto& e : module->entries) {
-         if (size < 4u || e.offset > size - 4u || entries.contains(base + e.offset))
-             throw std::runtime_error("IOP AOT entry outside image or overlapping loaded code");
-+        const auto word = memory.read32(base + e.offset);
-+        if ((word & ~e.relocationMask) != (e.instruction & ~e.relocationMask))
-+            throw std::runtime_error("IOP AOT loaded instruction does not match prepared content");
-+    }
-     for (const auto& e : module->entries) {
-         const auto address = base + e.offset;
-         entries.emplace(address, BoundEntry{base, memory.read32(address), e.execute});
---- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-@@ -82,11 +82,9 @@
- 
-         auto branch = [&](bool condition)
-         {
--            if (condition)
--            {
--                newBranch = true;
--                newBranchTarget = nextPc + (static_cast<uint32_t>(simm) << 2u);
--            }
-+            newBranch = true;
-+            newBranchTarget = condition
-+                ? nextPc + (static_cast<uint32_t>(simm) << 2u) : pc + 8u;
-         };
-         auto write = [&](uint32_t reg, uint32_t value)
-         {
-@@ -142,9 +140,9 @@
-                 newBranchTarget = cpu.gpr[rs];
-                 break;
-             case 0x09:
--                write(rd ? rd : 31u, pc + 8u);
-+                newBranchTarget = cpu.gpr[rs];
-+                write(rd, pc + 8u);
-                 newBranch = true;
--                newBranchTarget = cpu.gpr[rs];
-                 break;
-             case 0x0C:
-                 raiseException(cpu, 8u, pc, wasDelaySlot);
-@@ -256,12 +254,12 @@
-                 branch(static_cast<int32_t>(cpu.gpr[rs]) >= 0);
-                 break;
-             case 0x10:
-+                branch(static_cast<int32_t>(cpu.gpr[rs]) < 0);
-                 write(31u, pc + 8u);
--                branch(static_cast<int32_t>(cpu.gpr[rs]) < 0);
-                 break;
-             case 0x11:
-+                branch(static_cast<int32_t>(cpu.gpr[rs]) >= 0);
-                 write(31u, pc + 8u);
--                branch(static_cast<int32_t>(cpu.gpr[rs]) >= 0);
-                 break;
-             default:
-                 raiseException(cpu, 10u, pc, wasDelaySlot);
-@@ -356,7 +354,8 @@
-         {
-             const uint32_t address = cpu.gpr[rs] + static_cast<uint32_t>(simm);
-             const uint32_t memory = m_memory.read32(address & ~3u);
--            const uint32_t old = cpu.gpr[rt];
-+            const uint32_t old = cpu.pendingLoad && cpu.pendingLoadReg == rt
-+                ? cpu.pendingLoadValue : cpu.gpr[rt];
-             static constexpr uint32_t masks[4] = {0x00FFFFFFu, 0x0000FFFFu, 0x000000FFu, 0x00000000u};
-             static constexpr uint32_t shifts[4] = {24u, 16u, 8u, 0u};
-             load(rt, (old & masks[address & 3u]) | (memory << shifts[address & 3u]));
-@@ -377,7 +376,8 @@
-         {
-             const uint32_t address = cpu.gpr[rs] + static_cast<uint32_t>(simm);
-             const uint32_t memory = m_memory.read32(address & ~3u);
--            const uint32_t old = cpu.gpr[rt];
-+            const uint32_t old = cpu.pendingLoad && cpu.pendingLoadReg == rt
-+                ? cpu.pendingLoadValue : cpu.gpr[rt];
-             static constexpr uint32_t masks[4] = {0x00000000u, 0xFF000000u, 0xFFFF0000u, 0xFFFFFF00u};
-             static constexpr uint32_t shifts[4] = {0u, 8u, 16u, 24u};
-             load(rt, (old & masks[address & 3u]) | (memory >> shifts[address & 3u]));

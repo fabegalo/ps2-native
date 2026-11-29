@@ -4,9 +4,11 @@ EE MMIO and SIF imports share the same flags; remove the legacy hard-coded SMFLA
 References: ps2dev/ps2sdk threadman thcommon.c, sifman.c and loadcore.c; PCSX2 IopMem.cpp/HwWrite.cpp.
 Maintainer approved this execution model on 2026-11-15.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index a16c0f2c59f26f1a69a686decda48cda28a0ffc9..607eb41c96d67997333d3a85e6e4469357a8d535 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -23,6 +23,7 @@
+@@ -25,6 +25,7 @@
  #include <cctype>
  #include <cstdlib>
  #include <map>
@@ -14,16 +16,16 @@ Maintainer approved this execution model on 2026-11-15.
  #include <optional>
  #include <span>
  #include <sstream>
-@@ -142,6 +143,8 @@
+@@ -149,6 +150,8 @@ namespace ps2x::iop::detail
              bootCallbacks.clear();
              bootState = BootState::Inactive;
              bootPriority = 0;
 +            bootCallbackIndex = bootCallbackArgument = 0;
 +            asyncThread = asyncModule = asyncArguments = 0;
              nextModuleId = 1;
-             moduleCursor = kModuleLoadBase;
              totalCycles = cycle;
-@@ -260,6 +263,7 @@
+             spu2Cycle = cycle;
+@@ -283,6 +286,7 @@ namespace ps2x::iop::detail
          {
              Handled,
              JumpToGuest,
@@ -31,7 +33,7 @@ Maintainer approved this execution model on 2026-11-15.
              Missing,
          };
  
-@@ -409,6 +413,7 @@
+@@ -435,6 +439,7 @@ namespace ps2x::iop::detail
              }
              if (iequals(call.library, "sifcmd"))
              {
@@ -39,7 +41,7 @@ Maintainer approved this execution model on 2026-11-15.
                  return rpc.dispatchSifCmdImport(call.ordinal, cpu)
                             ? ImportDisposition::Handled
                             : ImportDisposition::Missing;
-@@ -442,6 +447,8 @@
+@@ -468,6 +473,8 @@ namespace ps2x::iop::detail
              }
              if (iequals(call.library, "ioman") && ioman.dispatchImport(call.ordinal, cpu, *this))
                  return ImportDisposition::Handled;
@@ -47,24 +49,21 @@ Maintainer approved this execution model on 2026-11-15.
 +                return ImportDisposition::Blocked;
              if (iequals(call.library, "sifman") && call.ordinal == 32u)
              {
-                 // sceSifSetDmaIntr(transfers, count, completion, data): sceSifSetDma
-@@ -530,7 +537,7 @@
-                 const ImportDisposition disposition = dispatchImport(*import, cpu);
-                 ++totalInstructions;
-                 ++totalCycles;
--                if (disposition == ImportDisposition::JumpToGuest)
-+                if (disposition == ImportDisposition::JumpToGuest || disposition == ImportDisposition::Blocked)
-                     return true;
-                 cpu.pc = cpu.gpr[31];
-                 cpu.branchPending = false;
-@@ -680,22 +687,80 @@
+                 // sceSifSetDmaIntr(transfers, count, callback, argument): the copy is sceSifSetDma's,
+@@ -563,7 +570,7 @@ namespace ps2x::iop::detail
+                     const ImportDisposition disposition = dispatchImport(*import, cpu);
+                     ++totalInstructions;
+                     ++totalCycles;
+-                    if (disposition == ImportDisposition::JumpToGuest)
++                    if (disposition == ImportDisposition::JumpToGuest || disposition == ImportDisposition::Blocked)
+                         return true;
+                     cpu.pc = cpu.gpr[31];
+                     cpu.branchPending = false;
+@@ -714,22 +721,80 @@ namespace ps2x::iop::detail
              catch (...) { freeAllocation(argument); throw; }
          }
  
 -        void finishBootstrap()
--        {
--            if (bootState == BootState::Complete) return;
--            if (bootState != BootState::Pending)
 +        void startNativeCall(uint32_t function, uint32_t gp, uint32_t a0, uint32_t a1, uint32_t a2 = 0, uint32_t a3 = 0)
 +        {
 +            if (asyncThread) throw std::runtime_error("IOP bootstrap call already active");
@@ -112,7 +111,9 @@ Maintainer approved this execution model on 2026-11-15.
 +        }
 +
 +        bool advanceBootstrapCallbacks()
-+        {
+         {
+-            if (bootState == BootState::Complete) return;
+-            if (bootState != BootState::Pending)
 +            if (bootState == BootState::Complete) return true;
 +            if (bootState != BootState::Pending && bootState != BootState::Completing)
                  throw std::runtime_error("IOP bootstrap callbacks are not pending");
@@ -148,15 +149,15 @@ Maintainer approved this execution model on 2026-11-15.
                      }
                      if (bootPriority == 2)
                          while (!bootCallbacks.empty() && bootCallbacks.back().priority != 3)
-@@ -703,8 +768,21 @@
+@@ -737,10 +802,23 @@ namespace ps2x::iop::detail
                  }
                  bootCallbacks.clear();
                  bootState = BootState::Complete;
 +                return true;
              }
              catch (...) { bootState = BootState::Failed; throw; }
-+        }
-+
+         }
+ 
 +        void finishBootstrap()
 +        {
 +            const auto deadline = totalCycles + kIopClockHz;
@@ -167,21 +168,23 @@ Maintainer approved this execution model on 2026-11-15.
 +                }
 +                runCycles(kDefaultSlice);
 +            }
-         }
- 
++        }
++
          bool canRunThreads() const override { return activeCpu == nullptr; }
-@@ -836,7 +914,7 @@
-             }
+         void runThreads(uint64_t cycles) override { runCycles(cycles); }
+ 
+@@ -965,7 +1043,7 @@ namespace ps2x::iop::detail
+             return {};
          }
  
 -        ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize)
 +        ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize, bool deferred = false)
          {
              ModuleLoadResult result{true, -1, -1};
-             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory, moduleCursor);
-@@ -887,6 +965,13 @@
-                     write8(args + argumentSize, 0u);
-                 }
+             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory);
+@@ -1023,6 +1101,13 @@ namespace ps2x::iop::detail
+             {
+                 argc = 0u;
              }
 +            if (deferred) {
 +                asyncModule = module.id;
@@ -191,9 +194,9 @@ Maintainer approved this execution model on 2026-11-15.
 +                return {true, static_cast<int32_t>(asyncModule), std::numeric_limits<int32_t>::min()};
 +            }
              const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
-             const uint32_t startResult = callFunction(module.entry, argumentSize, args, 0u, 0u, module.gp);
+             const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
              if (args)
-@@ -907,7 +992,7 @@
+@@ -1052,7 +1137,7 @@ namespace ps2x::iop::detail
              return result;
          }
  
@@ -202,7 +205,7 @@ Maintainer approved this execution model on 2026-11-15.
          {
              std::vector<uint8_t> image;
              if (!IopModuleLoader::readWholeHostFile(host, path, image))
-@@ -915,7 +1000,22 @@
+@@ -1060,7 +1145,22 @@ namespace ps2x::iop::detail
                  log(LogLevel::Warning, std::string("[IOP] failed to open IRX '") + std::string(path) + "'");
                  return {true, -1, -1};
              }
@@ -226,7 +229,7 @@ Maintainer approved this execution model on 2026-11-15.
          }
  
          ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
-@@ -984,6 +1084,9 @@
+@@ -1136,6 +1236,9 @@ namespace ps2x::iop::detail
          std::vector<BootCallback> bootCallbacks;
          BootState bootState = BootState::Inactive;
          uint32_t bootPriority = 0;
@@ -236,7 +239,7 @@ Maintainer approved this execution model on 2026-11-15.
          bool aotOnly = false;
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
-@@ -1059,9 +1162,13 @@
+@@ -1222,9 +1325,13 @@ namespace ps2x::iop::detail
      {
          const auto cycles = m_impl->totalCycles;
          const auto carry = m_impl->eeCycleCarry;
@@ -251,12 +254,10 @@ Maintainer approved this execution model on 2026-11-15.
          m_impl->aotOnly = true;
          m_impl->bootState = Impl::BootState::Pending;
      }
-@@ -1069,6 +1176,24 @@
-     void IopEmulator::finishBootstrap()
-     {
+@@ -1234,6 +1341,24 @@ namespace ps2x::iop::detail
          m_impl->finishBootstrap();
-+    }
-+
+     }
+ 
 +    bool IopEmulator::advanceBootstrapCallbacks()
 +    {
 +        return m_impl->advanceBootstrapCallbacks();
@@ -273,12 +274,16 @@ Maintainer approved this execution model on 2026-11-15.
 +    std::optional<ModuleLoadResult> IopEmulator::pollBootstrapModule()
 +    {
 +        return m_impl->pollBootstrapModule();
-     }
- 
++    }
++
      std::optional<std::string> IopEmulator::takeResetRequest()
+     {
+         return m_impl->rpc.takeResetRequest();
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index cc62bc623ce8856d6d7806285344de77f2197158..001361097393705a31226003058ce4eb700a9208 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
-@@ -24,6 +24,9 @@
+@@ -24,6 +24,9 @@ namespace ps2x::iop::detail
          void reset();
          void reboot();
          void finishBootstrap();
@@ -288,6 +293,28 @@ Maintainer approved this execution model on 2026-11-15.
          std::optional<std::string> takeResetRequest();
          void holdBootEnd(bool hold);
          void setUsbDisconnectedMode(bool active);
+diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+index a3d0175c47558b95ebb5f11ae899accc3ac5cf94..3684d53d59083e919a60ac617d60c61fd074a44e 100644
+--- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
++++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
+@@ -548,8 +548,14 @@ namespace ps2x::iop::detail
+         else
+         {
+             base = minVaddr;
+-            // Linked-address images still load when their range is outside the arena or already taken.
++            // Linked-address images outside the arena load unreserved; inside it, a taken range is live
++            // code or data, so refuse rather than overwrite it.
+             reservation.address = memory.allocate(span, 4u, base);
++            if (reservation.address == 0u && base >= IopMemory::HeapBase && base < IopMemory::HeapLimit)
++            {
++                result.error = IopImageLoadError::ArenaExhausted;
++                return result;
++            }
+         }
+ 
+         if (hasLoad)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index f1ee2e73ff31486bd2c2729e97d6aebeb8b1c3ad..ba2ebf0df63d8aae2a194e4f173d84be9e7a485a 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -17,6 +17,12 @@
@@ -303,7 +330,7 @@ Maintainer approved this execution model on 2026-11-15.
      IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
          : m_host(host), m_memory(memory), m_kernel(kernel)
      {
-@@ -27,6 +33,9 @@
+@@ -27,6 +33,9 @@ namespace ps2x::iop::detail
          m_servers.clear();
          m_resetRequest.reset();
          m_holdBootEnd = false;
@@ -313,7 +340,7 @@ Maintainer approved this execution model on 2026-11-15.
          m_nextDmaId = 1u;
          m_sifInitialized = false;
          m_commandBuffer = 0;
-@@ -37,6 +46,44 @@
+@@ -37,6 +46,44 @@ namespace ps2x::iop::detail
          m_call = {};
      }
  
@@ -358,7 +385,7 @@ Maintainer approved this execution model on 2026-11-15.
      bool IopRpcBridge::dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu)
      {
          const auto setV0 = [&](uint32_t value)
-@@ -45,9 +92,15 @@
+@@ -45,9 +92,15 @@ namespace ps2x::iop::detail
          };
          switch (ordinal)
          {
@@ -377,7 +404,7 @@ Maintainer approved this execution model on 2026-11-15.
              setV0(0u);
              return true;
          case 7: // sceSifSetDma
-@@ -451,10 +504,23 @@
+@@ -461,10 +514,23 @@ namespace ps2x::iop::detail
              if (!m_host.readGuest(packet[4], receive.data(), receive.size())) return;
              m_eeCommandBuffer = packet[4];
              m_sifInitialized = true;
@@ -401,7 +428,7 @@ Maintainer approved this execution model on 2026-11-15.
              // RPC is supplied by this same kernel/service bridge. Acknowledge
              // through the EE command interrupt; the original handler sets SREG.
              const uint32_t response[] = {24u, 0u, 0x80000001u, 0u, 0u, 1u};
-@@ -510,6 +576,12 @@
+@@ -520,6 +586,12 @@ namespace ps2x::iop::detail
          if (reg == 3u) value |= previous;      // EE sets MSFLAG; IOP clears it.
          else if (reg == 4u) value = previous & ~value; // EE clears SMFLAG; IOP sets it.
          m_sifRegisters.insert_or_assign(reg, value);
@@ -414,9 +441,11 @@ Maintainer approved this execution model on 2026-11-15.
          return previous;
      }
  
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index a887bc92435295e182478e8334318221961843e2..8c19ffb8768cf7f90cb0ce24ba0765f1b1ac11cc 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -62,6 +62,9 @@
+@@ -62,6 +62,9 @@ namespace ps2x::iop::detail
          void flushSifCommands();
          std::optional<std::string> takeResetRequest();
          void holdBootEnd(bool hold) { m_holdBootEnd = hold; }
@@ -426,7 +455,7 @@ Maintainer approved this execution model on 2026-11-15.
          uint32_t readSifRegister(uint32_t reg);
          uint32_t writeSifRegister(uint32_t reg, uint32_t value);
          void removeServersInRange(uint32_t base, uint32_t size);
-@@ -91,6 +94,9 @@
+@@ -94,6 +97,9 @@ namespace ps2x::iop::detail
          uint32_t m_nextDmaId = 1u;
          bool m_sifInitialized = false;
          bool m_holdBootEnd = false;
@@ -436,9 +465,11 @@ Maintainer approved this execution model on 2026-11-15.
          std::optional<std::string> m_resetRequest;
          uint32_t m_commandBuffer = 0;
          uint32_t m_eeCommandBuffer = 0;
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index f7d87045025edbcf3e382fb0af430efe1357a1fb..cceb852ea6379b42012b91739c6b9dc14fba0fcc 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -85,6 +85,53 @@
+@@ -85,6 +85,53 @@ namespace ps2x::iop
              host.log(hle ? LogLevel::Info : LogLevel::Warning, message);
          }
  
@@ -492,7 +523,7 @@ Maintainer approved this execution model on 2026-11-15.
          IopHost &host;
          detail::ServiceList coreServices;
          std::unordered_map<uint32_t, detail::IopService *> routes;
-@@ -93,6 +140,10 @@
+@@ -93,6 +140,10 @@ namespace ps2x::iop
          std::string lastError;
          detail::IopModuleManager moduleManager;
          detail::IopEmulator emulator;
@@ -503,7 +534,7 @@ Maintainer approved this execution model on 2026-11-15.
      };
  
      IopSubsystem::IopSubsystem(IopHost &host)
-@@ -106,6 +157,10 @@
+@@ -106,6 +157,10 @@ namespace ps2x::iop
  
      void IopSubsystem::reset()
      {
@@ -514,7 +545,7 @@ Maintainer approved this execution model on 2026-11-15.
          m_impl->moduleManager.reset();
          m_impl->loadOutcomes.clear();
          m_impl->loggedLoadPaths.clear();
-@@ -174,7 +229,20 @@
+@@ -179,7 +234,20 @@ namespace ps2x::iop
  
      void IopSubsystem::runEeCycles(uint64_t eeCycles) noexcept
      {
@@ -536,7 +567,7 @@ Maintainer approved this execution model on 2026-11-15.
      }
  
      RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const
-@@ -235,6 +303,7 @@
+@@ -240,6 +308,7 @@ namespace ps2x::iop
  
      uint32_t IopSubsystem::readSifRegister(uint32_t reg)
      {
@@ -544,7 +575,7 @@ Maintainer approved this execution model on 2026-11-15.
          return m_impl->emulator.readSifRegister(reg);
      }
  
-@@ -255,39 +324,17 @@
+@@ -260,39 +329,17 @@ namespace ps2x::iop
          m_impl->emulator.onSifTransfer(transfer);
          const auto request = m_impl->emulator.takeResetRequest();
          if (!request) return;
@@ -590,140 +621,8 @@ Maintainer approved this execution model on 2026-11-15.
      }
  
      uint32_t IopSubsystem::allocateMemory(uint32_t size, uint32_t alignment)
---- a/ps2xRuntime/src/lib/ps2_memory.cpp
-+++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1,5 +1,6 @@
- #include "runtime/ps2_memory.h"
- #include "ps2_transfer_state.h"
-+#include "ps2x/iop/iop_subsystem.h"
- #include "runtime/ps2_address.h"
- #include "runtime/gs/gs_frontend.h"
- #include "ps2_log.h"
-@@ -340,7 +341,9 @@
-     m_path3MaskedFifo.clear();
-     m_vif1PendingPath2ImageQwc = 0u;
-     m_vif1PendingPath2DirectHl = false;
-+    auto* const iop = transferState()->iop;
-     *transferState() = TransferState{};
-+    transferState()->iop = iop;
-     resetEeTimers();
- 
-     try
-@@ -1137,6 +1140,15 @@
- 
- bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
- {
-+    if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
-+        const auto reg = (address - 0x1000f200u) / 16u + 1u;
-+        if (reg == 2u) return true; // SMCOM is written by the IOP.
-+        if (auto* iop = transferState()->iop) iop->writeSifRegister(reg, value);
-+        else if (reg == 3u) m_ioRegisters[address] |= value;
-+        else if (reg == 4u) m_ioRegisters[address] &= ~value;
-+        else m_ioRegisters[address] = value;
-+        return true;
-+    }
-     size_t timerIndex = 0u;
-     uint32_t timerOffset = 0u;
-     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
-@@ -2545,9 +2557,11 @@
- 
-         if (address >= 0x1000F200 && address <= 0x1000F260)
-         {
--            if (address == 0x1000F230)
--            {
--                return 0x60000;
-+            if (address <= 0x1000f230u && !(address & 0xfu)) {
-+                if (auto* iop = transferState()->iop)
-+                    return iop->readSifRegister((address - 0x1000f200u) / 16u + 1u);
-+                const auto found = m_ioRegisters.find(address);
-+                return found == m_ioRegisters.end() ? 0u : found->second;
-             }
-             if (address == 0x1000F240)
-             {
---- a/ps2xRuntime/src/lib/ps2_transfer_state.h
-+++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
-@@ -1,6 +1,8 @@
- #pragma once
- 
- #include "runtime/ps2_memory.h"
-+
-+namespace ps2x::iop { class IopSubsystem; }
- 
- // Owned by PS2Memory and used only by the EE executor. Kept out of the public ABI.
- struct PS2Memory::TransferState
-@@ -8,6 +10,8 @@
-     std::array<std::vector<uint8_t>, 2> vif;
-     std::vector<uint8_t> gif;
-     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
-+    ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
-+    bool eeSifInitialized = false;
-     uint32_t mode = 0;
-     bool consumerActive = false;
-     bool tagLoaded = false;
---- a/ps2xRuntime/src/lib/ps2_runtime.cpp
-+++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1,3 +1,4 @@
-+#include "ps2_transfer_state.h"
- #include "ps2_runtime.h"
- #include "vu_pcsx2/pcsx2_vu1_bridge.h"
- #include "ps2_log.h"
-@@ -496,6 +497,7 @@
- {
-     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
-     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
-+    m_memory.transferState()->iop = m_iopSubsystem.get();
- 
-     m_eeScheduler = std::make_unique<EeScheduler>(*this);
- 
-@@ -544,6 +546,7 @@
-     try
-     {
-         requestStop();
-+        m_memory.transferState()->iop = nullptr;
-         m_iopSubsystem.reset();
-         m_iopHost.reset();
- #if defined(PLATFORM_VITA)
-@@ -627,6 +630,7 @@
- 
- void PS2Runtime::resetIop()
- {
-+    m_memory.transferState()->eeSifInitialized = false;
-     m_iopSubsystem->reset();
- }
- 
-@@ -667,6 +671,7 @@
- 
- bool PS2Runtime::syncCoreSubsystems()
- {
-+    m_memory.transferState()->iop = m_iopSubsystem.get();
-     uint8_t *const rdram = m_memory.getRDRAM();
-     uint8_t *const gsVram = m_memory.getGSVRAM();
-     if (!rdram || !gsVram)
-@@ -1044,7 +1049,7 @@
-         return false;
-     }
- 
--    m_iopSubsystem->reset();
-+    resetIop();
- 
-     ps2_game_overrides::applyMatching(*this,
-                                       elfPath,
---- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
-+++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
-@@ -522,7 +522,12 @@
-         }
-         else
-         {
--            base = minVaddr;
-+            // Fixed-address images must reserve sysmem too; writes alone do not keep thread stacks out.
-+            base = memory.allocate(span, 0x100u, minVaddr);
-+            if (base == 0u) {
-+                result.error = IopImageLoadError::ArenaExhausted;
-+                return result;
-+            }
-         }
- 
-         if (hasLoad)
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index dc254160def924794fccdf926a26fc082038175d..781d01feb1229040a9a08758a40f1b15fa4d7109 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 @@ -2,6 +2,7 @@
@@ -734,7 +633,7 @@ Maintainer approved this execution model on 2026-11-15.
  #include "runtime/ps2_address.h"
  #include "runtime/ee_scheduler.h"
  
-@@ -627,7 +628,16 @@
+@@ -635,7 +636,16 @@ namespace ps2_stubs
          (void)rdram;
          // SIF0 receives a chain with tag interrupts. The IOP transport completes
          // packets and clears STR; the original EE handler re-arms after copying.
@@ -752,3 +651,126 @@ Maintainer approved this execution model on 2026-11-15.
          setReturnS32(ctx, 0);
      }
  
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 51a7e75f499de2c81f2ab26b6191f6bbaede58c3..8a7d7d1e0c400ce66529e3296fb84a5eab9cfeb0 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ps2_memory.h"
+ #include "ps2_transfer_state.h"
++#include "ps2x/iop/iop_subsystem.h"
+ #include "runtime/ps2_address.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "ps2_log.h"
+@@ -343,7 +344,9 @@ bool PS2Memory::initialize(size_t ramSize)
+     m_path3MaskedFifo.clear();
+     m_vif1PendingPath2ImageQwc = 0u;
+     m_vif1PendingPath2DirectHl = false;
++    auto* const iop = transferState()->iop;
+     *transferState() = TransferState{};
++    transferState()->iop = iop;
+     resetEeTimers();
+ 
+     try
+@@ -1171,6 +1174,15 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+ 
+ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
++    if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
++        const auto reg = (address - 0x1000f200u) / 16u + 1u;
++        if (reg == 2u) return true; // SMCOM is written by the IOP.
++        if (auto* iop = transferState()->iop) iop->writeSifRegister(reg, value);
++        else if (reg == 3u) m_ioRegisters[address] |= value;
++        else if (reg == 4u) m_ioRegisters[address] &= ~value;
++        else m_ioRegisters[address] = value;
++        return true;
++    }
+     size_t timerIndex = 0u;
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+@@ -2899,9 +2911,11 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+ 
+         if (address >= 0x1000F200 && address <= 0x1000F260)
+         {
+-            if (address == 0x1000F230)
+-            {
+-                return 0x60000;
++            if (address <= 0x1000f230u && !(address & 0xfu)) {
++                if (auto* iop = transferState()->iop)
++                    return iop->readSifRegister((address - 0x1000f200u) / 16u + 1u);
++                const auto found = m_ioRegisters.find(address);
++                return found == m_ioRegisters.end() ? 0u : found->second;
+             }
+             if (address == 0x1000F240)
+             {
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 98257148c965e1e5c76abdfc17aa686cbddb6d63..b39883ba80323eb3061ad0e41c73be8840ad8ed1 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1,3 +1,4 @@
++#include "ps2_transfer_state.h"
+ #include "ps2_runtime.h"
+ #include "vu_pcsx2/pcsx2_vu1_bridge.h"
+ #include "ps2_log.h"
+@@ -575,6 +576,7 @@ PS2Runtime::PS2Runtime()
+ {
+     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
+     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
++    m_memory.transferState()->iop = m_iopSubsystem.get();
+ 
+     m_eeScheduler = std::make_unique<EeScheduler>(*this);
+ 
+@@ -623,6 +625,7 @@ PS2Runtime::~PS2Runtime()
+     try
+     {
+         requestStop();
++        m_memory.transferState()->iop = nullptr;
+         m_iopSubsystem.reset();
+         m_iopHost.reset();
+ #if defined(PLATFORM_VITA)
+@@ -711,6 +714,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+ 
+ void PS2Runtime::resetIop()
+ {
++    m_memory.transferState()->eeSifInitialized = false;
+     m_iopSubsystem->reset();
+ }
+ 
+@@ -751,6 +755,7 @@ bool PS2Runtime::isIopMemoryRange(uint32_t address, size_t size) const
+ 
+ bool PS2Runtime::syncCoreSubsystems()
+ {
++    m_memory.transferState()->iop = m_iopSubsystem.get();
+     uint8_t *const rdram = m_memory.getRDRAM();
+     uint8_t *const gsVram = m_memory.getGSVRAM();
+     if (!rdram || !gsVram)
+@@ -1128,7 +1133,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
+         return false;
+     }
+ 
+-    m_iopSubsystem->reset();
++    resetIop();
+ 
+     ps2_game_overrides::applyMatching(*this,
+                                       elfPath,
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index ab6fc18d3a1d2a5f1f447be557bb744b9eb26e2b..425e469998009e8cb5e1870fcf23aad71079ffb1 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -2,12 +2,16 @@
+ 
+ #include "runtime/ps2_memory.h"
+ 
++namespace ps2x::iop { class IopSubsystem; }
++
+ // Owned by PS2Memory and used only by the EE executor. Kept out of the public ABI.
+ struct PS2Memory::TransferState
+ {
+     std::array<std::vector<uint8_t>, 2> vif;
+     std::vector<uint8_t> gif;
+     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
++    ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
++    bool eeSifInitialized = false;
+     uint32_t mode = 0;
+     bool consumerActive = false;
+     bool tagLoaded = false;

@@ -1,17 +1,19 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 7b78e67c9588ed5feea95a4155c1a03cb59c46e8..52fe43a9cf887974dc7b7bd49b8ba7e6c5e573ef 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -9,6 +9,8 @@
- #include <atomic>
- #include <algorithm>
+@@ -19,6 +19,8 @@
+ #include <functional>
+ #include <thread>
  #include <cmath>
 +#include <chrono>
 +#include <cstdlib>
  #include <cstdio>
  #include <cstring>
  #include <fstream>
-@@ -545,10 +547,35 @@
+@@ -1897,7 +1899,9 @@ void GSCpuBackend::ResetUnlocked()
  
- void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+ void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
  {
 -    std::lock_guard<std::mutex> lock(m_mutex);
 +    static const bool trace = std::getenv("PS2N_GS_TRACE") != nullptr;
@@ -19,8 +21,16 @@
 +    std::unique_lock<std::mutex> lock(m_mutex);
      if (!m_vram || batch.vertexCount == 0u)
          return;
+     if (gsStatsEnabled())
+@@ -1906,10 +1910,33 @@ void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
+         if (batch.state.prim.tme)
+             gsStats().texturedPrims.fetch_add(1u, std::memory_order_relaxed);
+     }
 +    const auto acquired = trace ? std::chrono::steady_clock::now() : start;
-     DrawPrimitive(batch);
+     if (RasterParticipants() > 1u)
+         QueuePrimitive(batch);
+     else
+         DrawPrimitive(batch);
 +    if (trace)
 +    {
 +        const auto done = std::chrono::steady_clock::now();
@@ -45,4 +55,4 @@
 +    }
  }
  
- void GSCpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
+ void GSCpuBackend::LoadClutNow(const GSTex0Reg &tex0, const GSTexClutReg &texclut)

@@ -491,8 +491,10 @@ int main() {
         send();iop.runEeCycles(8);require(host.word(0xc00)==0,"Native heap release failed");
         packet[8]=0;packet[9]=0;packet[13]=0x10440;
         send();iop.runEeCycles(8);
-        bool busy=false;try { (void)iop.handleRpc(threadedRequest); } catch(const std::runtime_error&) {busy=true;}
-        require(busy,"HLE RPC bypassed an active native server thread");
+        // Like the server's own queue, the HLE request waits for the native call in progress to finish.
+        const auto beforeHle=host.commands.size();
+        require(iop.handleRpc(threadedRequest).handled && host.commands.size()==beforeHle+1,
+                "HLE RPC did not wait for the active native server call");
         iop.reset();const auto replies=host.commands.size();iop.runEeCycles(8192);
         require(host.commands.size()==replies,"Reset delivered a stale native RPC completion");
         // A firmware dependency must own even the callback-registration exports, and reload after reset.

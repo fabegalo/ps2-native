@@ -1,9 +1,70 @@
 Keep full-word text relocations as explicit unsupported execution boundaries, not guessed opcodes.
 Account native/decoded IRX initialization and keep large prepared descriptors off the host stack.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 07d49af6c9c99fbfb8b7c6d9ee98ce136d364ea9..8f6e938926293f1f71710021dc96aee69d5b98b0 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -144,6 +144,7 @@ namespace ps2x::iop::detail
+             spu2Cycle = 0;
+             spu2Output.clear();
+             totalInstructions = 0;
++            totalNativeInstructions = totalDecodedInstructions = 0;
+             eeCycleCarry = 0;
+             activeCpu = nullptr;
+             lastError.clear();
+@@ -470,6 +471,7 @@ namespace ps2x::iop::detail
+                 throw;
+             }
+             const bool running = native ? *native : cpuCore.executeInstruction(cpu);
++            if (native) ++totalNativeInstructions; else ++totalDecodedInstructions;
+             schedulePendingDma();
+             ++totalInstructions;
+             ++totalCycles;
+@@ -840,6 +842,7 @@ namespace ps2x::iop::detail
+             {
+                 argc = 0u;
+             }
++            const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
+             const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
+             if (args)
+                 freeAllocation(args);
+@@ -852,7 +855,9 @@ namespace ps2x::iop::detail
+             out << "[IOP] loaded IRX id=" << result.moduleId
+                 << " entry=0x" << std::hex << modules[result.moduleId].entry
+                 << " base=0x" << modules[result.moduleId].base
+-                << " start=" << std::dec << result.startResult;
++                << " start=" << std::dec << result.startResult
++                << " aot=" << totalNativeInstructions - nativeStart
++                << " decoded=" << totalDecodedInstructions - decodedStart;
+             if (const std::string library = exportedLibraryName(modules[result.moduleId]); !library.empty())
+                 out << " exports=" << library;
+             if (argc > 1u)
+@@ -943,6 +948,7 @@ namespace ps2x::iop::detail
+         uint64_t spu2Cycle = 0;
+         std::vector<int16_t> spu2Output;
+         uint64_t totalInstructions = 0;
++        uint64_t totalNativeInstructions = 0, totalDecodedInstructions = 0;
+         uint64_t eeCycleCarry = 0;
+         CpuState *activeCpu = nullptr;
+         std::string lastError;
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_frame.h b/ps2xIOP/src/emulator/services/iop_aot_frame.h
+index e3eb943e17815333996716c19d06a64b09611c3d..b6e5cf4db66cea5b9d4aa89a346a0f6e298fa5b0 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_frame.h
++++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
+@@ -3,6 +3,7 @@
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
+ #include <limits>
++#include <stdexcept>
+ 
+ namespace ps2x::iop::detail {
+ struct IopAotFrame {
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index f1805247dbfa9bca22ec92b4c9c2a44b2665cc3a..bad702a098aaac3eeb91850ad017cc438c35ef4b 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,8 @@ from pathlib import Path
  import struct
  
  def operation(word, relocation=0):
@@ -12,7 +73,7 @@ Account native/decoded IRX initialization and keep large prepared descriptors of
      op, rs, rt, rd, sa, fn = word >> 26, (word >> 21) & 31, (word >> 16) & 31, (word >> 11) & 31, (word >> 6) & 31, word & 63
      r, t = f'cpu.gpr[{rs}]', f'cpu.gpr[{rt}]'
      imm = '(memory.read32(cpu.pc) & 0xffffu)' if relocation & 0xffff else f'{word & 65535}u'
-@@ -123,8 +125,8 @@
+@@ -123,8 +125,8 @@ def parse(data):
              address -= base
              if address not in code: continue
              kind = info & 255
@@ -23,7 +84,7 @@ Account native/decoded IRX initialization and keep large prepared descriptors of
              word, previous = code[address]
              if previous: raise ValueError('overlapping instruction relocations')
              code[address] = word, mask
-@@ -144,18 +146,24 @@
+@@ -144,18 +146,24 @@ def generate(source, output):
      output.mkdir(parents=True, exist_ok=True)
      instructions = sorted(set(code.values()))
      names = {(w, m): f'iop_{identity}_{w:08x}_{m:08x}' for w, m in instructions}
@@ -51,58 +112,3 @@ Account native/decoded IRX initialization and keep large prepared descriptors of
      changed(output / 'module.cpp', descriptor)
      return {'identity': identity, 'instructions': len(code), 'functions': len(instructions)}
  
---- a/ps2xIOP/src/emulator/services/iop_aot_frame.h
-+++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
-@@ -3,6 +3,7 @@
- #include "../core/iop_cpu.h"
- #include "../core/iop_memory.h"
- #include <limits>
-+#include <stdexcept>
- 
- namespace ps2x::iop::detail {
- struct IopAotFrame {
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -136,6 +136,7 @@
-             moduleCursor = kModuleLoadBase;
-             totalCycles = 0;
-             totalInstructions = 0;
-+            totalNativeInstructions = totalDecodedInstructions = 0;
-             eeCycleCarry = 0;
-             activeCpu = nullptr;
-             lastError.clear();
-@@ -416,6 +417,7 @@
-                 throw;
-             }
-             const bool running = native ? *native : cpuCore.executeInstruction(cpu);
-+            if (native) ++totalNativeInstructions; else ++totalDecodedInstructions;
-             schedulePendingDma();
-             ++totalInstructions;
-             ++totalCycles;
-@@ -685,6 +687,7 @@
-                     write8(args + argumentSize, 0u);
-                 }
-             }
-+            const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
-             const uint32_t startResult = callFunction(module.entry, argumentSize, args, 0u, 0u, module.gp);
-             if (args)
-                 freeAllocation(args);
-@@ -697,7 +700,9 @@
-             out << "[IOP] loaded IRX id=" << result.moduleId
-                 << " entry=0x" << std::hex << modules[result.moduleId].entry
-                 << " base=0x" << modules[result.moduleId].base
--                << " start=" << std::dec << result.startResult;
-+                << " start=" << std::dec << result.startResult
-+                << " aot=" << totalNativeInstructions - nativeStart
-+                << " decoded=" << totalDecodedInstructions - decodedStart;
-             log(LogLevel::Info, out.str());
-             return result;
-         }
-@@ -772,6 +777,7 @@
-         uint32_t moduleCursor = kModuleLoadBase;
-         uint64_t totalCycles = 0;
-         uint64_t totalInstructions = 0;
-+        uint64_t totalNativeInstructions = 0, totalDecodedInstructions = 0;
-         uint64_t eeCycleCarry = 0;
-         CpuState *activeCpu = nullptr;
-         std::string lastError;

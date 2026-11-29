@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 010bda4345eece9d036ea2d136bcab4025db8734..7b78e67c9588ed5feea95a4155c1a03cb59c46e8 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -1918,7 +1918,15 @@
+@@ -4296,7 +4296,15 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
          return true;
      };
  
@@ -17,12 +19,12 @@
      {
          GSFrameReg selected1{}, selected2{};
          std::vector<uint8_t> crt1, crt2;
-@@ -1969,7 +1977,7 @@
+@@ -4345,7 +4353,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      result.width = valid1 ? width1 : width2;
      result.height = valid1 ? height1 : height2;
      GSFrameReg selected = displayFrame;
 -    if (!copySource(displayFrame, origin, result.width, result.height, true, false, selected, result.pixels, result.usedPreferred))
 +    if (!copySource(displayFrame, origin, result.width, result.height, !identicalCircuits, false, selected, result.pixels, result.usedPreferred))
          return {};
-     if (fieldMode)
-         applyFieldPresentation(result.pixels, result.width, result.height, oddField);
+     normalizePresentationAlpha(result.pixels, result.width, result.height);
+     result.displayFbp = displayFrame.fbp;

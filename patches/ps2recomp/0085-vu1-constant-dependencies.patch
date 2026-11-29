@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
+index 7ff0ae8a0c1f1122b92cfa376a6744032c0e5551..4f759ff53b494b87267ca0478dd1abd30972089c 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
-@@ -1948,7 +1948,7 @@
+@@ -1948,7 +1948,7 @@ static __ri void _vuXTOP(VURegs* VU)
  #define GET_VF0_FLAG(reg) (((reg) == 0) ? (1 << REG_VF0_FLAG) : 0)
  
  #define VUREGS_FDFSI(OP, ACC) \
@@ -9,7 +11,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Fd_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -1960,7 +1960,7 @@
+@@ -1960,7 +1960,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_FDFSQ(OP, ACC) \
@@ -18,7 +20,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Fd_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -1972,7 +1972,7 @@
+@@ -1972,7 +1972,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_FDFSFT(OP, ACC) \
@@ -27,7 +29,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Fd_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -1985,7 +1985,7 @@
+@@ -1985,7 +1985,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_FDFSFTxyzw(OP, xyzw, ACC) \
@@ -36,7 +38,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Fd_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -2004,7 +2004,7 @@
+@@ -2004,7 +2004,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  
  
  #define VUREGS_ACCFSI(OP, readacc) \
@@ -45,7 +47,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFwxyzw= _XYZW; \
-@@ -2016,7 +2016,7 @@
+@@ -2016,7 +2016,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_ACCFSQ(OP, readacc) \
@@ -54,7 +56,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFwxyzw= _XYZW; \
-@@ -2028,7 +2028,7 @@
+@@ -2028,7 +2028,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_ACCFSFT(OP, readacc) \
@@ -63,7 +65,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFwxyzw= _XYZW; \
-@@ -2041,7 +2041,7 @@
+@@ -2041,7 +2041,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_ACCFSFTxyzw(OP, xyzw, readacc) \
@@ -72,7 +74,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFwxyzw= _XYZW; \
-@@ -2059,7 +2059,7 @@
+@@ -2059,7 +2059,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  #define VUREGS_ACCFSFTw(OP, readacc) VUREGS_ACCFSFTxyzw(OP, 1, readacc)
  
  #define VUREGS_FTFS(OP) \
@@ -81,7 +83,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Ft_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -2072,7 +2072,7 @@
+@@ -2072,7 +2072,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_IDISIT(OP) \
@@ -90,7 +92,7 @@
  	VUregsn->pipe = VUPIPE_IALU; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFread0 = 0; \
-@@ -2083,7 +2083,7 @@
+@@ -2083,7 +2083,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_ITIS(OP) \
@@ -99,7 +101,7 @@
  	VUregsn->pipe = VUPIPE_IALU; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFread0 = 0; \
-@@ -2094,7 +2094,7 @@
+@@ -2094,7 +2094,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_PFS_xyzw(OP, _cycles) \
@@ -108,7 +110,7 @@
  	VUregsn->pipe = VUPIPE_EFU; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFread0 = _Fs_; \
-@@ -2106,7 +2106,7 @@
+@@ -2106,7 +2106,7 @@ static __ri void _vuRegs##OP(const VURegs* VU, _VURegsNum *VUregsn) { \
  }
  
  #define VUREGS_PFS_fsf(OP, _cycles) \
@@ -117,7 +119,7 @@
  	VUregsn->pipe = VUPIPE_EFU; \
  	VUregsn->VFwrite = 0; \
  	VUregsn->VFread0 = _Fs_; \
-@@ -2152,7 +2152,7 @@
+@@ -2152,7 +2152,7 @@ VUREGS_ACCFSFTz(SUBAz, 0);
  VUREGS_ACCFSFTw(SUBAw, 0);
  
  #define VUREGS_FDFSFTxyzw_MUL(OP, ACC, xyzw) \
@@ -126,7 +128,7 @@
  		VUregsn->pipe = VUPIPE_FMAC; \
  		VUregsn->VFwrite = (ACC)?0:_Fd_; \
  		VUregsn->VFwxyzw = _XYZW; \
-@@ -2185,7 +2185,7 @@
+@@ -2185,7 +2185,7 @@ VUREGS_FDFSI(MADDi, 1);
  VUREGS_FDFSQ(MADDq, 1);
  
  #define VUREGS_FDFSFT_0_xyzw(OP, xyzw) \
@@ -135,7 +137,7 @@
  	VUregsn->pipe = VUPIPE_FMAC; \
  	VUregsn->VFwrite = _Fd_; \
  	VUregsn->VFwxyzw = _XYZW; \
-@@ -2201,7 +2201,7 @@
+@@ -2201,7 +2201,7 @@ VUREGS_FDFSFT_0_xyzw(MADDx, 8);
  VUREGS_FDFSFT_0_xyzw(MADDy, 4);
  VUREGS_FDFSFT_0_xyzw(MADDz, 2);
  
@@ -144,7 +146,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
  	VUregsn->VFwrite = _Fd_;
-@@ -2245,19 +2245,19 @@
+@@ -2245,19 +2245,19 @@ VUREGS_FDFSFTy(MAXy_, 0);
  VUREGS_FDFSFTz(MAXz_, 0);
  VUREGS_FDFSFTw(MAXw_, 0);
  
@@ -168,7 +170,7 @@
  {
  	_vuRegsMAXw_(VU, VUregsn);
  }
-@@ -2269,7 +2269,7 @@
+@@ -2269,7 +2269,7 @@ VUREGS_FDFSFTy(MINIy, 0);
  VUREGS_FDFSFTz(MINIz, 0);
  VUREGS_FDFSFTw(MINIw, 0);
  
@@ -177,7 +179,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
  	VUregsn->VFwrite = 0;
-@@ -2282,7 +2282,7 @@
+@@ -2282,7 +2282,7 @@ static __ri void _vuRegsOPMULA(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = GET_VF0_FLAG(_Fs_)|GET_VF0_FLAG(_Ft_)|(1<<REG_ACC_FLAG);
  }
  
@@ -186,7 +188,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
  	VUregsn->VFwrite = _Fd_;
-@@ -2295,7 +2295,7 @@
+@@ -2295,7 +2295,7 @@ static __ri void _vuRegsOPMSUB(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = GET_VF0_FLAG(_Fs_)|GET_VF0_FLAG(_Ft_)|(1<<REG_ACC_FLAG);
  }
  
@@ -195,7 +197,7 @@
  {
  	VUregsn->pipe = VUPIPE_NONE;
      VUregsn->VFwrite = 0;
-@@ -2314,7 +2314,7 @@
+@@ -2314,7 +2314,7 @@ VUREGS_FTFS(ITOF4);
  VUREGS_FTFS(ITOF12);
  VUREGS_FTFS(ITOF15);
  
@@ -204,7 +206,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2330,7 +2330,7 @@
+@@ -2330,7 +2330,7 @@ static __ri void _vuRegsCLIP(const VURegs* VU, _VURegsNum* VUregsn)
  /*   VU Lower instructions    */
  /******************************/
  
@@ -213,7 +215,7 @@
  {
  	VUregsn->pipe = VUPIPE_FDIV;
      VUregsn->VFwrite = 0;
-@@ -2343,7 +2343,7 @@
+@@ -2343,7 +2343,7 @@ static __ri void _vuRegsDIV(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->cycles  = 7;
  }
  
@@ -222,7 +224,7 @@
  {
  	VUregsn->pipe = VUPIPE_FDIV;
      VUregsn->VFwrite = 0;
-@@ -2356,7 +2356,7 @@
+@@ -2356,7 +2356,7 @@ static __ri void _vuRegsSQRT(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->cycles  = 7;
  }
  
@@ -231,7 +233,7 @@
  {
  	VUregsn->pipe = VUPIPE_FDIV;
      VUregsn->VFwrite = 0;
-@@ -2377,7 +2377,7 @@
+@@ -2377,7 +2377,7 @@ VUREGS_IDISIT(IOR);
  VUREGS_IDISIT(ISUB);
  VUREGS_ITIS(ISUBIU);
  
@@ -240,7 +242,7 @@
  {
  	VUregsn->pipe = _Ft_ == 0 ? VUPIPE_NONE : VUPIPE_FMAC;
  	VUregsn->VFwrite = _Ft_;
-@@ -2389,7 +2389,7 @@
+@@ -2389,7 +2389,7 @@ static __ri void _vuRegsMOVE(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIwrite = 0;
  	VUregsn->VIread = (_Ft_ ? GET_VF0_FLAG(_Fs_) : 0);
  }
@@ -249,7 +251,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2400,7 +2400,7 @@
+@@ -2400,7 +2400,7 @@ static __ri void _vuRegsMFIR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -258,7 +260,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2411,7 +2411,7 @@
+@@ -2411,7 +2411,7 @@ static __ri void _vuRegsMTIR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = GET_VF0_FLAG(_Fs_);
  }
  
@@ -267,7 +269,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
  	VUregsn->VFwrite = _Ft_;
-@@ -2424,7 +2424,7 @@
+@@ -2424,7 +2424,7 @@ static __ri void _vuRegsMR32(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = (_Ft_ ? GET_VF0_FLAG(_Fs_) : 0);
  }
  
@@ -276,7 +278,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2435,7 +2435,7 @@
+@@ -2435,7 +2435,7 @@ static __ri void _vuRegsLQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -285,7 +287,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2446,7 +2446,7 @@
+@@ -2446,7 +2446,7 @@ static __ri void _vuRegsLQD(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -294,7 +296,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2457,7 +2457,7 @@
+@@ -2457,7 +2457,7 @@ static __ri void _vuRegsLQI(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -303,7 +305,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2468,7 +2468,7 @@
+@@ -2468,7 +2468,7 @@ static __ri void _vuRegsSQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _It_;
  }
  
@@ -312,7 +314,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2479,7 +2479,7 @@
+@@ -2479,7 +2479,7 @@ static __ri void _vuRegsSQD(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _It_;
  }
  
@@ -321,7 +323,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2490,7 +2490,7 @@
+@@ -2490,7 +2490,7 @@ static __ri void _vuRegsSQI(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _It_;
  }
  
@@ -330,7 +332,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -2501,7 +2501,7 @@
+@@ -2501,7 +2501,7 @@ static __ri void _vuRegsILW(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->cycles  = 4;
  }
  
@@ -339,7 +341,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -2511,7 +2511,7 @@
+@@ -2511,7 +2511,7 @@ static __ri void _vuRegsISW(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << _Is_) | (1 << _It_);
  }
  
@@ -348,7 +350,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -2522,7 +2522,7 @@
+@@ -2522,7 +2522,7 @@ static __ri void _vuRegsILWR(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->cycles  = 4;
  }
  
@@ -357,7 +359,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -2532,7 +2532,7 @@
+@@ -2532,7 +2532,7 @@ static __ri void _vuRegsISWR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << _Is_) | (1 << _It_);
  }
  
@@ -366,7 +368,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2543,7 +2543,7 @@
+@@ -2543,7 +2543,7 @@ static __ri void _vuRegsRINIT(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = GET_VF0_FLAG(_Fs_);
  }
  
@@ -375,7 +377,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2554,7 +2554,7 @@
+@@ -2554,7 +2554,7 @@ static __ri void _vuRegsRGET(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_R;
  }
  
@@ -384,7 +386,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2565,7 +2565,7 @@
+@@ -2565,7 +2565,7 @@ static __ri void _vuRegsRNEXT(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_R;
  }
  
@@ -393,7 +395,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2576,7 +2576,7 @@
+@@ -2576,7 +2576,7 @@ static __ri void _vuRegsRXOR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << REG_R)|GET_VF0_FLAG(_Fs_);
  }
  
@@ -402,7 +404,7 @@
  {
  	VUregsn->pipe = VUPIPE_FDIV;
      VUregsn->VFwrite = 0;
-@@ -2586,7 +2586,7 @@
+@@ -2586,7 +2586,7 @@ static __ri void _vuRegsWAITQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 0;
  }
  
@@ -411,7 +413,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2596,7 +2596,7 @@
+@@ -2596,7 +2596,7 @@ static __ri void _vuRegsFSAND(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_STATUS_FLAG;
  }
  
@@ -420,7 +422,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2606,7 +2606,7 @@
+@@ -2606,7 +2606,7 @@ static __ri void _vuRegsFSEQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_STATUS_FLAG;
  }
  
@@ -429,7 +431,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2616,7 +2616,7 @@
+@@ -2616,7 +2616,7 @@ static __ri void _vuRegsFSOR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_STATUS_FLAG;
  }
  
@@ -438,7 +440,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2626,7 +2626,7 @@
+@@ -2626,7 +2626,7 @@ static __ri void _vuRegsFSSET(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 0;
  }
  
@@ -447,7 +449,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2636,7 +2636,7 @@
+@@ -2636,7 +2636,7 @@ static __ri void _vuRegsFMAND(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << REG_MAC_FLAG) | (1 << _Is_);
  }
  
@@ -456,7 +458,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2646,7 +2646,7 @@
+@@ -2646,7 +2646,7 @@ static __ri void _vuRegsFMEQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << REG_MAC_FLAG) | (1 << _Is_);
  }
  
@@ -465,7 +467,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2656,7 +2656,7 @@
+@@ -2656,7 +2656,7 @@ static __ri void _vuRegsFMOR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << REG_MAC_FLAG) | (1 << _Is_);
  }
  
@@ -474,7 +476,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2666,7 +2666,7 @@
+@@ -2666,7 +2666,7 @@ static __ri void _vuRegsFCAND(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_CLIP_FLAG;
  }
  
@@ -483,7 +485,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2676,7 +2676,7 @@
+@@ -2676,7 +2676,7 @@ static __ri void _vuRegsFCEQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_CLIP_FLAG;
  }
  
@@ -492,7 +494,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2686,7 +2686,7 @@
+@@ -2686,7 +2686,7 @@ static __ri void _vuRegsFCOR(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_CLIP_FLAG;
  }
  
@@ -501,7 +503,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2696,7 +2696,7 @@
+@@ -2696,7 +2696,7 @@ static __ri void _vuRegsFCSET(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 0;
  }
  
@@ -510,7 +512,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = 0;
-@@ -2706,7 +2706,7 @@
+@@ -2706,7 +2706,7 @@ static __ri void _vuRegsFCGET(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << REG_CLIP_FLAG;
  }
  
@@ -519,7 +521,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2716,7 +2716,7 @@
+@@ -2716,7 +2716,7 @@ static __ri void _vuRegsIBEQ(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << _Is_) | (1 << _It_);
  }
  
@@ -528,7 +530,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2726,7 +2726,7 @@
+@@ -2726,7 +2726,7 @@ static __ri void _vuRegsIBGEZ(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -537,7 +539,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2736,7 +2736,7 @@
+@@ -2736,7 +2736,7 @@ static __ri void _vuRegsIBGTZ(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -546,7 +548,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2746,7 +2746,7 @@
+@@ -2746,7 +2746,7 @@ static __ri void _vuRegsIBLEZ(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -555,7 +557,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2756,7 +2756,7 @@
+@@ -2756,7 +2756,7 @@ static __ri void _vuRegsIBLTZ(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -564,7 +566,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2766,7 +2766,7 @@
+@@ -2766,7 +2766,7 @@ static __ri void _vuRegsIBNE(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = (1 << _Is_) | (1 << _It_);
  }
  
@@ -573,7 +575,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2776,7 +2776,7 @@
+@@ -2776,7 +2776,7 @@ static __ri void _vuRegsB(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 0;
  }
  
@@ -582,7 +584,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2786,7 +2786,7 @@
+@@ -2786,7 +2786,7 @@ static __ri void _vuRegsBAL(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 0;
  }
  
@@ -591,7 +593,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2796,7 +2796,7 @@
+@@ -2796,7 +2796,7 @@ static __ri void _vuRegsJR(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -600,7 +602,7 @@
  {
  	VUregsn->pipe = VUPIPE_BRANCH;
      VUregsn->VFwrite = 0;
-@@ -2806,7 +2806,7 @@
+@@ -2806,7 +2806,7 @@ static __ri void _vuRegsJALR(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -609,7 +611,7 @@
  {
  	VUregsn->pipe = VUPIPE_FMAC;
      VUregsn->VFwrite = _Ft_;
-@@ -2817,7 +2817,7 @@
+@@ -2817,7 +2817,7 @@ static __ri void _vuRegsMFP(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->VIread  = 1 << REG_P;
  }
  
@@ -618,7 +620,7 @@
  {
  	VUregsn->pipe = VUPIPE_EFU;
      VUregsn->VFwrite = 0;
-@@ -2842,7 +2842,7 @@
+@@ -2842,7 +2842,7 @@ VUREGS_PFS_fsf(ESIN, 29);
  VUREGS_PFS_fsf(EATAN, 54);
  VUREGS_PFS_fsf(EEXP, 44);
  
@@ -627,7 +629,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -2853,7 +2853,7 @@
+@@ -2853,7 +2853,7 @@ static __ri void _vuRegsXITOP(const VURegs* VU, _VURegsNum* VUregsn)
  	VUregsn->cycles  = 0;
  }
  
@@ -636,7 +638,7 @@
  {
  	VUregsn->pipe = VUPIPE_XGKICK;
      VUregsn->VFwrite = 0;
-@@ -2863,7 +2863,7 @@
+@@ -2863,7 +2863,7 @@ static __ri void _vuRegsXGKICK(const VURegs* VU, _VURegsNum* VUregsn)
      VUregsn->VIread  = 1 << _Is_;
  }
  
@@ -645,7 +647,7 @@
  {
  	VUregsn->pipe = VUPIPE_IALU;
      VUregsn->VFwrite = 0;
-@@ -3611,7 +3611,7 @@
+@@ -3611,7 +3611,7 @@ static void VU1regsunknown(_VURegsNum* VUregsn)
  // --------------------------------------------------------------------------------------
  
  #define _vuTablesMess(PREFIX, FNTYPE) \
@@ -654,7 +656,7 @@
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown, \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
-@@ -3622,7 +3622,7 @@
+@@ -3622,7 +3622,7 @@ alignas(16) static const FNTYPE PREFIX##LowerOP_T3_00_OPCODE[32] = { \
  	PREFIX##MI_ESADD , PREFIX##MI_EATANxy, PREFIX##MI_ESQRT, PREFIX##MI_ESIN,  \
  }; \
   \
@@ -663,7 +665,7 @@
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown, \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
-@@ -3633,7 +3633,7 @@
+@@ -3633,7 +3633,7 @@ alignas(16) static const FNTYPE PREFIX##LowerOP_T3_01_OPCODE[32] = { \
  	PREFIX##MI_ERSADD, PREFIX##MI_EATANxz, PREFIX##MI_ERSQRT, PREFIX##MI_EATAN, \
  }; \
   \
@@ -672,7 +674,7 @@
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown, \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
-@@ -3644,7 +3644,7 @@
+@@ -3644,7 +3644,7 @@ alignas(16) static const FNTYPE PREFIX##LowerOP_T3_10_OPCODE[32] = { \
  	PREFIX##MI_ELENG , PREFIX##MI_ESUM  , PREFIX##MI_ERCPR, PREFIX##MI_EEXP,  \
  }; \
   \
@@ -681,7 +683,7 @@
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown, \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
-@@ -3655,7 +3655,7 @@
+@@ -3655,7 +3655,7 @@ alignas(16) static const FNTYPE PREFIX##LowerOP_T3_11_OPCODE[32] = { \
  	PREFIX##MI_ERLENG, PREFIX##unknown  , PREFIX##MI_WAITP, PREFIX##unknown,  \
  }; \
   \
@@ -690,7 +692,7 @@
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown, \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
-@@ -3674,7 +3674,7 @@
+@@ -3674,7 +3674,7 @@ alignas(16) static const FNTYPE PREFIX##LowerOP_OPCODE[64] = { \
  	PREFIX##LowerOP_T3_00, PREFIX##LowerOP_T3_01, PREFIX##LowerOP_T3_10, PREFIX##LowerOP_T3_11,  \
  }; \
   \
@@ -699,7 +701,7 @@
  	PREFIX##MI_LQ    , PREFIX##MI_SQ    , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##MI_ILW   , PREFIX##MI_ISW   , PREFIX##unknown , PREFIX##unknown,  \
  	PREFIX##MI_IADDIU, PREFIX##MI_ISUBIU, PREFIX##unknown , PREFIX##unknown,  \
-@@ -3709,7 +3709,7 @@
+@@ -3709,7 +3709,7 @@ alignas(16) const FNTYPE PREFIX##_LOWER_OPCODE[128] = { \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown , PREFIX##unknown,  \
  }; \
   \
@@ -708,7 +710,7 @@
  	PREFIX##MI_ADDAx, PREFIX##MI_SUBAx , PREFIX##MI_MADDAx, PREFIX##MI_MSUBAx, \
  	PREFIX##MI_ITOF0, PREFIX##MI_FTOI0, PREFIX##MI_MULAx , PREFIX##MI_MULAq , \
  	PREFIX##MI_ADDAq, PREFIX##MI_SUBAq, PREFIX##MI_ADDA  , PREFIX##MI_SUBA  , \
-@@ -3720,7 +3720,7 @@
+@@ -3720,7 +3720,7 @@ alignas(16) static const FNTYPE PREFIX##_UPPER_FD_00_TABLE[32] = { \
  	PREFIX##unknown , PREFIX##unknown , PREFIX##unknown  , PREFIX##unknown  , \
  }; \
   \
@@ -717,7 +719,7 @@
  	PREFIX##MI_ADDAy , PREFIX##MI_SUBAy  , PREFIX##MI_MADDAy, PREFIX##MI_MSUBAy, \
  	PREFIX##MI_ITOF4 , PREFIX##MI_FTOI4 , PREFIX##MI_MULAy , PREFIX##MI_ABS   , \
  	PREFIX##MI_MADDAq, PREFIX##MI_MSUBAq, PREFIX##MI_MADDA , PREFIX##MI_MSUBA , \
-@@ -3731,7 +3731,7 @@
+@@ -3731,7 +3731,7 @@ alignas(16) static const FNTYPE PREFIX##_UPPER_FD_01_TABLE[32] = { \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , \
  }; \
   \
@@ -726,7 +728,7 @@
  	PREFIX##MI_ADDAz , PREFIX##MI_SUBAz  , PREFIX##MI_MADDAz, PREFIX##MI_MSUBAz, \
  	PREFIX##MI_ITOF12, PREFIX##MI_FTOI12, PREFIX##MI_MULAz , PREFIX##MI_MULAi , \
  	PREFIX##MI_ADDAi, PREFIX##MI_SUBAi , PREFIX##MI_MULA  , PREFIX##MI_OPMULA, \
-@@ -3742,7 +3742,7 @@
+@@ -3742,7 +3742,7 @@ alignas(16) static const FNTYPE PREFIX##_UPPER_FD_10_TABLE[32] = { \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , \
  }; \
   \
@@ -735,7 +737,7 @@
  	PREFIX##MI_ADDAw , PREFIX##MI_SUBAw  , PREFIX##MI_MADDAw, PREFIX##MI_MSUBAw, \
  	PREFIX##MI_ITOF15, PREFIX##MI_FTOI15, PREFIX##MI_MULAw , PREFIX##MI_CLIP  , \
  	PREFIX##MI_MADDAi, PREFIX##MI_MSUBAi, PREFIX##unknown  , PREFIX##MI_NOP   , \
-@@ -3753,7 +3753,7 @@
+@@ -3753,7 +3753,7 @@ alignas(16) static const FNTYPE PREFIX##_UPPER_FD_11_TABLE[32] = { \
  	PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , PREFIX##unknown  , \
  }; \
   \
@@ -744,9 +746,11 @@
  	PREFIX##MI_ADDx  , PREFIX##MI_ADDy  , PREFIX##MI_ADDz  , PREFIX##MI_ADDw, \
  	PREFIX##MI_SUBx  , PREFIX##MI_SUBy  , PREFIX##MI_SUBz  , PREFIX##MI_SUBw, \
  	PREFIX##MI_MADDx , PREFIX##MI_MADDy , PREFIX##MI_MADDz , PREFIX##MI_MADDw, \
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+index a9b9243d8b0e4a3266a5ea5ccc835515e18e44d5..8c030b3eaadff90b94d77aa317b1de598ac0c4c6 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
-@@ -54,11 +54,94 @@
+@@ -54,11 +54,94 @@ namespace pcsx2vu1_aot_ops
  #include "VUflags.cpp"
  #include "VUops.cpp"
  
@@ -843,7 +847,7 @@
  
          VU->VI[REG_TPC].UL += 8;
  
-@@ -83,8 +166,8 @@
+@@ -83,8 +166,8 @@ namespace pcsx2vu1_aot_ops
              }
          }
  
@@ -854,7 +858,7 @@
  
          u32 cyclesBeforeOp = VU1.cycle - 1;
  
-@@ -97,8 +180,8 @@
+@@ -97,8 +180,8 @@ namespace pcsx2vu1_aot_ops
              if (VU->VIBackupCycles > 0)
                  VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
  
@@ -865,7 +869,7 @@
  
              VU->VI[REG_I].UL = Lower;
              memset(&lregs, 0, sizeof(lregs));
-@@ -113,9 +196,11 @@
+@@ -113,9 +196,11 @@ namespace pcsx2vu1_aot_ops
              int vireg = 0;
              int discard = 0;
  
@@ -879,7 +883,7 @@
  
              _vuTestLowerStalls(VU, &lregs);
              _vuTestPipes(VU);
-@@ -144,8 +229,8 @@
+@@ -144,8 +229,8 @@ namespace pcsx2vu1_aot_ops
                  }
              }
  
@@ -890,7 +894,7 @@
  
              if (discard == 0)
              {
-@@ -160,8 +245,8 @@
+@@ -160,8 +245,8 @@ namespace pcsx2vu1_aot_ops
                      VU->VI[vireg] = _VI;
                  }
  

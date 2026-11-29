@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 3815a531a8a2db0d3a26f7b6f3b0f6d53e885f8d..1bbf48129bbd55c2e4c415c983996f27a59835b3 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -17,10 +17,10 @@
+@@ -19,10 +19,10 @@
  
  namespace
  {

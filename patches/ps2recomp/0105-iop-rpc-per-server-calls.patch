@@ -2,6 +2,8 @@ Track native RPC calls per sceSifRpcLoop thread instead of one call for the whol
 A server that blocks by design (the CDVD power-off monitor waits for the POFF interrupt)
 no longer stalls every later RPC; each server keeps FIFO order for its own requests.
 
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index c5b4d07f1ab2f445fd15407e8b00dfd25dcd03cd..f080a57a7ba75c75a57442ba583c35eef795f22f 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -43,9 +43,8 @@ namespace ps2x::iop::detail
@@ -15,7 +17,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
      }
  
      void IopRpcBridge::beginBoot()
-@@ -391,8 +390,6 @@ namespace ps2x::iop::detail
+@@ -401,8 +400,6 @@ namespace ps2x::iop::detail
          }
          if (serverIt == m_servers.end() || serverIt->second.function == 0u)
              return result;
@@ -24,7 +26,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          const RpcServer server = serverIt->second;
          if (request.send.size != 0u && server.buffer != 0u)
          {
-@@ -409,20 +406,25 @@ namespace ps2x::iop::detail
+@@ -419,20 +416,25 @@ namespace ps2x::iop::detail
          // sceSifRpcLoop, under the IOP priority scheduler, so its semaphores
          // and locks exclude the module's other threads as on the console.
          uint32_t returnPointer = 0u;
@@ -55,7 +57,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          }
          else
          {
-@@ -455,15 +457,13 @@ namespace ps2x::iop::detail
+@@ -465,15 +467,13 @@ namespace ps2x::iop::detail
          return result;
      }
  
@@ -75,7 +77,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          auto& cpu = loop->cpu;
          cpu.pc = server.function;
          cpu.gpr[4] = function;
-@@ -471,12 +471,12 @@ namespace ps2x::iop::detail
+@@ -481,12 +481,12 @@ namespace ps2x::iop::detail
          cpu.gpr[6] = size;
          cpu.gpr[7] = 0u;
          cpu.gpr[28] = server.gp;
@@ -90,7 +92,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
      }
  
      uint32_t IopRpcBridge::heapRpc(uint32_t function, uint32_t argument)
-@@ -536,39 +536,51 @@ namespace ps2x::iop::detail
+@@ -546,39 +546,51 @@ namespace ps2x::iop::detail
  
      void IopRpcBridge::advanceNativeRpc()
      {
@@ -171,7 +173,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
      }
  
      void IopRpcBridge::onSifTransfer(const SifTransfer &transfer)
-@@ -743,12 +755,14 @@ namespace ps2x::iop::detail
+@@ -753,12 +765,14 @@ namespace ps2x::iop::detail
  
      bool IopRpcBridge::finishServerCall(IopThread &thread)
      {
@@ -190,6 +192,8 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          return true;
      }
  
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index f2a23dde79dc8d8c85cf98e25faf3974678b7d87..763e4cfd3af9b971058aca4375bcdbe2dba1dd20 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -62,7 +62,13 @@ namespace ps2x::iop::detail
@@ -207,7 +211,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          void advanceNativeRpc();
          std::optional<std::string> takeResetRequest();
          void holdBootEnd(bool hold) { m_holdBootEnd = hold; }
-@@ -93,7 +99,7 @@ namespace ps2x::iop::detail
+@@ -96,7 +102,7 @@ namespace ps2x::iop::detail
  
          using RpcPacket = std::array<uint32_t, 16>;
          void queueRpcReply(const RpcPacket& request, const RpcServer* server = nullptr, uint32_t dataSize = 0u);
@@ -216,7 +220,7 @@ no longer stalls every later RPC; each server keeps FIFO order for its own reque
          uint32_t heapRpc(uint32_t function, uint32_t argument);
          void ensureHeapServer();
  
-@@ -113,15 +119,16 @@ namespace ps2x::iop::detail
+@@ -116,15 +122,16 @@ namespace ps2x::iop::detail
          std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
          std::deque<std::vector<uint8_t>> m_pendingCommands;
          std::deque<RpcPacket> m_pendingRpc;

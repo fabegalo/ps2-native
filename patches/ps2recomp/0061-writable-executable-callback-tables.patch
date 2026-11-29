@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 6029df52ab3f3bbe0185a35553a4140040abc476..3b91d0c9c55ec0984576af0f1ed8290c552f528f 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -499,6 +499,7 @@
+@@ -500,6 +500,7 @@ namespace
  
      bool HasReachableReturnByControlFlow(const ps2recomp::Section &section,
                                           uint32_t startOffset);
@@ -8,7 +10,7 @@
  
      bool LooksLikeCallableEntry(const std::vector<ps2recomp::Section> &sections,
                                  uint32_t address,
-@@ -518,6 +519,14 @@
+@@ -519,6 +520,14 @@ namespace
          }
  
          const uint32_t startOffset = address - section->address;
@@ -23,7 +25,7 @@
          constexpr uint32_t kStandardProbeWords = 8;
          // Retail initializer tables sometimes point at functions that materialize
          // a sizeable block of constants before allocating their stack frame.
-@@ -1419,7 +1428,10 @@
+@@ -1636,7 +1645,10 @@ namespace
  
          for (const auto &section : sections)
          {

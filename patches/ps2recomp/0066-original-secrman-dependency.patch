@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index f0ee6c09fb1d998ae48d06411315be92663e232c..e254423a8707ed0fcb1c0cc5dbfbabeb1cbb0762 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -145,9 +145,10 @@
+@@ -153,9 +153,10 @@ namespace ps2x::iop::detail
              servicingDmaInterrupts = false;
              servicingGuestCallbacks = false;
              callDepth = 0u;
@@ -13,12 +15,13 @@
          }
  
          uint8_t read8(uint32_t address) const
-@@ -382,21 +383,24 @@
+@@ -408,29 +409,24 @@ namespace ps2x::iop::detail
              }
              if (iequals(call.library, "intrman") && intrman.dispatchImport(call.ordinal, cpu, *this))
                  return ImportDisposition::Handled;
 -            if (iequals(call.library, "secrman"))
--            {
++            if (iequals(call.library, "secrman") && !imports.findTable("secrman", call.version))
+             {
 -                switch (call.ordinal)
 -                {
 -                case 4: // SecrSetMcCommandHandler
@@ -29,11 +32,17 @@
 -                    secrMcDevIdHandler = {a0, cpu.gpr[28]};
 -                    setV0(0);
 -                    return ImportDisposition::Handled;
+-                case 6: // SecrAuthCard(port, slot, cnum)
+-                    // Without the ROM's MagicGate keys the handshake cannot be replayed; the emulated
+-                    // card is genuine by construction, so report it authenticated as the BIOS would.
+-                    setV0(1);
+-                    return ImportDisposition::Handled;
+-                case 7: // SecrResetAuthCard
+-                    setV0(0);
+-                    return ImportDisposition::Handled;
 -                default:
 -                    break;
 -                }
-+            if (iequals(call.library, "secrman") && !imports.findTable("secrman", call.version))
-+            {
 +                const auto loaded = loadModule("rom0:SECRMAN", nullptr, 0);
 +                if (loaded.moduleId < 0 || !imports.findTable("secrman", call.version))
 +                    throw std::runtime_error("Original SECRMAN is unavailable or failed to register; prepare the selected console firmware");
@@ -53,7 +62,7 @@
              }
              if (iequals(call.library, "modload") && call.ordinal == 13u)
              {
-@@ -886,9 +890,10 @@
+@@ -1059,9 +1055,10 @@ namespace ps2x::iop::detail
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
          uint32_t callDepth = 0u;
@@ -66,9 +75,11 @@
      };
  
      IopEmulator::IopEmulator(IopHost &host)
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 68215d5eea64f3bd1cae76c75fdf9a0c09fb0411..d9523ff24514b57e1d1168c2b8082c014c989d65 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -106,6 +106,7 @@
+@@ -106,6 +106,7 @@ PS2IopHostAdapter::~PS2IopHostAdapter()
      for (auto &[handle, file] : m_hostFiles)
      {
          (void)handle;
@@ -76,7 +87,7 @@
          if (file.stream)
          {
              std::fclose(file.stream);
-@@ -308,7 +309,7 @@
+@@ -313,7 +314,7 @@ std::string PS2IopHostAdapter::hostPath(ps2x::iop::HostPathKind kind) const
  std::string PS2IopHostAdapter::translateGuestPath(std::string_view path) const
  {
      const auto parsed=ps2x::iop::parsePs2Path(path);
@@ -85,7 +96,7 @@
          return std::string(path);
      const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
      const PS2VfsMounts mounts{paths.hostRoot, paths.cdRoot, paths.mcRoot};
-@@ -326,14 +327,16 @@
+@@ -331,14 +332,16 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
      }
  
      const auto parsed=ps2x::iop::parsePs2Path(path);
@@ -108,7 +119,7 @@
          m_hostFiles.emplace(handle,std::move(entry)); return handle;
      }
      const std::filesystem::path hostPath{std::string(path)};
-@@ -361,7 +364,7 @@
+@@ -366,7 +369,7 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
      {
          handle = m_nextHostFileHandle++;
      }
@@ -117,7 +128,7 @@
      return handle;
  }
  
-@@ -370,7 +373,7 @@
+@@ -375,7 +378,7 @@ bool PS2IopHostAdapter::hostFileSize(uint64_t handle, uint64_t &size) const
      size = 0u;
      std::lock_guard<std::mutex> lock(m_hostFileMutex);
      const auto it = m_hostFiles.find(handle);
@@ -126,30 +137,26 @@
      {
          return false;
      }
-@@ -392,14 +395,14 @@
+@@ -397,14 +400,14 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
  
      std::lock_guard<std::mutex> lock(m_hostFileMutex);
      const auto it = m_hostFiles.find(handle);
 -    if (it == m_hostFiles.end() || (!it->second.stream && !it->second.card))
--    {
--        return false;
--    }
--
++    if (it == m_hostFiles.end() || (!it->second.stream && it->second.virtualDescriptor < 0))
+     {
+         return false;
+     }
+ 
 -    if(it->second.card) {
 -        if(offset>INT64_MAX || it->second.card->seek(int64_t(offset),SEEK_SET)<0) return false;
 -        const auto count=it->second.card->read(destination,size);
-+    if (it == m_hostFiles.end() || (!it->second.stream && it->second.virtualDescriptor < 0))
-+    {
-+        return false;
-+    }
-+
 +    if(it->second.virtualDescriptor >= 0) {
 +        if(offset>INT64_MAX || m_runtime.vfs().seek(it->second.virtualDescriptor,int64_t(offset),SEEK_SET)<0) return false;
 +        const auto count=m_runtime.vfs().read(it->second.virtualDescriptor,destination,size);
          if(count<0) return false; bytesRead=size_t(count); return true;
      }
  #if defined(_WIN32)
-@@ -435,6 +438,7 @@
+@@ -440,6 +443,7 @@ void PS2IopHostAdapter::closeHostFile(uint64_t handle)
              return;
          }
          stream = it->second.stream;
@@ -157,9 +164,11 @@
          m_hostFiles.erase(it);
      }
      if (stream)
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index a97da939fc02676826a018524b5e4f83bb0198c5..9179d469bbb711aa50db8d145c21d9364b6e7cff 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
-@@ -110,7 +110,7 @@
+@@ -112,7 +112,7 @@ private:
      struct HostFile
      {
          std::FILE *stream = nullptr;

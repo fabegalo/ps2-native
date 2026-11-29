@@ -2,7 +2,7 @@ PS2Recomp kernel HLE gaps: sceFsSemInit succeeds like sceFsInit (fileio is HLE),
 and syscall -0xFE (iReleaseAlarm, the interrupt form of 0xFE) cancels an alarm.
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
-index b1083af..b58bb2f 100644
+index b1083af7743ceb943b3fe25f9b844dc7ee43e799..b58bb2fea52fd5336a05705a7eb0a59a73e52a9c 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
 @@ -20,7 +20,7 @@ namespace ps2_stubs
@@ -15,7 +15,7 @@ index b1083af..b58bb2f 100644
  
      void sceFsSigSema(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
-index 121fcc7..15fbbd5 100644
+index 121fcc7105d5585c502bdafd44547403a13eae3a..15fbbd5426b07fb080ae7ecb6051e4aaf9745605 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 @@ -71,6 +71,7 @@ namespace ps2_syscalls

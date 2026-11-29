@@ -1,9 +1,11 @@
 Preserve shared header declarations when an existing configured HLE stub is recompiled.
 Only the implementation changes; unrelated native objects remain reusable.
 
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index 9130b58992bf2d44ef3f3002de879f6c6edfaffc..ca00a83bb5e397e07e5cb82b0a286c3b4e5e1910 100644
 --- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
 +++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-@@ -1815,7 +1815,8 @@
+@@ -1893,7 +1893,8 @@ namespace ps2recomp
              std::unordered_set<std::string> stubNames;
              for (const auto &function : m_functions)
              {

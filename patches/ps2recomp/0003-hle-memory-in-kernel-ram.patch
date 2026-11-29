@@ -6,10 +6,10 @@ pools at 0x01F00000 sat inside the same heaps. Both now use 0x20000-0x71000,
 kernel RAM that games do not allocate (the HLE syscall table ends near 0x12780).
 
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
-index 4b9242c..20e86c2 100644
+index 06d1dc16f33c1b43f81112b3b1f89667967344ce..f047af5b22d3447219e8103ea2724ca9beec2a2c 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
-@@ -380,6 +380,10 @@ public:
+@@ -381,6 +381,10 @@ public:
      uint32_t guestCalloc(uint32_t count, uint32_t size, uint32_t alignment = 16u);
      uint32_t guestRealloc(uint32_t guestAddr, uint32_t newSize, uint32_t alignment = 16u);
      void guestFree(uint32_t guestAddr);
@@ -20,7 +20,7 @@ index 4b9242c..20e86c2 100644
      uint32_t guestHeapBase() const;
      uint32_t guestHeapEnd() const;
      uint32_t guestHeapLimit() const;
-@@ -508,6 +512,8 @@ private:
+@@ -511,6 +515,8 @@ private:
      mutable std::mutex m_guestHeapMutex;
      mutable std::mutex m_asyncCallbackStackMutex;
      std::vector<GuestHeapBlock> m_guestHeapBlocks;
@@ -30,7 +30,7 @@ index 4b9242c..20e86c2 100644
      uint32_t m_guestHeapEnd = 0x00100000u;
      uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Font.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Font.cpp
-index 41e4387..95f8e36 100644
+index 41e438748d3483cc801d4618c749543e8f757d54..95f8e36faa98544201d3248c49c39fecc81eea9a 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Font.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Font.cpp
 @@ -41,7 +41,7 @@ namespace ps2_stubs
@@ -81,10 +81,10 @@ index 41e4387..95f8e36 100644
              if (uint8_t *p = getMemPtr(rdram, kFontBase + fontOff))
                  *reinterpret_cast<uint32_t *>(p) = 0u;
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
-index aed4cb5..cce9275 100644
+index f5caf9d5fb1c2e190b57c8561eb71ad6e29c7a00..a40fdc449e46dbbd2f6c7edfcaaa23ca1bbfe254 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
-@@ -615,7 +615,7 @@ namespace ps2_stubs
+@@ -665,7 +665,7 @@ namespace ps2_stubs
          const uint32_t imageQwc = (totalImageBytes + 15u) / 16u;
          const uint32_t totalQwc = headerQwc + imageQwc;
  
@@ -93,7 +93,7 @@ index aed4cb5..cce9275 100644
          if (pktAddr == 0)
          {
              setReturnS32(ctx, -1);
-@@ -626,7 +626,7 @@ namespace ps2_stubs
+@@ -676,7 +676,7 @@ namespace ps2_stubs
          const uint8_t *src = getConstMemPtr(rdram, srcAddr);
          if (!pkt || !src)
          {
@@ -102,7 +102,7 @@ index aed4cb5..cce9275 100644
              setReturnS32(ctx, -1);
              return;
          }
-@@ -662,7 +662,7 @@ namespace ps2_stubs
+@@ -713,7 +713,7 @@ namespace ps2_stubs
          mem.writeIORegister(GIF_CHANNEL + 0x20u, totalQwc & 0xFFFFu);
          mem.writeIORegister(GIF_CHANNEL + 0x00u, CHCR_STR_MODE0);
          mem.processPendingTransfers();
@@ -111,7 +111,7 @@ index aed4cb5..cce9275 100644
  
          setReturnS32(ctx, 0);
      }
-@@ -709,7 +709,7 @@ namespace ps2_stubs
+@@ -760,7 +760,7 @@ namespace ps2_stubs
                            (static_cast<uint64_t>(0u) << 48);
          uint64_t trxreg = static_cast<uint64_t>(img.height) << 32 | static_cast<uint64_t>(img.width);
  
@@ -120,7 +120,7 @@ index aed4cb5..cce9275 100644
          if (pktAddr == 0)
          {
              setReturnS32(ctx, -1);
-@@ -719,7 +719,7 @@ namespace ps2_stubs
+@@ -770,7 +770,7 @@ namespace ps2_stubs
          uint8_t *pkt = getMemPtr(rdram, pktAddr);
          if (!pkt)
          {
@@ -129,7 +129,7 @@ index aed4cb5..cce9275 100644
              setReturnS32(ctx, -1);
              return;
          }
-@@ -746,7 +746,7 @@ namespace ps2_stubs
+@@ -797,7 +797,7 @@ namespace ps2_stubs
  
          ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
          runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
@@ -138,31 +138,8 @@ index aed4cb5..cce9275 100644
  
          setReturnS32(ctx, 0);
      }
-@@ -810,7 +810,7 @@ namespace ps2_stubs
- 
-             if (runtime)
-             {
--                uint32_t pktAddr = runtime->guestMalloc(128u, 16u);
-+                uint32_t pktAddr = runtime->kernelMalloc(128u, 16u);
-                 if (pktAddr != 0u)
-                 {
-                     uint8_t *pkt = getMemPtr(rdram, pktAddr);
-@@ -840,11 +840,11 @@ namespace ps2_stubs
-                         mem.writeIORegister(GIF_CHANNEL + 0x20u, 8u);
-                         mem.writeIORegister(GIF_CHANNEL + 0x00u, CHCR_STR_MODE0);
-                         mem.processPendingTransfers();
--                        runtime->guestFree(pktAddr);
-+                        runtime->kernelFree(pktAddr);
-                     }
-                     else
-                     {
--                        runtime->guestFree(pktAddr);
-+                        runtime->kernelFree(pktAddr);
-                     }
-                 }
-             }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
-index 44eaef4..5448167 100644
+index 44eaef4d9ccb39201587080b983be3fbb78992c0..54481673488e741fd15347319bb32e92157ecc64 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
 @@ -1590,14 +1590,14 @@ namespace ps2_stubs
@@ -192,7 +169,7 @@ index 44eaef4..5448167 100644
              runtime->eeScheduler().queueInvocation(std::move(invocation));
          }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
-index dc975ed..0cf54e3 100644
+index 21b76594f46ba4fc33a82aedb464722bf11330a2..8beb7b0198b4927782111301a3afdacad8b0f5f3 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 @@ -247,7 +247,7 @@ namespace ps2_stubs
@@ -231,7 +208,7 @@ index dc975ed..0cf54e3 100644
          }
      }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
-index d6b7549..7d83fb1 100644
+index d6b7549afa3739fe967918be89aaef171852bae1..7d83fb1329bafa7f299a959a22034ba1f7de1081 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/State.h
 @@ -243,20 +243,20 @@ inline std::filesystem::path g_cdrom_cwd;
@@ -260,10 +237,10 @@ index d6b7549..7d83fb1 100644
  
  static constexpr uint32_t kSifRpcModeNowait = 0x01;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 45cb9d2..6459d47 100644
+index e60e0baa3bec51945bbb716a9032f3adac915cb3..88518ccd3f59fe1b827816f42be79dde4d5f06cf 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1823,6 +1823,54 @@ uint32_t PS2Runtime::guestMalloc(uint32_t size, uint32_t alignment)
+@@ -1912,6 +1912,54 @@ uint32_t PS2Runtime::guestMalloc(uint32_t size, uint32_t alignment)
      return allocateGuestBlockLocked(size, alignment);
  }
  

@@ -1,57 +1,8 @@
---- a/ps2xRecomp/src/lib/fpu_translator.cpp
-+++ b/ps2xRecomp/src/lib/fpu_translator.cpp
-@@ -58,7 +58,8 @@
-                                    "ctx->f[{}] = FPU_DIV_S(ctx->f[{}], ctx->f[{}]); }}",
-                                    ft, fd, fs, ft);
-             case COP1_S_SQRT:
--                return fmt::format("ctx->f[{}] = FPU_SQRT_S(ctx->f[{}]);", fd, fs);
-+                // R5900 SQRT.S takes the radicand from FT, not FS (PCSX2 FPU.cpp SQRT_S).
-+                return fmt::format("ctx->f[{}] = FPU_SQRT_S(ctx->f[{}]);", fd, ft);
-             case COP1_S_ABS:
-                 return fmt::format("ctx->f[{}] = FPU_ABS_S(ctx->f[{}]);", fd, fs);
-             case COP1_S_MOV:
---- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-+++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-@@ -75,21 +75,24 @@
-         uint8_t fs_reg = inst.rd;
-         uint8_t ft_reg = inst.rt;
- 
--        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft != 0.0f) ? (fs / ft) : 0.0f; }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
-+        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fdiv(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
-     }
- 
-     std::string CodeGenerator::translateVU_VSQRT(const Instruction &inst)
-     {
-         uint8_t ftf = inst.vectorInfo.ftf;
-         uint8_t ft_reg = inst.rt;
--        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = sqrtf(std::max(0.0f, ft)); }}", ft_reg, ft_reg, ftf);
-+        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fsqrt(ft); }}", ft_reg, ft_reg, ftf);
-     }
- 
-     std::string CodeGenerator::translateVU_VRSQRT(const Instruction &inst)
-     {
-+        // VRSQRT Q = FS / sqrt(|FT|) (PCSX2 VUops.cpp _vuRSQRT).
-+        uint8_t fsf = inst.vectorInfo.fsf;
-         uint8_t ftf = inst.vectorInfo.ftf;
-+        uint8_t fs_reg = inst.rd;
-         uint8_t ft_reg = inst.rt;
--        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft > 0.0f) ? (1.0f / sqrtf(ft)) : 0.0f; }}", ft_reg, ft_reg, ftf);
-+        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_frsqrt(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
-     }
- 
-     std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
-@@ -755,7 +758,7 @@
- 
-         return fmt::format("{{ __m128 src = ctx->vu0_vf[{}]; "
-                            "src = _mm_mul_ps(src, _mm_set1_ps({})); "
--                           "__m128i res_i = _mm_cvttps_epi32(src); "
-+                           "__m128i res_i = _mm_xor_si128(_mm_cvttps_epi32(src), _mm_andnot_si128(_mm_srai_epi32(_mm_castps_si128(src), 31), _mm_castps_si128(_mm_cmpnlt_ps(src, _mm_set1_ps(2147483648.0f))))); "
-                            "__m128 res = _mm_castsi128_ps(res_i); "
-                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
-                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+diff --git a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
+index aa2c32f44b978cbdc0e6c028c0ae9be665fa0aad..e04ed90706ac1fa40e59c9907a06a094b20bc26e 100644
 --- a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
-@@ -81,7 +81,7 @@
+@@ -81,7 +81,7 @@ namespace ps2recomp
          switch (subfunc)
          {
          case MMI1_PABSW:
@@ -60,7 +11,7 @@
          case MMI1_PCEQW:
              return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PCEQW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
          case MMI1_PMINW:
-@@ -89,7 +89,7 @@
+@@ -89,7 +89,7 @@ namespace ps2recomp
          case MMI1_PADSBH:
              return translatePADSBH(inst);
          case MMI1_PABSH:
@@ -69,7 +20,7 @@
          case MMI1_PCEQH:
              return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PCEQH(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
          case MMI1_PMINH:
-@@ -105,9 +105,9 @@
+@@ -105,9 +105,9 @@ namespace ps2recomp
          case MMI1_PEXTUW:
              return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PEXTUW(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
          case MMI1_PADDUH:
@@ -81,7 +32,7 @@
          case MMI1_PEXTUH:
              return fmt::format("SET_GPR_VEC(ctx, {}, PS2_PEXTUH(GPR_VEC(ctx, {}), GPR_VEC(ctx, {})));", rd, rs, rt);
          case MMI1_PADDUB:
-@@ -454,33 +454,29 @@
+@@ -454,33 +454,29 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXEH(const Instruction &inst)
      {
@@ -128,7 +79,7 @@
      }
  
  
-@@ -520,9 +516,7 @@
+@@ -520,9 +516,7 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePROT3W(const Instruction &inst)
      {
@@ -139,7 +90,7 @@
      }
  
  
-@@ -560,9 +554,7 @@
+@@ -560,9 +554,7 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXCH(const Instruction &inst)
      {
@@ -150,7 +101,7 @@
      }
  
  
-@@ -577,9 +569,7 @@
+@@ -577,9 +569,7 @@ namespace ps2recomp
  
      std::string CodeGenerator::translatePEXCW(const Instruction &inst)
      {
@@ -161,9 +112,52 @@
      }
  
  
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index 509fd07b0a2f07788e9f62e961001f79fd649c23..dde2763f22ec15763605790109191092ba89b766 100644
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -75,21 +75,24 @@ namespace ps2recomp
+         uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+ 
+-        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft != 0.0f) ? (fs / ft) : 0.0f; }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fdiv(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VSQRT(const Instruction &inst)
+     {
+         uint8_t ftf = inst.vectorInfo.ftf;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = sqrtf(std::max(0.0f, ft)); }}", ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fsqrt(ft); }}", ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VRSQRT(const Instruction &inst)
+     {
++        // VRSQRT Q = FS / sqrt(|FT|) (PCSX2 VUops.cpp _vuRSQRT).
++        uint8_t fsf = inst.vectorInfo.fsf;
+         uint8_t ftf = inst.vectorInfo.ftf;
++        uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft > 0.0f) ? (1.0f / sqrtf(ft)) : 0.0f; }}", ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_frsqrt(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
+@@ -755,7 +758,7 @@ namespace ps2recomp
+ 
+         return fmt::format("{{ __m128 src = ctx->vu0_vf[{}]; "
+                            "src = _mm_mul_ps(src, _mm_set1_ps({})); "
+-                           "__m128i res_i = _mm_cvttps_epi32(src); "
++                           "__m128i res_i = _mm_xor_si128(_mm_cvttps_epi32(src), _mm_andnot_si128(_mm_srai_epi32(_mm_castps_si128(src), 31), _mm_castps_si128(_mm_cmpnlt_ps(src, _mm_set1_ps(2147483648.0f))))); "
+                            "__m128 res = _mm_castsi128_ps(res_i); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 32fac7482b773084dc9af22aeb0a15337d19524e..5f514c35b3f63fe5a98106e68f81f47e5559736e 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
-@@ -955,9 +955,13 @@
+@@ -1023,9 +1023,13 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
  }
  #define PS2_QFSRV(rs, rt, sa) ps2_qfsrv((__m128i)(rs), (__m128i)(rt), (uint32_t)(sa))
  #define PS2_PCPYLD(rs, rt) _mm_unpacklo_epi64(rt, rs)
@@ -180,33 +174,3 @@
  
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
---- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
-+++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
-@@ -408,10 +408,10 @@
-             return fmt::format("GPR_U64(ctx, {}) != GPR_U64(ctx, {})", rsReg, rtReg);
-         case OPCODE_BLEZ:
-         case OPCODE_BLEZL:
--            return fmt::format("GPR_S32(ctx, {}) <= 0", rsReg);
-+            return fmt::format("GPR_S64(ctx, {}) <= 0", rsReg);
-         case OPCODE_BGTZ:
-         case OPCODE_BGTZL:
--            return fmt::format("GPR_S32(ctx, {}) > 0", rsReg);
-+            return fmt::format("GPR_S64(ctx, {}) > 0", rsReg);
-         case OPCODE_REGIMM:
-             switch (m_branchInst.rt)
-             {
-@@ -419,12 +419,12 @@
-             case REGIMM_BLTZL:
-             case REGIMM_BLTZAL:
-             case REGIMM_BLTZALL:
--                return fmt::format("GPR_S32(ctx, {}) < 0", rsReg);
-+                return fmt::format("GPR_S64(ctx, {}) < 0", rsReg);
-             case REGIMM_BGEZ:
-             case REGIMM_BGEZL:
-             case REGIMM_BGEZAL:
-             case REGIMM_BGEZALL:
--                return fmt::format("GPR_S32(ctx, {}) >= 0", rsReg);
-+                return fmt::format("GPR_S64(ctx, {}) >= 0", rsReg);
-             default:
-                 return "false";
-             }

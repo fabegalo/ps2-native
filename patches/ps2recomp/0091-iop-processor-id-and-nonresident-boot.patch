@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
+index cada3b5aa407daef546ea14caba67650242180eb..072085260a753152ae5230c027c269ae0c76d09b 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-@@ -317,9 +317,9 @@
+@@ -323,9 +323,9 @@ namespace ps2x::iop::detail
          {
              const uint32_t copRs = rs;
              if (copRs == 0x00)
@@ -12,22 +14,11 @@
              else if (copRs == 0x10 && funct == 0x10)
              {
                  const uint32_t status = cpu.cop0[12];
---- a/ps2xIOP/tools/iop_aot.py
-+++ b/ps2xIOP/tools/iop_aot.py
-@@ -62,8 +62,8 @@
-                  12: f'{r} & {imm}', 13: f'{r} | {imm}', 14: f'{r} ^ {imm}', 15: f'{imm} << 16'}[op]
-         return f'f.writeFrom({rt}, {value}, {rs});'
-     elif op == 16:
--        if rs == 0: return f'f.load({rt}, cpu.cop0[{rd}]);'
--        if rs == 4: return f'cpu.cop0[{rd}] = {t};'
-+        if rs == 0: return f'f.load({rt}, 0x1fu);' if rd == 15 else f'f.load({rt}, cpu.cop0[{rd}]);'
-+        if rs == 4: return '(void)cpu;' if rd == 15 else f'cpu.cop0[{rd}] = {t};'
-         if rs == 16 and fn == 16: return 'cpu.cop0[12] = (cpu.cop0[12] & ~0x0fu) | ((cpu.cop0[12] >> 2) & 0x0fu);'
-     elif op in (32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 46):
-         begin = f'const uint32_t address = {r} + uint32_t({simm});\n'
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 85cef1b8f0f1a9c21136adcb90185f1b5c5b8def..e1249c223507522a60374d82d93c0a27aa7a89c9 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -272,9 +272,14 @@
+@@ -277,9 +277,14 @@ namespace ps2x::iop
              m_impl->host.log(LogLevel::Info, "[IOP-BOOT] starting " + path + (hle ? " HLE" : " AOT"));
              const auto result = hle ? m_impl->moduleManager.loadHle(path)
                                     : m_impl->emulator.loadModule(path, nullptr, 0);
@@ -44,3 +35,18 @@
              m_impl->rebuildRoutes();
          }
          // EESYNC must actually publish BOOTEND; a loaded-module count is not completion.
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index 388298a2fb7d73e522a38fa9a086a0b48ec21d7f..28c54f292a19d49cfcd5410a4f7f6c4a4cc8e4bf 100644
+--- a/ps2xIOP/tools/iop_aot.py
++++ b/ps2xIOP/tools/iop_aot.py
+@@ -62,8 +62,8 @@ else {{ cpu.lo = uint32_t(a / b); cpu.hi = uint32_t(a % b); }}'''
+                  12: f'{r} & {imm}', 13: f'{r} | {imm}', 14: f'{r} ^ {imm}', 15: f'{imm} << 16'}[op]
+         return f'f.writeFrom({rt}, {value}, {rs});'
+     elif op == 16:
+-        if rs == 0: return f'f.load({rt}, cpu.cop0[{rd}]);'
+-        if rs == 4: return f'cpu.cop0[{rd}] = {t};'
++        if rs == 0: return f'f.load({rt}, 0x1fu);' if rd == 15 else f'f.load({rt}, cpu.cop0[{rd}]);'
++        if rs == 4: return '(void)cpu;' if rd == 15 else f'cpu.cop0[{rd}] = {t};'
+         if rs == 16 and fn == 16: return 'cpu.cop0[12] = (cpu.cop0[12] & ~0x0fu) | ((cpu.cop0[12] >> 2) & 0x0fu);'
+     elif op in (32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 46):
+         begin = f'const uint32_t address = {r} + uint32_t({simm});\n'

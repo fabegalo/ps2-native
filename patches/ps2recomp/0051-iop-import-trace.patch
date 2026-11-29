@@ -1,14 +1,16 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 3dd174897a064b30f8bbc1277d00e447bc826041..8431a2107c13ba7fd12fd0e41936951db1f7198a 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -21,6 +21,7 @@
- 
+@@ -23,6 +23,7 @@
  #include <algorithm>
+ #include <functional>
  #include <cctype>
 +#include <cstdlib>
  #include <map>
  #include <optional>
  #include <span>
-@@ -252,7 +253,30 @@
+@@ -275,7 +276,30 @@ namespace ps2x::iop::detail
              Missing,
          };
  

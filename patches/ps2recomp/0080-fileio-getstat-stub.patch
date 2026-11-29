@@ -1,8 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-index c7cbd7c..70c8200 100644
+index bcbc98d896f7d6fba0890ecaa80999fd7203809d..ed4fface384bd32c76a67bfd79f80f082a1b433f 100644
 --- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
 +++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-@@ -1052,6 +1052,25 @@ namespace ps2recomp
+@@ -1101,6 +1101,25 @@ namespace ps2recomp
              size_t failedCount = 0;
              size_t correctnessCriticalFailureCount = 0;
  
@@ -29,10 +29,10 @@ index c7cbd7c..70c8200 100644
              {
                  const auto functionIt = std::find_if(
 diff --git a/ps2xRuntime/include/ps2_call_list.h b/ps2xRuntime/include/ps2_call_list.h
-index 18defce..d844dca 100644
+index 8b626a61883fe31c25a8ea5cd10ad68c178058f2..86ce15a91084ae37c3fe8c79de10e38dd9f26420 100644
 --- a/ps2xRuntime/include/ps2_call_list.h
 +++ b/ps2xRuntime/include/ps2_call_list.h
-@@ -357,6 +357,7 @@
+@@ -358,6 +358,7 @@
      X(sceDmaWatch)                            \
      X(sceFsInit)                              \
      X(sceFsReset)                             \
@@ -41,7 +41,7 @@ index 18defce..d844dca 100644
      X(sceGifPkAddGsData)                      \
      X(sceGifPkCloseGifTag)                    \
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
-index 1fe6b93..0ac83af 100644
+index b58bb2fea52fd5336a05705a7eb0a59a73e52a9c..e2aa2e72b855beaee1466081a66fd16ab80778db 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.cpp
 @@ -75,6 +75,11 @@ namespace ps2_stubs
@@ -57,7 +57,7 @@ index 1fe6b93..0ac83af 100644
      {
          const int32_t cmd = static_cast<int32_t>(getRegU32(ctx, 5));
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.h b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.h
-index dc9268f..91a4ecf 100644
+index dc9268f39f1076ee006a5efe5c98f74bc6ece7cc..91a4ecf5a5f4c13905c8fb16469d468f26e83ee0 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/FileIO.h
 @@ -17,6 +17,7 @@ namespace ps2_stubs

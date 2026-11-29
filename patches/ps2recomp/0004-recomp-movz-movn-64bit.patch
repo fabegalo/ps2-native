@@ -3,7 +3,7 @@ Recompiler: MOVZ/MOVN write only the low 64 bits of rd, as on the R5900
 Same fix as gow-native-pc patch 06. Changes generated code: recompile games.
 
 diff --git a/ps2xRecomp/src/lib/special_translator.cpp b/ps2xRecomp/src/lib/special_translator.cpp
-index b01a937..e119f65 100644
+index b01a9377151776e3ae19e64124f3cbc4e794a722..e119f65d205bcaab0af0371bd38d659b8966f475 100644
 --- a/ps2xRecomp/src/lib/special_translator.cpp
 +++ b/ps2xRecomp/src/lib/special_translator.cpp
 @@ -121,9 +121,9 @@ namespace ps2recomp

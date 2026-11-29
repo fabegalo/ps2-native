@@ -1,9 +1,11 @@
 Combine repeated relocation masks and guard formats whose decoding fields can change.
 Preserve the existing loader relocation order; never execute a stale opcode or register selection.
 
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index bb44982aefad8920d821ee0cc2ad01ba47b0d791..31c728a46e08e00cde1e4c7c3feb108992199f38 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
-@@ -13,6 +13,11 @@
+@@ -13,6 +13,11 @@ def operation(word, relocation=0):
      if relocation == 0xffffffff:
          return 'throw std::runtime_error("IOP full-word code relocation requires offline specialization");'
      op, rs, rt, rd, sa, fn = word >> 26, (word >> 21) & 31, (word >> 16) & 31, (word >> 11) & 31, (word >> 6) & 31, word & 63
@@ -15,7 +17,7 @@ Preserve the existing loader relocation order; never execute a stale opcode or r
      r, t = f'cpu.gpr[{rs}]', f'cpu.gpr[{rt}]'
      imm = '(memory.read32(cpu.pc) & 0xffffu)' if relocation & 0xffff else f'{word & 65535}u'
      simm = f'int32_t(int16_t({imm}))'
-@@ -128,8 +133,7 @@
+@@ -128,8 +133,7 @@ def parse(data):
              mask = {0: 0, 1: 0xffff, 2: 0xffffffff, 3: 0xffffffff, 4: 0x03ffffff, 5: 0xffff, 6: 0xffff}.get(kind)
              if mask is None: raise ValueError('unsupported instruction relocation type')
              word, previous = code[address]
@@ -25,7 +27,7 @@ Preserve the existing loader relocation order; never execute a stale opcode or r
      return code
  
  def changed(path, data):
-@@ -237,7 +241,7 @@
+@@ -237,7 +241,7 @@ def generate(source, output, offset=0, size=None, expected_identity=None):
          for word, mask in instructions:
              if ((word >> 8) ^ word) % 16 != bucket: continue
              body = operation(word, mask)

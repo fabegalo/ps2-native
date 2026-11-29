@@ -1,21 +1,25 @@
 MFIFO producer/drain and partial VIF command state, owned by PS2Memory on the EE executor.
 Hardware contracts: https://israpps.github.io/ps2tek/
 
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 1d95b1fe6021222945cef1e81120a2716ee2f12c..ab696e291733534eed8e3138a5b0ee796725890f 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -385,6 +385,7 @@
-     src/lib/gs/gs_cpu_backend.cpp
+@@ -387,6 +387,7 @@ add_library(ps2_runtime STATIC
      src/lib/ps2_iop_host.cpp
      src/lib/ps2_memory.cpp
+     src/lib/ps2_ipu.cpp
 +    src/lib/ps2_transfer.cpp
      src/lib/ps2_pad.cpp
      src/lib/ps2_rom_device.cpp
      src/lib/ps2_vfs.cpp
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9ce03a567147d70f0d4af45c2b08187db1d..439c2ad09c597f5dc26922016f9d1ad0d82b0f1c 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -452,6 +452,12 @@
-     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
-     void completeDmacChannel(uint32_t channelBase, uint32_t cause);
+@@ -477,6 +477,12 @@ public:
+     Ps2Ipu m_ipu;
+     bool m_toIpuLastTag = false;
      void queueCompletedDmacCause(uint32_t cause);
 +    struct TransferState;
 +    TransferState *transferState(bool remove = false);
@@ -26,6 +30,8 @@ Hardware contracts: https://israpps.github.io/ps2tek/
  };
  
  #endif // PS2_MEMORY_H
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index ba8faaf17a055f519f2b0f036c86f7a42d0a37d6..2de366dda27ed67c5df782e86b5a4a768047457d 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -1,4 +1,5 @@
@@ -42,13 +48,15 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
      {
          if (static_cast<uint64_t>(offset) + static_cast<uint64_t>(bytes) > static_cast<uint64_t>(regionSize))
-@@ -246,11 +248,13 @@
+@@ -247,6 +249,7 @@ static inline uint32_t gs_vram_offset(uint32_t basePage, uint32_t x, uint32_t y,
  PS2Memory::PS2Memory()
      : m_rdram(nullptr), m_scratchpad(nullptr), iop_ram(nullptr), m_seenGifCopy(false), m_gsVRAM(nullptr)
  {
 +    transferState();
      ps2SetScratchpadHostPtr(nullptr);
- }
+     m_ipu.setInputSource([this](uint8_t *destination, size_t maxQuadwords)
+                          { return pullToIpu(destination, maxQuadwords); });
+@@ -254,6 +257,7 @@ PS2Memory::PS2Memory()
  
  PS2Memory::~PS2Memory()
  {
@@ -56,7 +64,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      if (m_rdram)
      {
          delete[] m_rdram;
-@@ -336,6 +340,7 @@
+@@ -339,6 +343,7 @@ bool PS2Memory::initialize(size_t ramSize)
      m_path3MaskedFifo.clear();
      m_vif1PendingPath2ImageQwc = 0u;
      m_vif1PendingPath2DirectHl = false;
@@ -64,7 +72,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      resetEeTimers();
  
      try
-@@ -360,6 +365,8 @@
+@@ -363,6 +368,8 @@ bool PS2Memory::initialize(size_t ramSize)
  
          // Initialize I/O registers
          m_ioRegisters.clear();
@@ -73,30 +81,28 @@ Hardware contracts: https://israpps.github.io/ps2tek/
  
          // Initialize GS registers
          memset(&gs_regs, 0, sizeof(gs_regs));
-@@ -1207,14 +1214,14 @@
+@@ -1228,14 +1235,14 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
      if (address == 0x1000E010u)
      {
          const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
 -        uint32_t status = current & 0x3FFu;
 -        uint32_t mask = (current >> 16) & 0x3FFu;
--
++        uint32_t status = current & kDmacInterruptMask;
++        uint32_t mask = (current >> 16) & kDmacInterruptMask;
+ 
 -        // D_STAT low bits are W1C status, high bits [16..25] toggle masks on write-one.
 -        status &= ~(value & 0x3FFu);
 -        mask ^= ((value >> 16) & 0x3FFu);
--
--        uint32_t next = (current & ~((0x3FFu) | (0x3FFu << 16) | (1u << 31)));
-+        uint32_t status = current & kDmacInterruptMask;
-+        uint32_t mask = (current >> 16) & kDmacInterruptMask;
-+
 +        // Channel/stall/MFIFO status is W1C; corresponding high bits toggle masks on write-one.
 +        status &= ~(value & kDmacInterruptMask);
 +        mask ^= ((value >> 16) & kDmacInterruptMask);
-+
+ 
+-        uint32_t next = (current & ~((0x3FFu) | (0x3FFu << 16) | (1u << 31)));
 +        uint32_t next = (current & ~(kDmacInterruptMask | (kDmacInterruptMask << 16) | (1u << 31)));
          next |= status | (mask << 16);
          if ((status & mask) != 0u)
              next |= (1u << 31);
-@@ -1224,84 +1231,95 @@
+@@ -1245,84 +1252,95 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  
      m_ioRegisters[address] = value;
  
@@ -110,12 +116,11 @@ Hardware contracts: https://israpps.github.io/ps2tek/
          m_vifWriteCount.fetch_add(1, std::memory_order_relaxed);
  
 -        switch (address)
--        {
--        case 0x10003C10u:     // VIF1_FBRST
 +        const uint32_t channel = address >= 0x10003C00u ? 1u : 0u;
 +        auto &regs = channel ? vif1_regs : vif0_regs;
 +        switch (address & 0x3FFu)
-+        {
+         {
+-        case 0x10003C10u:     // VIF1_FBRST
 +        case 0x10u:     // VIF1_FBRST
              if (value & 0x1u) // RST
              {
@@ -234,7 +239,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
              if (!dmacEnabled)
              {
                  return true;
-@@ -1656,8 +1674,8 @@
+@@ -2009,8 +2027,8 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
  
      uint32_t dstat = m_ioRegisters.count(kDStat) ? m_ioRegisters[kDStat] : 0u;
      dstat |= 1u << cause;
@@ -245,7 +250,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      if ((status & mask) != 0u)
          dstat |= 1u << 31u;
      else
-@@ -1878,8 +1896,8 @@
+@@ -2231,8 +2249,8 @@ void PS2Memory::processPendingTransfers()
          uint32_t dstat = m_ioRegisters.count(D_STAT) ? m_ioRegisters[D_STAT] : 0u;
          dstat |= (1u << channelBit);
  
@@ -256,7 +261,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
          if ((status & mask) != 0u)
              dstat |= (1u << 31);
          else
-@@ -2188,8 +2206,8 @@
+@@ -2545,8 +2563,8 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
  
      uint32_t dstat = m_ioRegisters.count(D_STAT) ? m_ioRegisters[D_STAT] : 0u;
      dstat |= (1u << 2u);
@@ -267,7 +272,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      if ((status & mask) != 0u)
          dstat |= (1u << 31u);
      else
-@@ -2268,8 +2286,8 @@
+@@ -2627,8 +2645,8 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
  
      uint32_t dstat = m_ioRegisters.count(D_STAT) ? m_ioRegisters[D_STAT] : 0u;
      dstat |= (1u << 2u);
@@ -278,7 +283,7 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      if ((status & mask) != 0u)
          dstat |= (1u << 31u);
      else
-@@ -2281,11 +2299,30 @@
+@@ -2640,11 +2658,30 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
  
  int PS2Memory::pollDmaRegisters()
  {
@@ -310,12 +315,10 @@ Hardware contracts: https://israpps.github.io/ps2tek/
      size_t timerIndex = 0u;
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
-@@ -2321,6 +2358,38 @@
-             return static_cast<uint32_t>((*reg >> (off * 8u)) & 0xFFFFFFFFull);
-         }
+@@ -2682,6 +2719,38 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
          return 0u;
-+    }
-+
+     }
+ 
 +    if ((address >= 0x10003800u && address < 0x10003A00u) ||
 +        (address >= 0x10003C00u && address < 0x10003E00u))
 +    {
@@ -346,16 +349,22 @@ Hardware contracts: https://israpps.github.io/ps2tek/
 +            }
 +            return 0u;
 +        }
-     }
- 
-     if (address >= 0x10002000 && address <= 0x10002030)
-@@ -2363,10 +2432,17 @@
++    }
++
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
+         // Pollers wait for BUSY to clear, which needs fromIPU to keep draining output.
+@@ -2712,7 +2781,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
      if (address >= 0x10000000 && address < 0x10010000)
      {
 -        if (address >= 0x10008000 && address < 0x1000F000)
 +        if (address >= 0x10008000 && address < 0x1000E000)
          {
+             // IPU channels finish only when the decoder has consumed or produced the data, so report STR as-is.
+             if (address == 0x1000B000u || address == 0x1000B400u)
+@@ -2725,6 +2794,13 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+                 return m_ioRegisters[address];
              if ((address & 0xFF) == 0x00)
              {
 +                const auto control = m_ioRegisters.find(0x1000E000u);
@@ -368,32 +377,9 @@ Hardware contracts: https://israpps.github.io/ps2tek/
                  uint32_t channelStatus = m_ioRegisters[address] & ~0x100u;
                  m_ioRegisters[address] = channelStatus;
                  return channelStatus;
---- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-+++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -95,6 +95,11 @@
- 
- void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
- {
-+    processVifStream(0u, data, sizeBytes);
-+}
-+
-+void PS2Memory::executeVIF0Data(const uint8_t *data, uint32_t sizeBytes)
-+{
-     if (sizeBytes == 0u)
-         return;
- 
-@@ -297,6 +302,11 @@
- 
- void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
- {
-+    processVifStream(1u, data, sizeBytes);
-+}
-+
-+void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
-+{
-     if (sizeBytes == 0u)
-         return;
- 
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9a1ca115f65097d1914f9bbc9ca9c54f8a66406
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
 @@ -0,0 +1,277 @@
@@ -674,6 +660,9 @@ Hardware contracts: https://israpps.github.io/ps2tek/
 +    }
 +    return true;
 +}
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fb67deab100a3ffc040c06624cbf6d8182af5ec
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -0,0 +1,14 @@
@@ -691,3 +680,31 @@ Hardware contracts: https://israpps.github.io/ps2tek/
 +    bool tagLoaded = false;
 +    bool endTag = false;
 +};
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index f872edd15678f8899b6dbc60db8f9d95379829ce..d381da0d1f699201e0b10e883c17b6bf442d6507 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -94,6 +94,11 @@ void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
+ }
+ 
+ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
++{
++    processVifStream(0u, data, sizeBytes);
++}
++
++void PS2Memory::executeVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (sizeBytes == 0u)
+         return;
+@@ -296,6 +301,11 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+ }
+ 
+ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
++{
++    processVifStream(1u, data, sizeBytes);
++}
++
++void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (sizeBytes == 0u)
+         return;

@@ -3,6 +3,8 @@ created multi with bit 0 set); XCDVDFSV waited on id 0 forever, so its RPC never
 Serve sceCdBootCertify (XCDVDMAN export 70) through mechacon S-command 0x1A, which accepts
 the 4-byte ROM name as PCSX2 does, instead of the original export polling absent CDVD registers.
 
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+index 497b5f365b839016516fc65e9d10cd876f4cfd66..55479d30942f335009c0b41b221eb81f1eda5aa0 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -100,6 +100,10 @@ bool IopMagicGate::mecha(IopHost& host,uint8_t command,std::span<const uint8_t>
@@ -16,9 +18,11 @@ the 4-byte ROM name as PCSX2 does, instead of the original export polling absent
      if(command<0x81 || command>0x88) {
          if(command==0x8f) { if(!input.empty() || m.phase<4)return fail();return true; }
          return false;
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index cc83204a839c614181481478de7695fab3f096bd..aa8057fd2fe7dc9287e59a9d2b6206730034fd02 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -196,6 +196,7 @@ namespace ps2x::iop::detail
+@@ -197,6 +197,7 @@ namespace ps2x::iop::detail
              streamFlag = 0u;
              lastReadTimeout = 0u;
              interruptEventFlagId = 0;
@@ -26,7 +30,7 @@ the 4-byte ROM name as PCSX2 does, instead of the original export polling absent
              virtualIsoBuilt = false;
              virtualIsoValid = false;
              completionCallback.reset();
-@@ -294,6 +295,14 @@ namespace ps2x::iop::detail
+@@ -299,6 +300,14 @@ namespace ps2x::iop::detail
                  cpu.gpr[2]=1;return true;
              }
  
@@ -41,7 +45,7 @@ the 4-byte ROM name as PCSX2 does, instead of the original export polling absent
              case 28: // sceCdStatus
                  cpu.gpr[2] = kCdvdStatusPause;
                  return true;
-@@ -311,6 +320,13 @@ namespace ps2x::iop::detail
+@@ -316,6 +325,13 @@ namespace ps2x::iop::detail
                  const int32_t code = static_cast<int32_t>(a0);
                  switch (code)
                  {
@@ -55,7 +59,7 @@ the 4-byte ROM name as PCSX2 does, instead of the original export polling absent
                  case -23: // Translate a logical sector for a dual-layer disc.
                      // The host image exposes one continuous LSN space, so no layer offset is required.
                      cpu.gpr[2] = a1 != 0u ? memory.read32(a1) : 0u;
-@@ -826,6 +842,7 @@ namespace ps2x::iop::detail
+@@ -857,6 +873,7 @@ namespace ps2x::iop::detail
          uint32_t streamFlag = 0u;
          uint32_t lastReadTimeout = 0u;
          int interruptEventFlagId = 0;

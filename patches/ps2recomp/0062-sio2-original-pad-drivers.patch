@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index 218aa38c20b2fe4d77089f3cece24c719c7a1510..9cb4750f30ca0d6b7d9994b363c9556afbe362ff 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
-@@ -59,6 +59,9 @@
+@@ -59,6 +59,9 @@ namespace ps2x::iop
      public:
          virtual ~IopHost() = default;
          virtual IopSpu2Backend* spu2Backend() const { return nullptr; }
@@ -10,52 +12,8 @@
  
          virtual bool readGuest(uint32_t address, void *destination, size_t size) const = 0;
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -1,8 +1,10 @@
- #pragma once
- 
--#include "ps2x/iop/iop_spu2.h"
-+#include "ps2x/iop/iop_host.h"
- #include <cstddef>
- #include <cstdint>
-+#include <array>
-+#include <deque>
- #include <optional>
- #include <span>
- #include <string>
-@@ -42,6 +44,8 @@
- 
-         void reset();
-         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
-+        void attachHost(IopHost* host) { m_host = host; }
-+        bool completeSio2Dma(int irq);
-         uint32_t advanceSpu2();
-         uint64_t nextSpu2Event() const;
- 
-@@ -81,6 +85,22 @@
-         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
-         void writeHardware32(uint32_t address, uint32_t value);
-         void markOwned(uint32_t address, size_t size);
-+        void writeSio2(uint8_t value);
-+        void finishSio2Packet();
-+        void startSio2Dma(uint32_t address, uint32_t value);
-+
-+        struct SerialPad {
-+            uint8_t mode = 0x41;
-+            bool config = false;
-+            std::array<uint8_t, 6> motors{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-+        };
-+        IopHost* m_host = nullptr;
-+        std::array<SerialPad, 2> m_serialPads{};
-+        std::array<uint32_t, 16> m_sio2Commands{};
-+        std::vector<uint8_t> m_sio2Input;
-+        mutable std::deque<uint8_t> m_sio2Output;
-+        uint32_t m_sio2Command = 0, m_sio2Received = 0, m_sio2BlockSize = 0;
-+        uint32_t m_sio2Status = 0x1d100, m_sio2Interrupt = 0;
- 
-         IopSpu2Backend* m_spu2 = nullptr;
-         const uint64_t* m_spu2Cycle = nullptr;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index d4061a498c77a29473aa944476ef11927ff8bfbd..b1b722d06169853af66cf9059b697e9337970dc5 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -4,6 +4,7 @@
@@ -66,7 +24,7 @@
  
  namespace ps2x::iop::detail
  {
-@@ -29,10 +30,20 @@
+@@ -34,10 +35,20 @@ namespace ps2x::iop::detail
  
      void IopMemory::reset()
      {
@@ -85,12 +43,35 @@
          m_hardware.clear();
 +        m_hardware[0x1f808268u] = 0x3bcu;
          m_allocations.clear();
-         m_heapCursor = HeapBase;
          m_interruptStatus = 0;
-@@ -253,6 +264,19 @@
+         m_interruptMask = 0;
+@@ -86,8 +97,6 @@ namespace ps2x::iop::detail
+             return m_ram[phys];
+         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
+             return m_scratch[phys - ScratchBase];
+-        if (phys == IopSio2::kDataOut)
+-            return m_sio2.readData();
+         if (IopSpu2::contains(phys))
+             return static_cast<uint8_t>(m_spu2.read16(phys & ~1u) >> ((phys & 1u) * 8u));
+         const uint32_t value = readHardware32(phys & ~3u);
+@@ -156,11 +165,6 @@ namespace ps2x::iop::detail
+             m_scratch[phys - ScratchBase] = value;
+             return;
+         }
+-        if (phys == IopSio2::kDataIn)
+-        {
+-            m_sio2.writeData(value);
+-            return;
+-        }
+         if (IopSpu2::contains(phys))
+         {
+             const uint32_t shift = (phys & 1u) * 8u;
+@@ -290,8 +294,19 @@ namespace ps2x::iop::detail
  
      uint32_t IopMemory::readHardware32(uint32_t address) const
      {
+-        if (IopSio2::contains(address))
+-            return m_sio2.read32(address);
 +        switch (address) {
 +        case 0x1f808264u: {
 +            if (m_sio2Output.empty()) return 0xff;
@@ -104,10 +85,10 @@
 +        case 0x1f808280u: return m_sio2Interrupt;
 +        default: break;
 +        }
-         if (m_spu2 && address >= Spu2Base && address < Spu2Base + 0x800u)
-             return uint32_t(m_spu2->read16(address, *m_spu2Cycle)) |
-                    (uint32_t(m_spu2->read16(address + 2u, *m_spu2Cycle)) << 16u);
-@@ -280,6 +304,32 @@
+         if (m_spu2Backend && address >= Spu2Base && address < Spu2Base + 0x800u)
+             return uint32_t(m_spu2Backend->read16(address, *m_spu2Cycle)) |
+                    (uint32_t(m_spu2Backend->read16(address + 2u, *m_spu2Cycle)) << 16u);
+@@ -319,6 +334,32 @@ namespace ps2x::iop::detail
  
      void IopMemory::writeHardware32(uint32_t address, uint32_t value)
      {
@@ -131,21 +112,38 @@
 +        if (address == 0x1f808280u) { m_sio2Interrupt &= ~value; return; }
 +        if (address == 0x1f808268u && (value & 1u) && !m_sio2Interrupt) {
 +            m_sio2Interrupt = 1;
-+            m_dmaStart = DmaStart{17, 0};
++            m_dmaStarts.push_back(DmaStart{17, 0});
 +        }
 +        if ((address == 0x1f801548u || address == 0x1f801558u) && (value & kDmaStart)) {
 +            startSio2Dma(address, value);
 +            return;
 +        }
-         if (m_spu2 && address >= Spu2Base && address < Spu2Base + 0x800u) {
-             m_spu2->write16(address, static_cast<uint16_t>(value), *m_spu2Cycle);
-             m_spu2->write16(address + 2u, static_cast<uint16_t>(value >> 16u), *m_spu2Cycle);
-@@ -337,6 +387,151 @@
-             secondCore ? kDmaSpu1Irq : kDmaSpu0Irq,
-             std::max<uint64_t>(transferWords * 2u, 64u),
-         };
-+    }
-+
+         if (m_spu2Backend && address >= Spu2Base && address < Spu2Base + 0x800u) {
+             m_spu2Backend->write16(address, static_cast<uint16_t>(value), *m_spu2Cycle);
+             m_spu2Backend->write16(address + 2u, static_cast<uint16_t>(value >> 16u), *m_spu2Cycle);
+@@ -339,18 +380,7 @@ namespace ps2x::iop::detail
+             break;
+         }
+ 
+-        if (IopSio2::contains(address))
+-        {
+-            writeSio2(address, value);
+-            return;
+-        }
+-
+         m_hardware[address] = value;
+-        if (address == kDmaSio2InChcr || address == kDmaSio2OutChcr)
+-        {
+-            runSio2Dma(address, value);
+-            return;
+-        }
+         if (address != kDmaSpu0Chcr && address != kDmaSpu1Chcr)
+             return;
+         if ((value & kDmaStart) == 0u)
+@@ -423,6 +453,151 @@ namespace ps2x::iop::detail
+         m_dmaStarts.push_back(DmaStart{irq, delayCycles});
+     }
+ 
 +    // Register and serial command behavior checked against PCSX2 SIO/Sio2.cpp,
 +    // Pad/PadDualshock2.cpp and IopDma.cpp (PCSX2 Dev Team, GPL-3.0-or-later).
 +    void IopMemory::writeSio2(uint8_t value)
@@ -275,7 +273,7 @@
 +        }
 +        m_hardware[address - 8u] = madr + static_cast<uint32_t>(size);
 +        m_hardware[address] = value;
-+        m_dmaStart = DmaStart{receive ? 0x2d : 0x2c, size / 16u};
++        m_dmaStarts.push_back(DmaStart{receive ? 0x2d : 0x2c, size / 16u});
 +    }
 +
 +    bool IopMemory::completeSio2Dma(int irq)
@@ -289,12 +287,87 @@
 +            if (dicr & (1u << 23)) dicr |= 0x80000000u;
 +        }
 +        return true;
-     }
- 
++    }
++
      std::optional<IopMemory::DmaStart> IopMemory::takeDmaStart() noexcept
+     {
+         if (m_dmaStarts.empty())
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index bf71cb14b6f07220fd83b98794bc316813e2ba5a..4023c1991f52d48d4c3e071a25a1542ae939f4ba 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -7,9 +7,12 @@
+ #include <string>
+ 
+ #include "ps2x/iop/iop_spu2.h"
++#include "ps2x/iop/iop_host.h"
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <array>
++#include <deque>
+ #include <optional>
+ #include <span>
+ #include <string>
+@@ -53,6 +56,8 @@ namespace ps2x::iop::detail
+         void reset();
+         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
+         [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
++        void attachHost(IopHost* host) { m_host = host; }
++        bool completeSio2Dma(int irq);
+         uint32_t advanceSpu2();
+         uint64_t nextSpu2Event() const;
+ 
+@@ -164,6 +169,22 @@ namespace ps2x::iop::detail
+         void writeSio2(uint32_t address, uint32_t value);
+         void runSio2Dma(uint32_t chcrAddress, uint32_t chcr);
+         void queueInterrupt(int irq, uint64_t delayCycles);
++        void writeSio2(uint8_t value);
++        void finishSio2Packet();
++        void startSio2Dma(uint32_t address, uint32_t value);
++
++        struct SerialPad {
++            uint8_t mode = 0x41;
++            bool config = false;
++            std::array<uint8_t, 6> motors{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
++        };
++        IopHost* m_host = nullptr;
++        std::array<SerialPad, 2> m_serialPads{};
++        std::array<uint32_t, 16> m_sio2Commands{};
++        std::vector<uint8_t> m_sio2Input;
++        mutable std::deque<uint8_t> m_sio2Output;
++        uint32_t m_sio2Command = 0, m_sio2Received = 0, m_sio2BlockSize = 0;
++        uint32_t m_sio2Status = 0x1d100, m_sio2Interrupt = 0;
+ 
+         IopSpu2Backend* m_spu2Backend = nullptr;  // the host SPU2 (PCSX2); with none attached the built-in IopSpu2 serves
+         const uint64_t* m_spu2Cycle = nullptr;
+diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.cpp b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+index da3be3b48b443e44642ee56b6f96e901fe9d7966..81ccca37fc97070c09e7343633431d0ac91cc48e 100644
+--- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+@@ -45,6 +45,8 @@ namespace ps2x::iop::detail
+             m_enabled[static_cast<int>(a0)] = true;
+             if (a0 < 32u)
+                 m_memory.setInterruptMask(m_memory.interruptMask() | (1u << a0));
++            else if (a0 >= 0x28u && a0 <= 0x2du)
++                m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x28u)));
+             setV0(0u);
+             return true;
+         case 7: // DisableIntr
+@@ -52,6 +54,8 @@ namespace ps2x::iop::detail
+                 m_memory.write32(a1, a0);
+             if (a0 < 32u)
+                 m_memory.setInterruptMask(m_memory.interruptMask() & ~(1u << a0));
++            else if (a0 >= 0x28u && a0 <= 0x2du)
++                m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) & ~(1u << (16u + a0 - 0x28u)));
+             m_enabled[static_cast<int>(a0)] = false;
+             setV0(0u);
+             return true;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 820ba8d6387154a471e4520e35e8c47690a3e171..a50cbc66c1e564145a9bb0bad1ae693c1122eb6f 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -115,6 +115,7 @@
+@@ -120,6 +120,7 @@ namespace ps2x::iop::detail
                imports(memory),
                loadcore(memory, imports)
          {
@@ -302,7 +375,7 @@
              reset();
          }
  
-@@ -276,6 +277,53 @@
+@@ -299,6 +300,53 @@ namespace ps2x::iop::detail
              return disposition;
          }
  
@@ -356,21 +429,12 @@
          ImportDisposition dispatchServiceImport(const IopImportCall &call, CpuState &cpu)
          {
              const uint32_t a0 = cpu.gpr[4];
-@@ -370,8 +418,7 @@
-                 return ImportDisposition::Handled;
-             if (iequals(call.library, "dmacman"))
-             {
--                setV0(0);
--                return ImportDisposition::Handled;
-+                return dispatchDmacmanImport(call.ordinal, cpu) ? ImportDisposition::Handled : ImportDisposition::Missing;
-             }
-             if (iequals(call.library, "stdio") && stdio.dispatchImport(call.ordinal, cpu))
-                 return ImportDisposition::Handled;
-@@ -573,13 +620,19 @@
+@@ -629,13 +677,20 @@ namespace ps2x::iop::detail
                      ++it;
                      continue;
                  }
 +                if (it->first == 17 && (memory.interruptControl() == 0 || !(memory.interruptMask() & (1u << 17)))) {
++                    earliestDmaInterrupt = std::min(earliestDmaInterrupt, it->second); // still due once unmasked
 +                    ++it;
 +                    continue;
 +                }
@@ -387,73 +451,11 @@
              }
              catch (...)
              {
---- a/ps2xRuntime/src/lib/ps2_iop_host.h
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.h
-@@ -45,6 +45,8 @@
-                                       uint8_t *rdram = nullptr);
- 
-     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
-+    bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
-+    void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
-     bool readGuest(uint32_t address, void *destination, size_t size) const override;
-     bool writeGuest(uint32_t address, const void *source, size_t size) override;
-     bool zeroGuest(uint32_t address, size_t size) override;
---- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -7,6 +7,12 @@
- 
- 
- #include "ps2_runtime.h"
-+bool PS2IopHostAdapter::readPadState(int port, int slot, uint8_t* data, size_t size) {
-+    return m_runtime.padBackend().readState(port, slot, data, size);
-+}
-+void PS2IopHostAdapter::setPadRumble(int port, int slot, uint8_t small, uint8_t large) {
-+    m_runtime.padBackend().setRumble(port, slot, small, large);
-+}
- #include "ps2_stubs.h"
- #include "Kernel/Stubs/SIF.h"
- #include "runtime/ps2_memory.h"
---- a/ps2xRuntime/src/lib/ps2_pad.cpp
-+++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -25,9 +25,9 @@
-     constexpr uint16_t PAD_L2 = 0x0100u;
- }
- 
--bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
-+bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
- {
--    if (!data || size < 32)
-+    if (!data || size < 32 || port < 0 || port > 1 || slot != 0 || (port != 0 && !IsGamepadAvailable(port)))
-         return false;
- 
-     std::memset(data, 0, 32);
-@@ -38,7 +38,7 @@
-     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
- 
-     uint16_t btns = 0xFFFFu;
--    constexpr int kGamepad = 0;
-+    const int kGamepad = port;
-     const bool useGamepad = IsGamepadAvailable(kGamepad);
-     auto clearBit = [&btns](uint16_t mask)
-     { btns &= ~mask; };
-@@ -121,5 +121,14 @@
- 
-     data[2] = static_cast<uint8_t>(btns & 0xFF);
-     data[3] = static_cast<uint8_t>(btns >> 8);
-+    constexpr unsigned pressureBits[] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
-+    for (unsigned i = 0; i < 12; ++i)
-+        data[8 + i] = (btns & (1u << pressureBits[i])) ? 0 : 255;
-     return true;
- }
-+
-+void PSPadBackend::setRumble(int port, int slot, uint8_t small, uint8_t large)
-+{
-+    if (port >= 0 && port < 2 && slot == 0 && IsGamepadAvailable(port))
-+        SetGamepadVibration(port, large / 255.0f, small ? 1.0f : 0.0f, 0.1f);
-+}
+diff --git a/ps2xRuntime/include/runtime/ps2_pad.h b/ps2xRuntime/include/runtime/ps2_pad.h
+index 7755fe659cae67d9a2485279c6d58f3a37043ecf..8977d33295a63ce8a164ef311bf6436c4352d0b0 100644
 --- a/ps2xRuntime/include/runtime/ps2_pad.h
 +++ b/ps2xRuntime/include/runtime/ps2_pad.h
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ public:
      ~PSPadBackend() = default;
  
      bool readState(int port, int slot, uint8_t *data, size_t size);
@@ -461,29 +463,11 @@
  };
  
  #endif
---- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
-+++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
-@@ -45,6 +45,8 @@
-             m_enabled[static_cast<int>(a0)] = true;
-             if (a0 < 32u)
-                 m_memory.setInterruptMask(m_memory.interruptMask() | (1u << a0));
-+            else if (a0 >= 0x28u && a0 <= 0x2du)
-+                m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x28u)));
-             setV0(0u);
-             return true;
-         case 7: // DisableIntr
-@@ -52,6 +54,8 @@
-                 m_memory.write32(a1, a0);
-             if (a0 < 32u)
-                 m_memory.setInterruptMask(m_memory.interruptMask() & ~(1u << a0));
-+            else if (a0 >= 0x28u && a0 <= 0x2du)
-+                m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) & ~(1u << (16u + a0 - 0x28u)));
-             m_enabled[static_cast<int>(a0)] = false;
-             setV0(0u);
-             return true;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index b9551a32eb60c0bf67c4dfa2b5c4f0716c8ef787..6509c25527e923c355ba4a363480f4b2eb1286e6 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-@@ -310,6 +310,7 @@
+@@ -328,6 +328,7 @@ namespace ps2_stubs
                  }
                  else
                  {
@@ -491,7 +475,7 @@
                      applyGamepadState(state);
                      applyKeyboardState(state, portState.analogMode);
                  }
-@@ -453,12 +454,20 @@
+@@ -471,12 +472,20 @@ namespace ps2_stubs
      void scePadGetState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
          (void)rdram;
@@ -514,3 +498,73 @@
          {
              if (portState->transientState != 0u)
              {
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index df2a980e2590e823fb9983248ced32eabf0b6265..3686e7802fd89c3c7591b0832adac0c1d0a07bbf 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -7,6 +7,12 @@ ps2x::iop::IopSpu2Backend* PS2IopHostAdapter::spu2Backend() const {
+ 
+ 
+ #include "ps2_runtime.h"
++bool PS2IopHostAdapter::readPadState(int port, int slot, uint8_t* data, size_t size) {
++    return m_runtime.padBackend().readState(port, slot, data, size);
++}
++void PS2IopHostAdapter::setPadRumble(int port, int slot, uint8_t small, uint8_t large) {
++    m_runtime.padBackend().setRumble(port, slot, small, large);
++}
+ #include "ps2_stubs.h"
+ #include "Kernel/Stubs/SIF.h"
+ #include "runtime/ps2_memory.h"
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index eab33c6295c215331db77211632d9013544021fe..171f563eb2260bede448d69d9d4b09256741da06 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -46,6 +46,8 @@ public:
+                                       uint8_t *rdram = nullptr);
+ 
+     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
++    bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
++    void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
+     bool readGuest(uint32_t address, void *destination, size_t size) const override;
+     bool writeGuest(uint32_t address, const void *source, size_t size) override;
+     bool zeroGuest(uint32_t address, size_t size) override;
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 8590f1424bd31e23feeb8cd04f6683766043ba8c..b2da24d7609a8d77b24d885fc82994bda1f1115a 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -25,9 +25,9 @@ namespace
+     constexpr uint16_t PAD_L2 = 0x0100u;
+ }
+ 
+-bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
++bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
+ {
+-    if (!data || size < 32)
++    if (!data || size < 32 || port < 0 || port > 1 || slot != 0 || (port != 0 && !IsGamepadAvailable(port)))
+         return false;
+ 
+     std::memset(data, 0, 32);
+@@ -38,7 +38,7 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+ 
+     uint16_t btns = 0xFFFFu;
+-    constexpr int kGamepad = 0;
++    const int kGamepad = port;
+     const bool useGamepad = IsGamepadAvailable(kGamepad);
+     auto clearBit = [&btns](uint16_t mask)
+     { btns &= ~mask; };
+@@ -121,5 +121,14 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+ 
+     data[2] = static_cast<uint8_t>(btns & 0xFF);
+     data[3] = static_cast<uint8_t>(btns >> 8);
++    constexpr unsigned pressureBits[] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
++    for (unsigned i = 0; i < 12; ++i)
++        data[8 + i] = (btns & (1u << pressureBits[i])) ? 0 : 255;
+     return true;
+ }
++
++void PSPadBackend::setRumble(int port, int slot, uint8_t small, uint8_t large)
++{
++    if (port >= 0 && port < 2 && slot == 0 && IsGamepadAvailable(port))
++        SetGamepadVibration(port, large / 255.0f, small ? 1.0f : 0.0f, 0.1f);
++}

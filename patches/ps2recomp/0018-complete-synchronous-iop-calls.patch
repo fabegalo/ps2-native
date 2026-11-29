@@ -1,8 +1,10 @@
 Preserve synchronous IOP service execution until its real return; reject exhausted, interrupted or faulting calls before publishing RPC completion.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 09592cc2699ab292168cb38c0ee83c89968cded7..0352071826e04272143b6d2e83f0983d530406ed 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -24,6 +24,7 @@
+@@ -26,6 +26,7 @@
  #include <optional>
  #include <span>
  #include <sstream>
@@ -10,7 +12,7 @@ Preserve synchronous IOP service execution until its real return; reject exhaust
  #include <utility>
  
  namespace ps2x::iop::detail
-@@ -403,14 +404,14 @@
+@@ -456,14 +457,14 @@ namespace ps2x::iop::detail
              return running;
          }
  
@@ -25,9 +27,9 @@ Preserve synchronous IOP service execution until its real return; reject exhaust
 -                if (!step(cpu))
 +                if (!step(cpu) || (stopOnException && cpu.exception))
                      break;
-                 if (!servicingDmaInterrupts && !pendingDmaInterrupts.empty())
+                 if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
                      servicePendingDmaInterrupts();
-@@ -427,7 +428,8 @@
+@@ -480,7 +481,8 @@ namespace ps2x::iop::detail
                                uint32_t a2,
                                uint32_t a3,
                                uint32_t gp,
@@ -37,7 +39,7 @@ Preserve synchronous IOP service execution until its real return; reject exhaust
          {
              struct CallDepthGuard
              {
-@@ -461,7 +463,18 @@
+@@ -514,7 +516,18 @@ namespace ps2x::iop::detail
                  cpu.gpr[29] = kCallStackBase - 32u;
              }
              cpu.gpr[31] = kCallReturnSentinel;
@@ -57,7 +59,7 @@ Preserve synchronous IOP service execution until its real return; reject exhaust
              return cpu.gpr[2];
          }
  
-@@ -472,7 +485,11 @@
+@@ -525,7 +538,11 @@ namespace ps2x::iop::detail
                                        uint32_t a3,
                                        uint32_t gp) override
          {

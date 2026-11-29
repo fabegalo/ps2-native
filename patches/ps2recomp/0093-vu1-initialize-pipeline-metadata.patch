@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp b/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp
+index ee2061e9e983d0253b20534011d53deb55b849a1..9c2d2e9de8c8e47c67dc873619370696b0ffc0a7 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp
-@@ -31,8 +31,9 @@
+@@ -31,8 +31,9 @@ int vu1branch = 0;
  
  static void _vu1Exec(VURegs* VU)
  {

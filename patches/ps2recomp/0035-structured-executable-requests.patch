@@ -1,24 +1,8 @@
 Expose executable handoffs as immutable requests without changing public runtime layout.
 
---- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
-@@ -1,5 +1,6 @@
- #include "Common.h"
- #include "Dispatcher.h"
-+#include "runtime/guest_executable_request.h"
- #include "System.h"
- #include <sstream>
- #include <stdexcept>
-@@ -32,7 +33,8 @@
-                   << " a0=0x" << getRegU32(ctx, 4) << " a1=0x" << getRegU32(ctx, 5)
-                   << " a2=0x" << getRegU32(ctx, 6) << " a3=0x" << getRegU32(ctx, 7)
-                   << "; native executable handoff is not implemented";
--            throw std::runtime_error(error.str());
-+            throw GuestExecutableRequest(syscallNumber, ctx->pc,
-+                {getRegU32(ctx, 4), getRegU32(ctx, 5), getRegU32(ctx, 6), getRegU32(ctx, 7)}, error.str());
-         }
-         case 0x10:
-             AddIntcHandler(rdram, ctx, runtime);
+diff --git a/ps2xRuntime/include/runtime/guest_executable_request.h b/ps2xRuntime/include/runtime/guest_executable_request.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..afbc2b2e2317dce259c4614fa4af22928e14cef7
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/guest_executable_request.h
 @@ -0,0 +1,14 @@
@@ -36,3 +20,24 @@ Expose executable handoffs as immutable requests without changing public runtime
 +    GuestExecutableRequest(uint32_t number, uint32_t pc, std::array<uint32_t, 4> values, std::string detail)
 +        : std::runtime_error(std::move(detail)), syscall(number), sourcePc(pc), arguments(values) {}
 +};
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
+index 8ade61df0c898bdc3b1f637dcd3be42ec02f9ccb..314f83fbddf94bd7d8a2099eac8db415044f585f 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
+@@ -1,5 +1,6 @@
+ #include "Common.h"
+ #include "Dispatcher.h"
++#include "runtime/guest_executable_request.h"
+ #include "System.h"
+ #include <sstream>
+ #include <stdexcept>
+@@ -32,7 +33,8 @@ namespace ps2_syscalls
+                   << " a0=0x" << getRegU32(ctx, 4) << " a1=0x" << getRegU32(ctx, 5)
+                   << " a2=0x" << getRegU32(ctx, 6) << " a3=0x" << getRegU32(ctx, 7)
+                   << "; native executable handoff is not implemented";
+-            throw std::runtime_error(error.str());
++            throw GuestExecutableRequest(syscallNumber, ctx->pc,
++                {getRegU32(ctx, 4), getRegU32(ctx, 5), getRegU32(ctx, 6), getRegU32(ctx, 7)}, error.str());
+         }
+         case 0x10:
+             AddIntcHandler(rdram, ctx, runtime);

@@ -2,9 +2,11 @@ Preserve SIF hardware flag ownership at the EE/IOP boundary.
 Observed original OSDSYS clears SIFINIT/CMDINIT after EESYNC sets BOOTEND; those writes must not erase BOOTEND.
 Reference: PCSX2 pcsx2/IopMem.cpp and pcsx2/HwWrite.cpp (SBUS_F220/F230).
 
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 58080fcbfc8b72930349b47bbe65264ee74e9352..f1ee2e73ff31486bd2c2729e97d6aebeb8b1c3ad 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -140,7 +140,7 @@
+@@ -140,7 +140,7 @@ namespace ps2x::iop::detail
          case 22: // IOP writes clear MSFLAG bits (PCSX2 IopMem.cpp).
          {
              const uint32_t value = readSifRegister(3) & ~cpu.gpr[4];
@@ -13,7 +15,7 @@ Reference: PCSX2 pcsx2/IopMem.cpp and pcsx2/HwWrite.cpp (SBUS_F220/F230).
              setV0(value);
              return true;
          }
-@@ -149,7 +149,7 @@
+@@ -149,7 +149,7 @@ namespace ps2x::iop::detail
          {
              const auto found = m_sifRegisters.find(4);
              uint32_t value = found == m_sifRegisters.end() ? 0x00020000u : found->second;
@@ -22,7 +24,7 @@ Reference: PCSX2 pcsx2/IopMem.cpp and pcsx2/HwWrite.cpp (SBUS_F220/F230).
              setV0(value);
              return true;
          }
-@@ -505,7 +505,10 @@
+@@ -515,7 +515,10 @@ namespace ps2x::iop::detail
      uint32_t IopRpcBridge::writeSifRegister(uint32_t reg, uint32_t value)
      {
          const auto found = m_sifRegisters.find(reg);

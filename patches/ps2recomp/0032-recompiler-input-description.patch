@@ -1,6 +1,8 @@
 Describe the parsed recompiler input closure and output location through the SDK.
 Hex-encode path bytes to preserve Unicode and delimiters without a second TOML parser.
 
+diff --git a/ps2xRecomp/src/runner/main.cpp b/ps2xRecomp/src/runner/main.cpp
+index 64c77973d8b12c8ecf28828a4228bd866136d69a..e57c1b6271f93264077aa60cf8608ae208601641 100644
 --- a/ps2xRecomp/src/runner/main.cpp
 +++ b/ps2xRecomp/src/runner/main.cpp
 @@ -1,6 +1,9 @@
@@ -13,7 +15,7 @@ Hex-encode path bytes to preserve Unicode and delimiters without a second TOML p
  
  using namespace ps2recomp;
  
-@@ -9,6 +12,7 @@
+@@ -9,6 +12,7 @@ void printUsage()
      std::cout << "PS2Recomp - A static recompiler for PlayStation 2 ELF files\n";
      std::cout << "Usage: ps2recomp <config.toml>\n";
      std::cout << "  config.toml: Configuration file for the recompiler\n";
@@ -21,7 +23,7 @@ Hex-encode path bytes to preserve Unicode and delimiters without a second TOML p
  }
  
  int main(int argc, char *argv[])
-@@ -23,6 +27,32 @@
+@@ -23,6 +27,32 @@ int main(int argc, char *argv[])
  
      try
      {

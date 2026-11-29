@@ -1,9 +1,47 @@
 IOP SIF boot primitives: preserve MSFLAG clear / SMFLAG set semantics and a real system-status event.
 References: ps2dev/ps2sdk sifman.c, threadman thcommon.c/thbase.c; PCSX2 IopMem.cpp.
 
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+index 4b2a70ecda17202ea25f33c509dbd1cbc5d27d51..673e3348ba73a457dd38781513de21b7dfcb8db8 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
++++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+@@ -31,6 +31,7 @@ namespace ps2x::iop::detail
+         m_nextThreadId = 1;
+         m_nextSemaphoreId = 1;
+         m_nextEventFlagId = 1;
++        m_systemStatusFlag = 0;
+         m_currentThread = nullptr;
+         m_maybeDeadThreads = false;
+     }
+@@ -294,8 +295,9 @@ namespace ps2x::iop::detail
+             setV0(0);
+             return true;
+         }
+-        case 41:
+-            setV0(0);
++        case 41: // GetSystemStatusFlag: one real shared event flag, initially clear (PS2SDK thcommon.c).
++            if (!m_systemStatusFlag) m_systemStatusFlag = createInternalEventFlag(2, 0, 0);
++            setV0(m_systemStatusFlag);
+             return true;
+         case 43: // GetSystemTimeLow
+             setV0(static_cast<int32_t>(static_cast<uint32_t>(currentCycle)));
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+index 0a77e481a6f412da410e2a11d01ec5934d49d634..3d13f302aa7a3430832eec6a9fb7b4772c6877d2 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -126,6 +126,7 @@ namespace ps2x::iop::detail
+         uint32_t m_nextThreadId = 1;
+         uint32_t m_nextSemaphoreId = 1;
+         uint32_t m_nextEventFlagId = 1;
++        int m_systemStatusFlag = 0;
+         IopThread *m_currentThread = nullptr;
+         int m_preemptedThread = 0;
+     };
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 0d22a0724e091975cbc1c6af26d5bd93bcfe9bf2..58080fcbfc8b72930349b47bbe65264ee74e9352 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -134,6 +134,25 @@
+@@ -134,6 +134,25 @@ namespace ps2x::iop::detail
          case 8: // sceSifDmaStat
              setV0(0xFFFFFFFFu);
              return true;
@@ -29,35 +67,3 @@ References: ps2dev/ps2sdk sifman.c, threadman thcommon.c/thbase.c; PCSX2 IopMem.
          case 29: // sceSifCheckInit
              setV0(m_sifInitialized ? 1u : 0u);
              return true;
---- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
-@@ -31,6 +31,7 @@
-         m_nextThreadId = 1;
-         m_nextSemaphoreId = 1;
-         m_nextEventFlagId = 1;
-+        m_systemStatusFlag = 0;
-         m_currentThread = nullptr;
-         m_preemptedThread = 0;
-     }
-@@ -293,8 +294,9 @@
-             setV0(0);
-             return true;
-         }
--        case 41:
--            setV0(0);
-+        case 41: // GetSystemStatusFlag: one real shared event flag, initially clear (PS2SDK thcommon.c).
-+            if (!m_systemStatusFlag) m_systemStatusFlag = createInternalEventFlag(2, 0, 0);
-+            setV0(m_systemStatusFlag);
-             return true;
-         case 43: // GetSystemTimeLow
-             setV0(static_cast<int32_t>(static_cast<uint32_t>(currentCycle)));
---- a/ps2xIOP/src/emulator/core/iop_kernel.h
-+++ b/ps2xIOP/src/emulator/core/iop_kernel.h
-@@ -104,6 +104,7 @@
-         uint32_t m_nextThreadId = 1;
-         uint32_t m_nextSemaphoreId = 1;
-         uint32_t m_nextEventFlagId = 1;
-+        int m_systemStatusFlag = 0;
-         IopThread *m_currentThread = nullptr;
-         int m_preemptedThread = 0;
-     };

@@ -1,3 +1,5 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 8548d5bfd6559bdc4102c712f008f91e0cc42148..5fc4b46db14ad85ffc08d5dd8316143a9154fc21 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -1,6 +1,7 @@
@@ -8,7 +10,7 @@
  
  #include <array>
  #include <atomic>
-@@ -281,9 +282,18 @@
+@@ -285,10 +286,19 @@ public:
      }
      std::optional<PS2Runtime::RecompiledFunction> functionOverride(uint32_t address) const {
          const auto found = m_functionOverrides.find(address);
@@ -20,16 +22,17 @@
 +                return PS2Runtime::RecompiledFunction(nullptr);
 +        return std::nullopt;
      }
-+
+ 
 +    void registerAotModule(const EeAotModule& module);
 +    const EeAotModule* executableModule(uint32_t entry, const uint8_t* ram) const;
 +    void bindAotModule(const EeAotModule& module, uint32_t base, const uint8_t* ram);
 +    void setExecutableArguments(std::vector<std::string> arguments);
 +    void writeExecutableArguments(uint8_t* ram, uint32_t address, const std::string& defaultPath) const;
- 
++
      void reset(uint8_t *rdram, const R5900Context &mainContext);
      void run();
-@@ -415,6 +425,9 @@
+     void requestStop();
+@@ -422,6 +432,9 @@ private:
  
      PS2Runtime &m_runtime;
      std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> m_functionOverrides;
@@ -39,14 +42,14 @@
      uint8_t *m_rdram = nullptr;
      std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
      std::unordered_map<int, GuestThread> m_threads;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 658f0a0035c8fa8ef0ab32752b6e8ada73febcb8..10732277c21fd7a59316be709efaf5f44e74458c 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -70,6 +70,148 @@
-         } while (candidate != first);
-         return 0;
+@@ -73,6 +73,148 @@ namespace
      }
-+}
-+
+ }
+ 
 +namespace
 +{
 +    bool moduleContainsBinding(const EeAotModule& module, uint32_t entry)
@@ -187,12 +190,16 @@
 +        payload += static_cast<uint32_t>(arguments[i].size() + 1);
 +    }
 +    std::memcpy(ram + physical, block.data(), block.size());
- }
- 
++}
++
  EeScheduler::EeScheduler(PS2Runtime &runtime)
+     : m_runtime(runtime)
+ {
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 8653e12a049cc51c97d9d420f1f3132b1f211e93..29ac5d2ca96ec221c6511fe58b44bbe75270dc86 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-@@ -530,20 +530,10 @@
+@@ -530,20 +530,10 @@ namespace ps2_syscalls
              initialStack = stack;
          }
  
@@ -214,4 +221,4 @@
 +            bootName.empty() ? std::string{} : "cdrom0:\\" + bootName + ";1");
  
          scheduler.setupCurrentThread(initialStack, stackSize, getRegU32(ctx, 28));
-         setReturnU32(ctx, sp);
+         if (stack != 0u && stackSize != 0u && stackSize < PS2_RAM_SIZE)

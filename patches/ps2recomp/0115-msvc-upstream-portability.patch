@@ -1,0 +1,138 @@
+Build the upstream GS CPU backend and IOP tests with MSVC: map always_inline/flatten to MSVC spellings
+and use localtime_s on Windows.
+
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index a0b54ed5dda63735ac82eb56062a01b97616c890..79d53cda83ed05ec291d81ca38e692dee34fcc42 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -199,7 +199,11 @@ namespace
+                 return false;
+         }
+         std::tm local{};
++#if defined(_WIN32)
++        localtime_s(&local, &before);
++#else
+         localtime_r(&before, &local);
++#endif
+         return expect(clock[0] == 0u, "the clock status byte should report success") &&
+                expect(fromBcd(clock[1]) < 60 && fromBcd(clock[2]) < 60 && fromBcd(clock[3]) < 24,
+                       "time of day should be in range") &&
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 1c02290d555f9b4ac3c8b3047b5054035bad32fa..d79bfed472d0a7f49504cbcc10626e9a4316dd96 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -8,6 +8,12 @@
+ #include "runtime/gs/ps2_gs_memory.h"
+ #include "runtime/ps2_memory.h"
+ #include "ps2_log.h"
++
++#if defined(_MSC_VER)
++#define PS2X_FORCE_INLINE __forceinline
++#else
++#define PS2X_FORCE_INLINE __attribute__((always_inline)) inline
++#endif
+ #include <atomic>
+ #include <algorithm>
+ #include <chrono>
+@@ -349,7 +355,7 @@ namespace
+         }
+     }
+ 
+-    __attribute__((always_inline)) inline bool passesAlphaTest(uint64_t testReg, uint8_t alpha)
++    PS2X_FORCE_INLINE bool passesAlphaTest(uint64_t testReg, uint8_t alpha)
+     {
+         if ((testReg & 0x1u) == 0u)
+             return true;
+@@ -398,7 +404,7 @@ namespace
+     };
+ 
+     // Runs for every pixel; as a call it showed up on its own in raster profiles.
+-    __attribute__((always_inline)) inline PixelWriteMask classifyAlphaTest(uint64_t testReg, uint8_t alpha, uint8_t framePsm)
++    PS2X_FORCE_INLINE PixelWriteMask classifyAlphaTest(uint64_t testReg, uint8_t alpha, uint8_t framePsm)
+     {
+         const bool pass = passesAlphaTest(testReg, alpha);
+         if (pass)
+@@ -2343,7 +2349,7 @@ namespace
+     // Calls write(frameTag, depthTag) with the target formats as compile-time constants for the
+     // combinations 3D scenes draw with, and as GSCpuBackend::kAnyTarget otherwise.
+     template <typename Write>
+-    __attribute__((always_inline)) inline void dispatchTargetFormats(uint32_t fpsm, uint32_t zpsm, Write &&write)
++    PS2X_FORCE_INLINE void dispatchTargetFormats(uint32_t fpsm, uint32_t zpsm, Write &&write)
+     {
+         constexpr uint32_t kAny = 0xFFu;
+         auto withDepth = [&](auto frameTag)
+@@ -2472,7 +2478,7 @@ namespace
+ }
+ 
+ // Runs for most pixels of a tracked batch; as a call it cost about 5% of their raster time.
+-__attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelPipeline &pipe, const uint8_t *pixel, int x, int y)
++PS2X_FORCE_INLINE void GSCpuBackend::RecordUndo(const PixelPipeline &pipe, const uint8_t *pixel, int x, int y)
+ {
+     // Only RGB24/Z24 targets write tracked pages, so the whole word is the pixel's.
+     const uint32_t offset = static_cast<uint32_t>(pixel - m_vram);
+@@ -2487,13 +2493,13 @@ __attribute__((always_inline)) inline void GSCpuBackend::RecordUndo(const PixelP
+     pipe.undo->push_back(entry);
+ }
+ 
+-__attribute__((always_inline)) inline bool GSCpuBackend::WritePixel(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
++PS2X_FORCE_INLINE bool GSCpuBackend::WritePixel(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
+ {
+     return WritePixelFor<kAnyTarget, kAnyTarget>(pipe, x, y, z, r, g, b, a, fog);
+ }
+ 
+ template <uint32_t FramePsm, uint32_t DepthPsm>
+-__attribute__((always_inline)) inline bool GSCpuBackend::WritePixelFor(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
++PS2X_FORCE_INLINE bool GSCpuBackend::WritePixelFor(const PixelPipeline &pipe, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
+ {
+     // With the formats fixed, the format switches below fold away and addressing inlines.
+     constexpr bool knownFrame = FramePsm != kAnyTarget;
+@@ -3124,12 +3130,12 @@ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int
+     return axis;
+ }
+ 
+-__attribute__((always_inline)) inline uint32_t GSCpuBackend::SampleTexel(const TextureSampler &sampler, int u, int v)
++PS2X_FORCE_INLINE uint32_t GSCpuBackend::SampleTexel(const TextureSampler &sampler, int u, int v)
+ {
+     return ConvertTexel(sampler, sampler.fetch(*sampler.cache, m_vram, sampler.tbp0, sampler.tbw, static_cast<u32>(u), static_cast<u32>(v)));
+ }
+ 
+-__attribute__((always_inline)) inline uint32_t GSCpuBackend::ConvertTexel(const TextureSampler &sampler, uint32_t out)
++PS2X_FORCE_INLINE uint32_t GSCpuBackend::ConvertTexel(const TextureSampler &sampler, uint32_t out)
+ {
+     if (sampler.clut)
+         return sampler.clut[static_cast<u8>(out)];
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+index ec69e25aa0969e5af6b8ebbb06f9b4c4900fcb40..1d63bf298e4ee2a1c90c3a1b246679db7b574c4c 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+@@ -2,6 +2,12 @@
+ 
+ #include "runtime/gs/ps2_gs_memory.h"
+ 
++#if defined(_MSC_VER)
++#define PS2X_FLATTEN [[msvc::flatten]]
++#else
++#define PS2X_FLATTEN __attribute__((flatten))
++#endif
++
+ namespace GSMem
+ {
+     using C32Traits  = PixelStorageTraits<C32>;
+@@ -258,7 +264,7 @@ namespace GSMem
+     namespace
+     {
+         template <PixelStorageMode psm, const auto& table>
+-        __attribute__((flatten)) u32 FetchTexel(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 x, u32 y)
++        PS2X_FLATTEN u32 FetchTexel(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 x, u32 y)
+         {
+             return PixelStorageTraits<psm>::Read(table, data, bp, bw, x, y, &cache);
+         }
+@@ -279,7 +285,7 @@ namespace GSMem
+         }
+ 
+         template <PixelStorageMode psm, const auto& table>
+-        __attribute__((flatten)) void FetchQuad(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 u0, u32 u1, u32 v0, u32 v1, u32* out)
++        PS2X_FLATTEN void FetchQuad(TexturePageCache& cache, const u8* data, u32 bp, u32 bw, u32 u0, u32 u1, u32 v0, u32 v1, u32* out)
+         {
+             using Traits = PixelStorageTraits<psm>;
+             constexpr Extent2D extent = Traits::PageExtent();

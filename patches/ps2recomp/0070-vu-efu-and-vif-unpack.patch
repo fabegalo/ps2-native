@@ -1,98 +1,8 @@
---- a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
-+++ b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
-@@ -16,7 +16,7 @@
-             0.999999344348907f,
-             -0.333298563957214f,
-             0.199465364217758f,
--            -0.13085337519646f,
-+            -0.139085337519646f,
-             0.096420042216778f,
-             -0.055909886956215f,
-             0.021861229091883f,
-@@ -725,7 +725,7 @@
-                 queueP(sum, 12u);
-                 return;
-             }
--            case 0x77: // ERSQRT
-+            case 0x79: // ERSQRT
-             {
-                 const uint32_t component = (instr >> 21) & 3u;
-                 const float value = normalizeOperand(m_state.vf[vfS][component]);
-@@ -746,7 +746,7 @@
-                 queueP(value >= 0.0f ? std::sqrt(value) : value, 12u);
-                 return;
-             }
--            case 0x79: // ESIN
-+            case 0x7C: // ESIN
-             {
-                 const uint32_t component = (instr >> 21) & 3u;
-                 const float value = normalizeOperand(m_state.vf[vfS][component]);
-@@ -762,13 +762,13 @@
-             }
-             case 0x7B: // WAITP
-                 return;
--            case 0x7C: // EATAN
-+            case 0x7D: // EATAN
-             {
-                 const uint32_t component = (instr >> 21) & 3u;
-                 queueP(vuEatan(normalizeOperand(m_state.vf[vfS][component])), 54u);
-                 return;
-             }
--            case 0x7D: // EEXP
-+            case 0x7E: // EEXP
-             {
-                 const uint32_t component = (instr >> 21) & 3u;
-                 queueP(vuEexp(normalizeOperand(m_state.vf[vfS][component])), 44u);
---- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-+++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-@@ -1436,12 +1436,12 @@
-     case 0x74:
-     case 0x75:
-     case 0x76:
--    case 0x77:
-     case 0x78:
-     case 0x79:
-     case 0x7A:
-     case 0x7C:
-     case 0x7D:
-+    case 0x7E:
-         if (m_unit == Unit::VU0)
-         {
-             usage.reserved = true;
-@@ -1455,7 +1455,7 @@
-             break;
-         case 0x71:
-         case 0x72:
--        case 0x77:
-+        case 0x79:
-             usage.latency = 18u;
-             break;
-         case 0x73:
-@@ -1463,7 +1463,7 @@
-             break;
-         case 0x74:
-         case 0x75:
--        case 0x7C:
-+        case 0x7D:
-             usage.latency = 54u;
-             break;
-         case 0x76:
-@@ -1471,10 +1471,10 @@
-         case 0x7A:
-             usage.latency = 12u;
-             break;
--        case 0x79:
-+        case 0x7C:
-             usage.latency = 29u;
-             break;
--        case 0x7D:
-+        case 0x7E:
-             usage.latency = 44u;
-             break;
-         default:
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index daf528d246ea456e51a1275f691f1c906485d580..c6219b42b7c785f875b05e58abac63d67153d301 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -695,17 +695,24 @@
+@@ -695,19 +695,26 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      }
                      else if (vl == 3u && vn == 3u)
                      {
@@ -112,17 +22,19 @@
                      else
                      {
                          handledFormat = false;
-+                    }
-+
+                     }
+ 
 +                    // V2 writes XYXY on hardware, before masks and STMOD apply (PCSX2 UNPACK_V2).
 +                    if (handledFormat && components == 2)
 +                    {
 +                        decompressed[2] = decompressed[0];
 +                        decompressed[3] = decompressed[1];
-                     }
- 
++                    }
++
                      // Unknown compressed format fallback: preserve legacy raw-copy behavior.
-@@ -746,6 +753,11 @@
+                     if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
+                     {
+@@ -746,6 +753,11 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                                      if (mode == 2u)
                                          vif1_regs.row[field] = writeVal;
                                  }
@@ -134,3 +46,99 @@
                              }
                          }
                          else if (maskSpec == 1u)
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index f19e281f18c51e5e328b265ac10996e5391122cc..c8a779dc2dca47b84be1bf8df1cd30978bfd793d 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1436,12 +1436,12 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
+     case 0x74:
+     case 0x75:
+     case 0x76:
+-    case 0x77:
+     case 0x78:
+     case 0x79:
+     case 0x7A:
+     case 0x7C:
+     case 0x7D:
++    case 0x7E:
+         if (m_unit == Unit::VU0)
+         {
+             usage.reserved = true;
+@@ -1455,7 +1455,7 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
+             break;
+         case 0x71:
+         case 0x72:
+-        case 0x77:
++        case 0x79:
+             usage.latency = 18u;
+             break;
+         case 0x73:
+@@ -1463,7 +1463,7 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
+             break;
+         case 0x74:
+         case 0x75:
+-        case 0x7C:
++        case 0x7D:
+             usage.latency = 54u;
+             break;
+         case 0x76:
+@@ -1471,10 +1471,10 @@ VU1Interpreter::InstructionUsage VU1Interpreter::decodeLowerUsage(uint32_t lower
+         case 0x7A:
+             usage.latency = 12u;
+             break;
+-        case 0x79:
++        case 0x7C:
+             usage.latency = 29u;
+             break;
+-        case 0x7D:
++        case 0x7E:
+             usage.latency = 44u;
+             break;
+         default:
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+index 92de9b3f1ac76cae4b58e1d90c743fbfb7637ebe..e8114b1f6e8c4c0567057e254bee5d5ecdf499b0 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+@@ -16,7 +16,7 @@ namespace
+             0.999999344348907f,
+             -0.333298563957214f,
+             0.199465364217758f,
+-            -0.13085337519646f,
++            -0.139085337519646f,
+             0.096420042216778f,
+             -0.055909886956215f,
+             0.021861229091883f,
+@@ -725,7 +725,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
+                 queueP(sum, 12u);
+                 return;
+             }
+-            case 0x77: // ERSQRT
++            case 0x79: // ERSQRT
+             {
+                 const uint32_t component = (instr >> 21) & 3u;
+                 const float value = normalizeOperand(m_state.vf[vfS][component]);
+@@ -746,7 +746,7 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
+                 queueP(value >= 0.0f ? std::sqrt(value) : value, 12u);
+                 return;
+             }
+-            case 0x79: // ESIN
++            case 0x7C: // ESIN
+             {
+                 const uint32_t component = (instr >> 21) & 3u;
+                 const float value = normalizeOperand(m_state.vf[vfS][component]);
+@@ -762,13 +762,13 @@ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSiz
+             }
+             case 0x7B: // WAITP
+                 return;
+-            case 0x7C: // EATAN
++            case 0x7D: // EATAN
+             {
+                 const uint32_t component = (instr >> 21) & 3u;
+                 queueP(vuEatan(normalizeOperand(m_state.vf[vfS][component])), 54u);
+                 return;
+             }
+-            case 0x7D: // EEXP
++            case 0x7E: // EEXP
+             {
+                 const uint32_t component = (instr >> 21) & 3u;
+                 queueP(vuEexp(normalizeOperand(m_state.vf[vfS][component])), 44u);

@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+index d360d9413efbf934ea1ea9ee6d3ccba117b3c7db..f345d25dd95113131d8a613a329dfdc68f5f6fd5 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
-@@ -8,6 +8,7 @@
+@@ -9,6 +9,7 @@
  #include <cstdlib>
  #include <cstring>
  #include <optional>
@@ -8,12 +10,13 @@
  #include <string>
  #include <vector>
  
-@@ -379,9 +380,39 @@ namespace ps2x::iop::detail
+@@ -422,9 +423,39 @@ namespace ps2x::iop::detail
                        : a0 + static_cast<uint32_t>(position));
              return true;
          }
 -        case 35: // strtok state is intentionally not shared across modules yet.
 -            setV0(0);
+-            return true;
 +        case 35: // strtok(string, delimiters); a null string continues after the previous token
 +        {
 +            constexpr uint32_t kLimit = 1u << 20;
@@ -45,11 +48,13 @@
 +                m_strtokNext = cursor + 1u;
 +            }
 +            setV0(token);
-             return true;
++            return true;
 +        }
          case 36:
          case 38: // strtol / strtoul
          {
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.h b/ps2xIOP/src/emulator/imports/iop_sysclib.h
+index a42678f7dc33bbc08735e1bcac9033a9b229bc87..3c7cbc07347b194e323d760fe93fe65712d0a0ea 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.h
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.h
 @@ -23,5 +23,6 @@ namespace ps2x::iop::detail

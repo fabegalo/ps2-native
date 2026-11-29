@@ -2,9 +2,11 @@ Report the drained synchronous GS FIFO as empty and preserve its read-only CSR f
 PS2SDK field position: https://github.com/ps2dev/ps2sdk/blob/master/ee/libgs/include/libgs.h
 Independent behavior reference (no copied code): https://github.com/PCSX2/pcsx2/blob/master/pcsx2/GS.h
 
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 95f0c19593ccc71f0319bf8c0276476fb671976b..ba8faaf17a055f519f2b0f036c86f7a42d0a37d6 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -99,9 +99,12 @@
+@@ -99,9 +99,12 @@ namespace
  
      constexpr uint32_t kGsCsrRegOffset = 0x1000u;
  
@@ -18,7 +20,7 @@ Independent behavior reference (no copied code): https://github.com/PCSX2/pcsx2/
      // so the whole read-modify-write is a single atomic step -- this register is
      // also touched by the vsync worker (FIELD bit) and the GIF (SIGNAL/FINISH) on
      // other threads, so a load-then-store here would race with them.
-@@ -115,7 +118,8 @@
+@@ -115,7 +118,8 @@ namespace
              if (off == 0u)
              {
                  uint32_t oldLow = static_cast<uint32_t>(expected & 0xFFFFFFFFull);
@@ -28,7 +30,7 @@ Independent behavior reference (no copied code): https://github.com/PCSX2/pcsx2/
                  desired = (expected & 0xFFFFFFFF00000000ull) | static_cast<uint64_t>(mergedLow);
                  desired &= ~static_cast<uint64_t>(value & kW1cMask);
              }
-@@ -136,7 +140,8 @@
+@@ -136,7 +140,8 @@ namespace
          uint64_t desired;
          do
          {
@@ -38,7 +40,7 @@ Independent behavior reference (no copied code): https://github.com/PCSX2/pcsx2/
              desired &= ~(value & kW1cMask);
          } while (!csr.compare_exchange_weak(expected, desired));
      }
-@@ -359,8 +364,9 @@
+@@ -362,8 +367,9 @@ bool PS2Memory::initialize(size_t ramSize)
          // Initialize GS registers
          memset(&gs_regs, 0, sizeof(gs_regs));
          // memset zero-fills std::atomic<uint64_t>::csr's bytes, which is not itself

@@ -1,6 +1,34 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
+index b535be64843557cd87185964e547055e3cb7f400..706a72c935983b3aaf9e0d79f6d359a17e01e92d 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_aot.h
++++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
+@@ -14,6 +14,8 @@ struct IopAotEntry {
+     IopAotInstruction execute;
+     uint32_t instruction = 0;
+     uint32_t relocationMask = 0;
++    IopAotInstruction copyExecute = nullptr;
++    uint32_t copyMask = 0;
+ };
+ struct IopAotModule {
+     // Exact original bytes: neither a filename nor a load address identifies code.
+diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
+index 930f2e451aebddabc8bb816b43340495c09b5b48..cada3b5aa407daef546ea14caba67650242180eb 100644
+--- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
++++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
+@@ -44,6 +44,8 @@ namespace ps2x::iop::detail
+         cpu.cop0[13] = cause;
+         if (badAddress)
+             cpu.cop0[8] = *badAddress;
++        cpu.codeOrigins = {};
++        cpu.pendingCodeOrigin = {};
+         const uint32_t status = cpu.cop0[12];
+         cpu.cop0[12] = (status & ~0x3Fu) | ((status << 2u) & 0x3Fu);
+         cpu.pc = (status & (1u << 22u)) ? 0xBFC00180u : 0x80000080u;
+diff --git a/ps2xIOP/src/emulator/core/iop_cpu.h b/ps2xIOP/src/emulator/core/iop_cpu.h
+index f23605092d8ddc05999d163e162795636422a014..3f7cc8dde086fc8bb71354fce539ba5917100eb0 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.h
 +++ b/ps2xIOP/src/emulator/core/iop_cpu.h
-@@ -8,9 +8,16 @@
+@@ -8,9 +8,16 @@ namespace ps2x::iop::detail
  {
      class IopMemory;
  
@@ -17,46 +45,8 @@
          uint32_t hi = 0;
          uint32_t lo = 0;
          uint32_t pc = 0;
---- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
-+++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-@@ -44,6 +44,8 @@
-         cpu.cop0[13] = cause;
-         if (badAddress)
-             cpu.cop0[8] = *badAddress;
-+        cpu.codeOrigins = {};
-+        cpu.pendingCodeOrigin = {};
-         const uint32_t status = cpu.cop0[12];
-         cpu.cop0[12] = (status & ~0x3Fu) | ((status << 2u) & 0x3Fu);
-         cpu.pc = (status & (1u << 22u)) ? 0xBFC00180u : 0x80000080u;
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -15,6 +15,8 @@
- 
- namespace ps2x::iop::detail
- {
-+    class IopAotRegistry;
-+    struct IopCodeOrigin;
-     class IopMemory
-     {
-     public:
-@@ -47,6 +49,9 @@
-         void reset(uint64_t cycle = 0);
-         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
-         void attachHost(IopHost* host) { m_host = host; }
-+        void attachAot(IopAotRegistry* registry) { m_aot = registry; }
-+        IopCodeOrigin codeOrigin(uint32_t address, uint32_t word) const;
-+        void copyCode(const IopCodeOrigin& origin, uint32_t address, uint32_t word);
-         bool completeSio2Dma(int irq);
-         bool applyScmd(uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output) {
-             if(!m_host) throw std::runtime_error("CDVD SCMD requires a host adapter");
-@@ -88,6 +93,7 @@
-         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
- 
-     private:
-+        IopAotRegistry* m_aot = nullptr;
-         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
-         void writeHardware32(uint32_t address, uint32_t value);
-         void markOwned(uint32_t address, size_t size);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index b283524c8841fa1e9dbd04aca15dd945245e14f6..d181ae54c9dbfeb50cde6fff4ef6631f27bb4daf 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -1,4 +1,5 @@
@@ -79,44 +69,132 @@
      namespace
      {
          constexpr uint32_t kDmaSpu0Chcr = 0x1F8010C8u;
---- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
-+++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
-@@ -4,6 +4,7 @@
- #include <memory>
- #include <optional>
- #include <span>
-+#include "../core/iop_cpu.h"
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index c7408dc9418a3bab3758a24ce60c8d9a9c15767e..9e7515209ac78084e3f2593e0814e3f2cb4196fb 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -23,6 +23,8 @@
  
- namespace ps2x::iop::detail {
- class IopAotRegistry {
-@@ -11,6 +12,8 @@
-     size_t bind(std::span<const uint8_t> image, uint32_t base, uint32_t size,
-                 bool relocationsComplete, const IopMemory& memory);
-     std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
-+    IopCodeOrigin origin(uint32_t address, uint32_t word) const;
-+    void copy(IopCodeOrigin origin, uint32_t destination, uint32_t word);
-     void eraseRange(uint32_t base, uint32_t size);
-     void clear() { for (auto& page : pages) page.reset(); count = 0; }
-     bool empty() const { return count == 0; }
-@@ -18,10 +21,15 @@
-     struct BoundEntry {
-         uint32_t base = 0, instruction = 0;
-         IopAotInstruction execute = nullptr;
-+        uint32_t source = 0;
-+        uint64_t generation = 0;
-+        IopAotInstruction copyExecute = nullptr;
-+        uint32_t copyMask = 0;
-     };
-     // IOP RAM is 2 MiB. Allocate only the 4 KiB code pages actually prepared.
-     std::array<std::unique_ptr<BoundEntry[]>, 512> pages;
-     size_t count = 0;
-+    uint64_t nextGeneration = 1;
-     const BoundEntry* find(uint32_t address) const {
-         if ((address & 3u) || address >= 0x200000u) return nullptr;
-         const auto& page = pages[address >> 12];
+ namespace ps2x::iop::detail
+ {
++    class IopAotRegistry;
++    struct IopCodeOrigin;
+     class IopMemory
+     {
+     public:
+@@ -59,6 +61,9 @@ namespace ps2x::iop::detail
+         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
+         [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
+         void attachHost(IopHost* host) { m_host = host; }
++        void attachAot(IopAotRegistry* registry) { m_aot = registry; }
++        IopCodeOrigin codeOrigin(uint32_t address, uint32_t word) const;
++        void copyCode(const IopCodeOrigin& origin, uint32_t address, uint32_t word);
+         bool completeSio2Dma(int irq);
+         bool applyScmd(uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output) {
+             if(!m_host) throw std::runtime_error("CDVD SCMD requires a host adapter");
+@@ -169,6 +174,7 @@ namespace ps2x::iop::detail
+         void write8Slow(uint32_t address, uint8_t value);
+         void write16Slow(uint32_t address, uint16_t value);
+         void write32Slow(uint32_t address, uint32_t value);
++        IopAotRegistry* m_aot = nullptr;
+         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
+         void writeHardware32(uint32_t address, uint32_t value);
+         void markOwned(uint32_t address, size_t size);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index e5507ce9bf01432ea4602eb9f4ae2d5dd99d24fa..489b832159742359f07f84cbbdb038a861bdb2ac 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -121,6 +121,7 @@ namespace ps2x::iop::detail
+               loadcore(memory, imports)
+         {
+             memory.attachHost(&host);
++            memory.attachAot(&aot);
+             reset();
+         }
+ 
+@@ -282,6 +283,8 @@ namespace ps2x::iop::detail
+         // PS2N_DEVICE_TRACE: one line per service import (library, ordinal, arguments, result).
+         ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
+         {
++            cpu.codeOrigins = {};
++            cpu.pendingCodeOrigin = {};
+             static const bool trace = [] { const char *v = std::getenv("PS2N_DEVICE_TRACE"); return v && v[0] && v[0] != '0'; }();
+             const uint32_t a[4] = {cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]};
+             const uint32_t ra = cpu.gpr[31];
+@@ -551,6 +554,8 @@ namespace ps2x::iop::detail
+             if (!native && aotOnly) {
+                 std::ostringstream error;
+                 error << "[IOP-BOOT] AOT entry missing pc=0x" << std::hex << cpu.pc
++                      << " word=0x" << memory.read32(cpu.pc) << " epc=0x" << cpu.cop0[14]
++                      << " cause=0x" << cpu.cop0[13]
+                       << "; prepare the original IOP module before execution";
+                 throw std::runtime_error(error.str());
+             }
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_frame.h b/ps2xIOP/src/emulator/services/iop_aot_frame.h
+index b6e5cf4db66cea5b9d4aa89a346a0f6e298fa5b0..122bad8bd1c32ecc683a7ed63950446f0f6598b5 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_frame.h
++++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
+@@ -13,17 +13,41 @@ struct IopAotFrame {
+     const bool wasDelaySlot;
+     uint32_t writtenReg = 0, scheduledReg = 0, scheduledValue = 0, newBranchTarget = 0;
+     bool scheduledLoad = false, newBranch = false;
++    IopCodeOrigin scheduledOrigin{};
+     IopAotFrame(IopCpuState& c, IopMemory& m)
+         : cpu(c), memory(m), pc(c.pc), nextPc(c.pc + 4),
+           priorBranchTarget(c.branchTarget), wasDelaySlot(c.branchPending) {
+         cpu.branchPending = false; cpu.exception = false; cpu.yielded = false;
+     }
+     void write(uint32_t r, uint32_t value) {
+-        if (r) { cpu.gpr[r] = value; writtenReg = r; }
++        if (r) { cpu.gpr[r] = value; cpu.codeOrigins[r] = {}; writtenReg = r; }
+     }
+     void load(uint32_t r, uint32_t value) {
+         if (r) { scheduledLoad = true; scheduledReg = r; scheduledValue = value; }
+     }
++    void load32(uint32_t r, uint32_t address) {
++        const auto value = memory.read32(address);
++        load(r, value);
++        scheduledOrigin = memory.codeOrigin(address, value);
++    }
++    void store32(uint32_t r, uint32_t address) {
++        const auto value = cpu.gpr[r];
++        memory.write32(address, value);
++        memory.copyCode(cpu.codeOrigins[r], address, value);
++    }
++    void move(uint32_t destination, uint32_t source) {
++        const auto origin = cpu.codeOrigins[source];
++        write(destination, cpu.gpr[source]);
++        if (destination) cpu.codeOrigins[destination] = origin;
++    }
++    void writeFrom(uint32_t destination, uint32_t value, uint32_t first, uint32_t second = 0) {
++        auto origin = cpu.codeOrigins[first];
++        const auto other = cpu.codeOrigins[second];
++        if (!origin.generation) origin = other;
++        else if (other.generation && (origin.address != other.address || origin.generation != other.generation)) origin = {};
++        write(destination, value);
++        if (destination) cpu.codeOrigins[destination] = origin;
++    }
+     void jump(uint32_t target) { newBranch = true; newBranchTarget = target; }
+     void branch(bool condition, int32_t displacement) {
+         jump(condition ? nextPc + (uint32_t(displacement) << 2) : pc + 8);
+@@ -43,8 +67,12 @@ struct IopAotFrame {
+         cpu.gpr[0] = 0;
+         if (cpu.exception) return !cpu.stopped;
+         if (cpu.pendingLoad && cpu.pendingLoadReg && cpu.pendingLoadReg != writtenReg)
++        {
+             cpu.gpr[cpu.pendingLoadReg] = cpu.pendingLoadValue;
++            cpu.codeOrigins[cpu.pendingLoadReg] = cpu.pendingCodeOrigin;
++        }
+         cpu.pendingLoad = scheduledLoad;
++        cpu.pendingCodeOrigin = scheduledOrigin;
+         if (scheduledLoad) { cpu.pendingLoadReg = scheduledReg; cpu.pendingLoadValue = scheduledValue; }
+         cpu.gpr[0] = 0;
+         if (wasDelaySlot) { cpu.pc = priorBranchTarget; cpu.branchPending = false; }
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+index 1f1abaf16224ced690f52281c72c7135a048f2d5..f74d28d2fe7b67232290331570554bb029299d3f 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-@@ -22,6 +22,7 @@
+@@ -22,6 +22,7 @@ void registerIopAotModule(IopAotModule module) {
      for (size_t i = 0; i < module.entries.size(); ++i) {
          const auto& e = module.entries[i];
          if ((e.offset & 3u) || !e.execute ||
@@ -124,7 +202,7 @@
              (i && e.offset == module.entries[i - 1].offset))
              throw std::invalid_argument("Invalid or duplicate IOP AOT entry");
      }
-@@ -64,9 +65,10 @@
+@@ -64,9 +65,10 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
          const auto index = (base + e.offset) >> 12;
          if (!pages[index]) pages[index] = std::make_unique<BoundEntry[]>(1024);
      }
@@ -136,7 +214,7 @@
          ++count;
      }
      return module->entries.size();
-@@ -82,12 +84,40 @@
+@@ -82,12 +84,40 @@ std::optional<bool> IopAotRegistry::execute(IopCpuState& cpu, IopMemory& memory)
      return entry->execute(cpu, memory, entry->base);
  }
  
@@ -180,94 +258,48 @@
              --count;
          }
      }
---- a/ps2xIOP/src/emulator/services/iop_aot_frame.h
-+++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
-@@ -13,16 +13,40 @@
-     const bool wasDelaySlot;
-     uint32_t writtenReg = 0, scheduledReg = 0, scheduledValue = 0, newBranchTarget = 0;
-     bool scheduledLoad = false, newBranch = false;
-+    IopCodeOrigin scheduledOrigin{};
-     IopAotFrame(IopCpuState& c, IopMemory& m)
-         : cpu(c), memory(m), pc(c.pc), nextPc(c.pc + 4),
-           priorBranchTarget(c.branchTarget), wasDelaySlot(c.branchPending) {
-         cpu.branchPending = false; cpu.exception = false; cpu.yielded = false;
-     }
-     void write(uint32_t r, uint32_t value) {
--        if (r) { cpu.gpr[r] = value; writtenReg = r; }
-+        if (r) { cpu.gpr[r] = value; cpu.codeOrigins[r] = {}; writtenReg = r; }
-     }
-     void load(uint32_t r, uint32_t value) {
-         if (r) { scheduledLoad = true; scheduledReg = r; scheduledValue = value; }
-+    }
-+    void load32(uint32_t r, uint32_t address) {
-+        const auto value = memory.read32(address);
-+        load(r, value);
-+        scheduledOrigin = memory.codeOrigin(address, value);
-+    }
-+    void store32(uint32_t r, uint32_t address) {
-+        const auto value = cpu.gpr[r];
-+        memory.write32(address, value);
-+        memory.copyCode(cpu.codeOrigins[r], address, value);
-+    }
-+    void move(uint32_t destination, uint32_t source) {
-+        const auto origin = cpu.codeOrigins[source];
-+        write(destination, cpu.gpr[source]);
-+        if (destination) cpu.codeOrigins[destination] = origin;
-+    }
-+    void writeFrom(uint32_t destination, uint32_t value, uint32_t first, uint32_t second = 0) {
-+        auto origin = cpu.codeOrigins[first];
-+        const auto other = cpu.codeOrigins[second];
-+        if (!origin.generation) origin = other;
-+        else if (other.generation && (origin.address != other.address || origin.generation != other.generation)) origin = {};
-+        write(destination, value);
-+        if (destination) cpu.codeOrigins[destination] = origin;
-     }
-     void jump(uint32_t target) { newBranch = true; newBranchTarget = target; }
-     void branch(bool condition, int32_t displacement) {
-@@ -43,8 +67,12 @@
-         cpu.gpr[0] = 0;
-         if (cpu.exception) return !cpu.stopped;
-         if (cpu.pendingLoad && cpu.pendingLoadReg && cpu.pendingLoadReg != writtenReg)
-+        {
-             cpu.gpr[cpu.pendingLoadReg] = cpu.pendingLoadValue;
-+            cpu.codeOrigins[cpu.pendingLoadReg] = cpu.pendingCodeOrigin;
-+        }
-         cpu.pendingLoad = scheduledLoad;
-+        cpu.pendingCodeOrigin = scheduledOrigin;
-         if (scheduledLoad) { cpu.pendingLoadReg = scheduledReg; cpu.pendingLoadValue = scheduledValue; }
-         cpu.gpr[0] = 0;
-         if (wasDelaySlot) { cpu.pc = priorBranchTarget; cpu.branchPending = false; }
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -116,6 +116,7 @@
-               loadcore(memory, imports)
-         {
-             memory.attachHost(&host);
-+            memory.attachAot(&aot);
-             reset();
-         }
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+index 51ea1548e8a2ed411fa43feae796e82853eb4310..208f6d7d4c6ad1af2150f17a9d8bc7cf6abdb74e 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+@@ -4,6 +4,7 @@
+ #include <memory>
+ #include <optional>
+ #include <span>
++#include "../core/iop_cpu.h"
  
-@@ -259,6 +260,8 @@
-         // PS2N_DEVICE_TRACE: one line per service import (library, ordinal, arguments, result).
-         ImportDisposition dispatchImport(const IopImportCall &call, CpuState &cpu)
-         {
-+            cpu.codeOrigins = {};
-+            cpu.pendingCodeOrigin = {};
-             static const bool trace = [] { const char *v = std::getenv("PS2N_DEVICE_TRACE"); return v && v[0] && v[0] != '0'; }();
-             const uint32_t a[4] = {cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]};
-             const uint32_t ra = cpu.gpr[31];
-@@ -517,6 +520,8 @@
-             if (!native && aotOnly) {
-                 std::ostringstream error;
-                 error << "[IOP-BOOT] AOT entry missing pc=0x" << std::hex << cpu.pc
-+                      << " word=0x" << memory.read32(cpu.pc) << " epc=0x" << cpu.cop0[14]
-+                      << " cause=0x" << cpu.cop0[13]
-                       << "; prepare the original IOP module before execution";
-                 throw std::runtime_error(error.str());
-             }
+ namespace ps2x::iop::detail {
+ class IopAotRegistry {
+@@ -11,6 +12,8 @@ public:
+     size_t bind(std::span<const uint8_t> image, uint32_t base, uint32_t size,
+                 bool relocationsComplete, const IopMemory& memory);
+     std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
++    IopCodeOrigin origin(uint32_t address, uint32_t word) const;
++    void copy(IopCodeOrigin origin, uint32_t destination, uint32_t word);
+     void eraseRange(uint32_t base, uint32_t size);
+     void clear() { for (auto& page : pages) page.reset(); count = 0; }
+     bool empty() const { return count == 0; }
+@@ -18,10 +21,15 @@ private:
+     struct BoundEntry {
+         uint32_t base = 0, instruction = 0;
+         IopAotInstruction execute = nullptr;
++        uint32_t source = 0;
++        uint64_t generation = 0;
++        IopAotInstruction copyExecute = nullptr;
++        uint32_t copyMask = 0;
+     };
+     // IOP RAM is 2 MiB. Allocate only the 4 KiB code pages actually prepared.
+     std::array<std::unique_ptr<BoundEntry[]>, 512> pages;
+     size_t count = 0;
++    uint64_t nextGeneration = 1;
+     const BoundEntry* find(uint32_t address) const {
+         if ((address & 3u) || address >= 0x200000u) return nullptr;
+         const auto& page = pages[address >> 12];
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index 31c728a46e08e00cde1e4c7c3feb108992199f38..388298a2fb7d73e522a38fa9a086a0b48ec21d7f 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
-@@ -31,6 +31,8 @@
+@@ -31,6 +31,8 @@ def operation(word, relocation=0):
              36: f'{r} & {t}', 37: f'{r} | {t}', 38: f'{r} ^ {t}', 39: f'~({r} | {t})',
              42: f'int32_t({r}) < int32_t({t})', 43: f'{r} < {t}',
          }
@@ -276,7 +308,7 @@
          if fn in values: return write(rd, values[fn])
          if fn == 8: return f'f.jump({r});'
          if fn == 9: return f'const uint32_t target = {r}; ' + write(rd, 'f.pc + 8') + ' f.jump(target);'
-@@ -58,7 +60,7 @@
+@@ -58,7 +60,7 @@ else {{ cpu.lo = uint32_t(a / b); cpu.hi = uint32_t(a % b); }}'''
      elif op in (9, 10, 11, 12, 13, 14, 15):
          value = {9: f'{r} + uint32_t({simm})', 10: f'int32_t({r}) < {simm}', 11: f'{r} < uint32_t({simm})',
                   12: f'{r} & {imm}', 13: f'{r} | {imm}', 14: f'{r} ^ {imm}', 15: f'{imm} << 16'}[op]
@@ -285,7 +317,7 @@
      elif op == 16:
          if rs == 0: return f'f.load({rt}, cpu.cop0[{rd}]);'
          if rs == 4: return f'cpu.cop0[{rd}] = {t};'
-@@ -71,10 +73,10 @@
+@@ -71,10 +73,10 @@ else {{ cpu.lo = uint32_t(a / b); cpu.hi = uint32_t(a % b); }}'''
              width = {32: 8, 33: 16, 35: 32, 36: 8, 37: 16}[op]
              value = f'memory.read{width}(address)'
              if op in (32, 33): value = f'uint32_t(int32_t(int{width}_t({value})))'
@@ -298,7 +330,7 @@
          elif op in (34, 38):
              left = op == 34
              masks = '0x00ffffffu,0x0000ffffu,0x000000ffu,0u' if left else '0u,0xff000000u,0xffff0000u,0xffffff00u'
-@@ -235,6 +237,15 @@
+@@ -235,6 +237,15 @@ def generate(source, output, offset=0, size=None, expected_identity=None):
      output.mkdir(parents=True, exist_ok=True)
      instructions = sorted(set(code.values()))
      names = {(w, m): f'iop_{identity}_{w:08x}_{m:08x}' for w, m in instructions}
@@ -314,7 +346,7 @@
      prefix = '#include <iterator>\n#include <utility>\n#include "emulator/services/iop_aot_frame.h"\nusing namespace ps2x::iop::detail;\n'
      for bucket in range(16):
          functions = []
-@@ -244,10 +255,16 @@
+@@ -244,10 +255,16 @@ def generate(source, output, offset=0, size=None, expected_identity=None):
              if not body.startswith('throw '):
                  body = 'IopAotFrame f(cpu, memory);\n' + body + '\nreturn f.finish();'
              functions.append(f'bool {names[word, mask]}(IopCpuState& cpu, IopMemory& memory, uint32_t) {{\n' + body + '\n}\n')
@@ -333,14 +365,3 @@
      descriptor = prefix + '#include "ps2x/iop/iop_aot.h"\n' + declarations
      descriptor += f'void register_iop_{identity}() {{\nstatic constexpr uint8_t image[] = {{{image}}};\n'
      descriptor += f'static constexpr ps2x::iop::IopAotEntry entries[] = {{\n{entries}\n}};\n'
---- a/ps2xIOP/include/ps2x/iop/iop_aot.h
-+++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
-@@ -14,6 +14,8 @@
-     IopAotInstruction execute;
-     uint32_t instruction = 0;
-     uint32_t relocationMask = 0;
-+    IopAotInstruction copyExecute = nullptr;
-+    uint32_t copyMask = 0;
- };
- struct IopAotModule {
-     // Exact original bytes: neither a filename nor a load address identifies code.

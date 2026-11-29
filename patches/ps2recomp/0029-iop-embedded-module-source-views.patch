@@ -1,9 +1,59 @@
 Discover structurally validated IOP ELF objects inside file-backed EE load segments.
 Prepare hash-verified source views directly; reuse the same native module cache without copying originals.
 
+diff --git a/ps2xIOP/cmake/PS2IOPAot.cmake b/ps2xIOP/cmake/PS2IOPAot.cmake
+index 4224ee3236c66f8353b815d952a01ab72bf32a83..7a9428d16a3d545e96ce90fde36902560f61bd4d 100644
+--- a/ps2xIOP/cmake/PS2IOPAot.cmake
++++ b/ps2xIOP/cmake/PS2IOPAot.cmake
+@@ -1,7 +1,33 @@
+ # Offline native IOP modules. Clients supply content and link the returned target;
+ # discovery, catalog/session policy and UI stay outside the SDK.
++function(ps2x_find_embedded_iop_modules image output)
++    find_package(Python3 COMPONENTS Interpreter REQUIRED)
++    get_filename_component(_iop_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
++    execute_process(COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" --scan-ee "${image}"
++        RESULT_VARIABLE _result OUTPUT_VARIABLE _modules ERROR_VARIABLE _error OUTPUT_STRIP_TRAILING_WHITESPACE)
++    if(NOT _result EQUAL 0)
++        message(FATAL_ERROR "IOP module discovery failed: ${_error}")
++    endif()
++    set(${output} "${_modules}" PARENT_SCOPE)
++endfunction()
++
+ function(ps2x_add_iop_aot_module target image cache_root)
+-    file(SHA256 "${image}" _identity)
++    cmake_parse_arguments(_view "" "OFFSET;SIZE;IDENTITY" "" ${ARGN})
++    if(_view_UNPARSED_ARGUMENTS OR _view_KEYWORDS_MISSING_VALUES)
++        message(FATAL_ERROR "Invalid IOP AOT module arguments")
++    endif()
++    set(_view_args "")
++    if(DEFINED _view_OFFSET OR DEFINED _view_SIZE OR DEFINED _view_IDENTITY)
++        string(LENGTH "${_view_IDENTITY}" _identity_length)
++        if(NOT _view_OFFSET MATCHES "^[0-9]+$" OR NOT _view_SIZE MATCHES "^[0-9]+$"
++           OR _view_SIZE LESS 1 OR NOT _identity_length EQUAL 64 OR NOT _view_IDENTITY MATCHES "^[0-9a-f]+$")
++            message(FATAL_ERROR "IOP AOT source view requires offset, size and SHA-256")
++        endif()
++        set(_identity "${_view_IDENTITY}")
++        set(_view_args --offset "${_view_OFFSET}" --size "${_view_SIZE}" --identity "${_identity}")
++    else()
++        file(SHA256 "${image}" _identity)
++    endif()
+     if(TARGET ${target})
+         get_target_property(_existing ${target} PS2X_IOP_AOT_IDENTITY)
+         if(NOT _existing STREQUAL _identity)
+@@ -20,7 +46,7 @@ function(ps2x_add_iop_aot_module target image cache_root)
+         list(APPEND _sources "${_output}/ops_${_bucket}.cpp")
+     endforeach()
+     add_custom_command(OUTPUT ${_sources}
+-        COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" "${image}" "${_output}"
++        COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" "${image}" "${_output}" ${_view_args}
+         DEPENDS "${image}" "${_iop_root}/tools/iop_aot.py"
+         VERBATIM)
+     add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index cbd365befefb5e3eeadeef92ab70630d5f47cdcc..bb44982aefad8920d821ee0cc2ad01ba47b0d791 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
-@@ -139,8 +139,93 @@
+@@ -139,8 +139,93 @@ def changed(path, data):
      temporary.write_bytes(data)
      temporary.replace(path)
  
@@ -99,7 +149,7 @@ Prepare hash-verified source views directly; reuse the same native module cache 
      code = parse(data)
      identity = hashlib.sha256(data).hexdigest()
      output.mkdir(parents=True, exist_ok=True)
-@@ -170,9 +255,20 @@
+@@ -170,9 +255,20 @@ def generate(source, output):
  def main():
      parser = argparse.ArgumentParser()
      parser.add_argument('source', type=Path)
@@ -122,49 +172,3 @@ Prepare hash-verified source views directly; reuse the same native module cache 
  
  if __name__ == '__main__':
      main()
---- a/ps2xIOP/cmake/PS2IOPAot.cmake
-+++ b/ps2xIOP/cmake/PS2IOPAot.cmake
-@@ -1,7 +1,33 @@
- # Offline native IOP modules. Clients supply content and link the returned target;
- # discovery, catalog/session policy and UI stay outside the SDK.
-+function(ps2x_find_embedded_iop_modules image output)
-+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
-+    get_filename_component(_iop_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" --scan-ee "${image}"
-+        RESULT_VARIABLE _result OUTPUT_VARIABLE _modules ERROR_VARIABLE _error OUTPUT_STRIP_TRAILING_WHITESPACE)
-+    if(NOT _result EQUAL 0)
-+        message(FATAL_ERROR "IOP module discovery failed: ${_error}")
-+    endif()
-+    set(${output} "${_modules}" PARENT_SCOPE)
-+endfunction()
-+
- function(ps2x_add_iop_aot_module target image cache_root)
--    file(SHA256 "${image}" _identity)
-+    cmake_parse_arguments(_view "" "OFFSET;SIZE;IDENTITY" "" ${ARGN})
-+    if(_view_UNPARSED_ARGUMENTS OR _view_KEYWORDS_MISSING_VALUES)
-+        message(FATAL_ERROR "Invalid IOP AOT module arguments")
-+    endif()
-+    set(_view_args "")
-+    if(DEFINED _view_OFFSET OR DEFINED _view_SIZE OR DEFINED _view_IDENTITY)
-+        string(LENGTH "${_view_IDENTITY}" _identity_length)
-+        if(NOT _view_OFFSET MATCHES "^[0-9]+$" OR NOT _view_SIZE MATCHES "^[0-9]+$"
-+           OR _view_SIZE LESS 1 OR NOT _identity_length EQUAL 64 OR NOT _view_IDENTITY MATCHES "^[0-9a-f]+$")
-+            message(FATAL_ERROR "IOP AOT source view requires offset, size and SHA-256")
-+        endif()
-+        set(_identity "${_view_IDENTITY}")
-+        set(_view_args --offset "${_view_OFFSET}" --size "${_view_SIZE}" --identity "${_identity}")
-+    else()
-+        file(SHA256 "${image}" _identity)
-+    endif()
-     if(TARGET ${target})
-         get_target_property(_existing ${target} PS2X_IOP_AOT_IDENTITY)
-         if(NOT _existing STREQUAL _identity)
-@@ -20,7 +46,7 @@
-         list(APPEND _sources "${_output}/ops_${_bucket}.cpp")
-     endforeach()
-     add_custom_command(OUTPUT ${_sources}
--        COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" "${image}" "${_output}"
-+        COMMAND "${Python3_EXECUTABLE}" "${_iop_root}/tools/iop_aot.py" "${image}" "${_output}" ${_view_args}
-         DEPENDS "${image}" "${_iop_root}/tools/iop_aot.py"
-         VERBATIM)
-     add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})

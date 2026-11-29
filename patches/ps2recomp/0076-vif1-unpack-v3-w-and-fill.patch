@@ -1,3 +1,5 @@
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index c6219b42b7c785f875b05e58abac63d67153d301..3203b3a0480e6366a66cd685aa1e4550409de83d 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 @@ -602,11 +602,14 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)

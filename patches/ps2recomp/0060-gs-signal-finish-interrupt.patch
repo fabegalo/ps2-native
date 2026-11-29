@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+index 6eaafc79ff5263ed1a34fc87c121983448894c82..5741f2fc5f24a48866bcf944d15b294b5080cf45 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
-@@ -1433,6 +1433,7 @@ namespace
+@@ -1438,6 +1438,7 @@ namespace
          {
              ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, completedCause);
          }
@@ -8,6 +10,8 @@
  
          return 0;
      }
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index a27f7a73a13ec158f1c856ebaecf181e24cf14e7..6b8e61f097b1c317148658002e45037606860ff7 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1081,6 +1081,28 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
@@ -57,9 +61,11 @@
          break;
      }
      case GS_REG_LABEL:
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index d9d1e03e11e993cf2cc1aea67471f3cb999811e8..03706fc13d3f16bea541ef2598c0567512d82aac 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1494,6 +1494,9 @@ void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
+@@ -1583,6 +1583,9 @@ void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
      {
          ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
      }

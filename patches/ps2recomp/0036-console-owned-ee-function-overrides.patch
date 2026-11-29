@@ -1,12 +1,13 @@
 Keep native function overrides in the existing per-console EE executor.
 
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 4e72995989a20c1efe74fe9a2afd6d8e044e2605..8548d5bfd6559bdc4102c712f008f91e0cc42148 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
-@@ -273,6 +273,17 @@
- 
+@@ -278,6 +278,17 @@ public:
      EeScheduler(const EeScheduler &) = delete;
      EeScheduler &operator=(const EeScheduler &) = delete;
-+
+ 
 +    // Native bindings survive kernel-object reset and belong to this console instance.
 +    // Mutation occurs during preparation or on the EE executor.
 +    void setFunctionOverride(uint32_t address, PS2Runtime::RecompiledFunction function) {
@@ -17,10 +18,11 @@ Keep native function overrides in the existing per-console EE executor.
 +        if (found == m_functionOverrides.end()) return std::nullopt;
 +        return found->second;
 +    }
- 
++
      void reset(uint8_t *rdram, const R5900Context &mainContext);
      void run();
-@@ -403,6 +414,7 @@
+     void requestStop();
+@@ -410,6 +421,7 @@ private:
      void publishIdleDebugContext();
  
      PS2Runtime &m_runtime;
@@ -28,9 +30,11 @@ Keep native function overrides in the existing per-console EE executor.
      uint8_t *m_rdram = nullptr;
      std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
      std::unordered_map<int, GuestThread> m_threads;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 4d4c00c7ac57b8f2fc373b3a1aafa86338838f73..d9d1e03e11e993cf2cc1aea67471f3cb999811e8 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1101,7 +1101,7 @@
+@@ -1185,7 +1185,7 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
          return false;
      }
  
@@ -39,7 +43,7 @@ Keep native function overrides in the existing per-console EE executor.
      return true;
  }
  
-@@ -1112,6 +1112,8 @@
+@@ -1196,6 +1196,8 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
  
  bool PS2Runtime::hasFunction(uint32_t address) const
  {
@@ -48,7 +52,7 @@ Keep native function overrides in the existing per-console EE executor.
      uint32_t slot = 0u;
      return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
  }
-@@ -1140,14 +1142,10 @@
+@@ -1224,14 +1226,10 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
      pushDispatchPc(address);
  
      uint32_t slot = 0u;

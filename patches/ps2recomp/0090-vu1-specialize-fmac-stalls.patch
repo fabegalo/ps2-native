@@ -1,3 +1,5 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
+index 4f759ff53b494b87267ca0478dd1abd30972089c..07741da14a2f23580d5dbc92380f601a0b5d20e7 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
 @@ -9,7 +9,7 @@
@@ -9,7 +11,7 @@
  // GOW-Port (Linux): _vuTestPipes se llama desde otros archivos (VUops.h la declara extern). Con GCC/Clang una función
  // `inline` no se emite si su archivo no la usa: definición normal (con LTO se sigue integrando donde convenga).
  #undef __fi
-@@ -214,7 +214,12 @@
+@@ -214,7 +214,12 @@ __fi void _vuTestPipes(VURegs* VU)
  	}
  }
  
@@ -23,9 +25,11 @@
  {
  	u32 i = 0;
  
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+index 8c030b3eaadff90b94d77aa317b1de598ac0c4c6..659ea591f58536ef2a38f357747ab51a8535602f 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
-@@ -52,7 +52,18 @@
+@@ -52,7 +52,18 @@ namespace pcsx2vu1_aot_ops
      void _vuFlushAll(VURegs *VU);
  
  #include "VUflags.cpp"

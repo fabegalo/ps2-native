@@ -1,0 +1,331 @@
+Keep one SIO2 device and one memory card storage model: our SIO2 (host pads, console card, MagicGate)
+owns 0x1F8082xx and SIO2 DMA, so drop the unused upstream IopSio2 card attachment and its tests.
+
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index cc7f577bc45e5e849a6f3ff5bc277bc59fb95d69..ff07a7b24610816de2ca521bb1907dd5e5b6b48f 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -23,11 +23,6 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kDmaStart = 1u << 24u;
+         constexpr int kDmaSpu0Irq = 0x24;
+         constexpr int kDmaSpu1Irq = 0x28;
+-        constexpr uint32_t kDmaSio2InChcr = 0x1F801548u;
+-        constexpr uint32_t kDmaSio2OutChcr = 0x1F801558u;
+-        constexpr int kDmaSio2InIrq = 0x2C;
+-        constexpr int kDmaSio2OutIrq = 0x2D;
+-        constexpr uint64_t kSio2TransferCycles = 64u;
+ 
+         uint32_t alignUp(uint32_t value, uint32_t alignment)
+         {
+@@ -67,7 +62,6 @@ namespace ps2x::iop::detail
+         m_interruptMask = 0;
+         m_interruptControl = 1;
+         m_dmaStarts.clear();
+-        m_sio2.reset();
+         m_spu2.reset();
+         if (m_spu2Backend) m_spu2Backend->reset(m_ram.data(), RamSize, cycle);
+     }
+@@ -834,46 +828,6 @@ namespace ps2x::iop::detail
+         return result;
+     }
+ 
+-    bool IopMemory::attachMemoryCard(size_t port, const std::string &path)
+-    {
+-        m_sio2.card(port).attach(path);
+-        return true;
+-    }
+-
+-    void IopMemory::writeSio2(uint32_t address, uint32_t value)
+-    {
+-        m_sio2.write32(address, value);
+-        if (m_sio2.takeInterrupt())
+-            queueInterrupt(IopSio2::kIrq, kSio2TransferCycles);
+-    }
+-
+-    void IopMemory::runSio2Dma(uint32_t chcrAddress, uint32_t chcr)
+-    {
+-        if ((chcr & kDmaStart) == 0u)
+-            return;
+-        const uint32_t madrAddress = chcrAddress - 8u;
+-        const uint32_t bcr = readHardware32(chcrAddress - 4u);
+-        uint32_t madr = readHardware32(madrAddress) & 0x1FFFFFu;
+-        const size_t blockSize = static_cast<size_t>(bcr & 0xFFFFu) * 4u;
+-        const size_t size = blockSize * std::max<uint32_t>(bcr >> 16u, 1u);
+-        if (madr + size <= RamSize)
+-        {
+-            if (chcrAddress == kDmaSio2InChcr)
+-            {
+-                m_sio2.dmaIn(m_ram.data() + madr, size, blockSize);
+-            }
+-            else
+-            {
+-                m_sio2.dmaOut(m_ram.data() + madr, size);
+-                markOwned(madr, size);
+-            }
+-            madr += static_cast<uint32_t>(size);
+-        }
+-        m_hardware[madrAddress] = madr;
+-        m_hardware[chcrAddress] = chcr & ~kDmaStart;
+-        queueInterrupt(chcrAddress == kDmaSio2InChcr ? kDmaSio2InIrq : kDmaSio2OutIrq, std::max<uint64_t>(size / 4u, 64u));
+-    }
+-
+     uint32_t IopMemory::allocate(uint32_t size, uint32_t alignment, std::optional<uint32_t> fixed)
+     {
+         if (size > HeapLimit - HeapBase) return 0u;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index b706304eca741dbf5a0e1f509807d69abe7d4746..90000e2e6d0b354657eabd4e0c685765d24dd321 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -1,6 +1,5 @@
+ #pragma once
+ 
+-#include "iop_sio2.h"
+ #include "iop_spu2.h"
+ 
+ #include <deque>
+@@ -164,8 +163,6 @@ namespace ps2x::iop::detail
+         void mixSpu2(uint32_t frames, std::vector<int16_t> &out);
+         [[nodiscard]] uint32_t spu2FramesUntilBlock() const noexcept { return m_spu2.framesUntilBlock(); }
+         [[nodiscard]] IopSpu2 &spu2() noexcept { return m_spu2; }
+-        // Attaches a raw memory card image to a SIO2 port; a missing file is created blank on first access.
+-        bool attachMemoryCard(size_t port, const std::string &path);
+         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+ 
+         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+@@ -182,8 +179,6 @@ namespace ps2x::iop::detail
+         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
+         void writeHardware32(uint32_t address, uint32_t value);
+         void markOwned(uint32_t address, size_t size);
+-        void writeSio2(uint32_t address, uint32_t value);
+-        void runSio2Dma(uint32_t chcrAddress, uint32_t chcr);
+         void queueInterrupt(int irq, uint64_t delayCycles);
+         void writeSio2(uint8_t value);
+         void finishSio2Packet();
+@@ -231,8 +226,6 @@ namespace ps2x::iop::detail
+         uint32_t m_interruptMask = 0;
+         uint32_t m_interruptControl = 1;
+         std::deque<DmaStart> m_dmaStarts;
+-        // SIO2 data reads pop its FIFO, so the controller changes even on const reads.
+-        mutable IopSio2 m_sio2;
+         // IRQINFO and the STD data port change state on read.
+         mutable IopSpu2 m_spu2;
+     };
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 47334e63a27822fdce8cbe164b0b8f255cd07b3c..1ef10fee89b175e2fcdda5c91b243b465150e99a 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -133,7 +133,6 @@ namespace ps2x::iop::detail
+         {
+             aotOnly = false;
+             memory.reset(cycle);
+-            attachMemoryCard();
+             kernel.reset();
+             modules.clear();
+             aot.clear();
+@@ -203,15 +202,6 @@ namespace ps2x::iop::detail
+             schedulePendingDma();
+         }
+ 
+-        void attachMemoryCard()
+-        {
+-            // Slot 1 is a raw card image next to the folder the HLE memory card services use.
+-            const std::string root = host.hostPath(HostPathKind::MemoryCardRoot);
+-            if (root.empty())
+-                return;
+-            (void)memory.attachMemoryCard(0, root + ".ps2");
+-        }
+-
+         void serviceSpu2()
+         {
+             const auto events = memory.advanceSpu2();
+diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
+index 79d53cda83ed05ec291d81ca38e692dee34fcc42..01cb337933775304eb280366f8e5e5fcb1e70993 100644
+--- a/ps2xIOP/tests/iop_import_tests.cpp
++++ b/ps2xIOP/tests/iop_import_tests.cpp
+@@ -548,57 +548,6 @@ namespace
+         return reply;
+     }
+ 
+-    bool testSio2MemoryCard()
+-    {
+-        const std::filesystem::path image = std::filesystem::temp_directory_path() / "ps2x_sio2_test_card.ps2";
+-        std::error_code ec;
+-        std::filesystem::remove(image, ec);
+-
+-        IopMemory memory;
+-        memory.attachMemoryCard(0, image.string());
+-        if (!expect(!std::filesystem::exists(image), "the card image should not be created before SIO2 touches it"))
+-            return false;
+-
+-        const std::vector<uint8_t> probe = sio2Transfer(memory, {0x81, 0x11, 0, 0});
+-        bool irq17 = false;
+-        while (const auto start = memory.takeDmaStart())
+-            irq17 = irq17 || start->irq == 17;
+-        if (!expect(irq17, "starting a SIO2 transfer should raise IRQ 17") ||
+-            !expect(std::filesystem::file_size(image, ec) == 0x4000u * 528u, "a blank 8 MB card image with ECC should be created") ||
+-            !expect(probe[2] == 0x2B && probe[3] == 0x55, "probe should answer 0x2B and the terminator") ||
+-            !expect(memory.read32(0x1F80826Cu) == 0x1100u, "RECV1 should report a connected card"))
+-            return false;
+-
+-        const std::vector<uint8_t> specs = sio2Transfer(memory, {0x81, 0x26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+-        if (!expect(specs[3] == 0x00 && specs[4] == 0x02 && specs[5] == 0x10 && specs[8] == 0x40,
+-                    "specs should report 512-byte pages, 16-page blocks and 0x4000 pages") ||
+-            !expect(specs[11] == 0x52 && specs[12] == 0x55, "the spec checksum should XOR the eight spec bytes, then the terminator"))
+-            return false;
+-
+-        // Program page 3, then read it back: flash writes only clear bits.
+-        (void)sio2Transfer(memory, {0x81, 0x22, 3, 0, 0, 0, 3, 0, 0});
+-        std::vector<uint8_t> write = {0x81, 0x42, 4, 0x12, 0x34, 0x56, 0x78, 0, 0, 0};
+-        // Replies are as long as the request: two echo bytes, 0x00, 0x2B, the data, XOR and terminator.
+-        (void)sio2Transfer(memory, write);
+-        (void)sio2Transfer(memory, {0x81, 0x23, 3, 0, 0, 0, 3, 0, 0});
+-        const std::vector<uint8_t> read = sio2Transfer(memory, {0x81, 0x43, 4, 0, 0, 0, 0, 0, 0, 0});
+-        if (!expect(read[3] == 0x2B && read[4] == 0x12 && read[7] == 0x78 && read[9] == 0x55, "read data should return the programmed bytes") ||
+-            !expect(read[8] == (0x12 ^ 0x34 ^ 0x56 ^ 0x78), "read data should end with the XOR checksum"))
+-            return false;
+-
+-        // The write must survive reopening the image.
+-        IopMemory reopened;
+-        reopened.attachMemoryCard(0, image.string());
+-        (void)sio2Transfer(reopened, {0x81, 0x23, 3, 0, 0, 0, 3, 0, 0});
+-        const std::vector<uint8_t> persisted = sio2Transfer(reopened, {0x81, 0x43, 4, 0, 0, 0, 0, 0, 0, 0});
+-        (void)sio2Transfer(reopened, {0x81, 0x21, 0, 0, 0, 0, 0, 0, 0});
+-        (void)sio2Transfer(reopened, {0x81, 0x82, 0, 0});
+-        (void)sio2Transfer(reopened, {0x81, 0x23, 3, 0, 0, 0, 3, 0, 0});
+-        const std::vector<uint8_t> erased = sio2Transfer(reopened, {0x81, 0x43, 4, 0, 0, 0, 0, 0, 0, 0});
+-        std::filesystem::remove(image, ec);
+-        return expect(persisted[4] == 0x12, "programmed pages should persist in the image file") &&
+-               expect(erased[4] == 0xFF && erased[7] == 0xFF, "erasing block 0 should reset page 3 to 0xFF");
+-    }
+     // Server modules pull EE payloads (memory card writes) with sceSifGetOtherData.
+     bool testSifGetOtherData()
+     {
+@@ -664,116 +613,6 @@ namespace
+         return expect(cpu.gpr[7] == 0x44332211u, "an lwl/lwr pair should load the unaligned word");
+     }
+ 
+-    // IOP pad drivers (and sio2d's memory card path) expect a controller in port 1 to answer on SIO2.
+-    bool testSio2DualShock2()
+-    {
+-        IopMemory memory;
+-        const auto transfer = [&memory](uint32_t port, const std::vector<uint8_t> &command)
+-        {
+-            memory.write32(0x1F808200u, port | (static_cast<uint32_t>(command.size()) << 8u));
+-            memory.write32(0x1F808204u, 0u);
+-            for (const uint8_t value : command)
+-                memory.write8(0x1F808260u, value);
+-            memory.write32(0x1F808268u, 1u);
+-            std::vector<uint8_t> reply(command.size());
+-            for (uint8_t &value : reply)
+-                value = memory.read8(0x1F808264u);
+-            memory.write32(0x1F808280u, 1u);
+-            return reply;
+-        };
+-
+-        const std::vector<uint8_t> poll = transfer(0u, {0x01, 0x42, 0x00, 0x00, 0x00});
+-        if (!expect(poll == std::vector<uint8_t>{0xFF, 0x41, 0x5A, 0xFF, 0xFF}, "port 0 should answer a poll as a digital pad at rest") ||
+-            !expect(memory.read32(0x1F80826Cu) == 0x1100u, "RECV1 should report the port 0 controller as connected"))
+-            return false;
+-
+-        const std::vector<uint8_t> empty = transfer(1u, {0x01, 0x42, 0x00, 0x00, 0x00});
+-        if (!expect(empty[1] == 0xFF && memory.read32(0x1F80826Cu) == 0x2D100u, "port 1 should read as an empty socket"))
+-            return false;
+-
+-        // Enter config mode, switch to analog, leave: polls then carry the sticks at centre.
+-        (void)transfer(0u, {0x01, 0x43, 0x00, 0x01, 0x00});
+-        const std::vector<uint8_t> status = transfer(0u, {0x01, 0x45, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A});
+-        (void)transfer(0u, {0x01, 0x44, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00});
+-        (void)transfer(0u, {0x01, 0x43, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A});
+-        const std::vector<uint8_t> analog = transfer(0u, {0x01, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+-        return expect(status[1] == 0xF3 && status[3] == 0x03, "config mode should identify as 0xF3 and report a DualShock 2") &&
+-               expect(analog[1] == 0x73 && analog[5] == 0x7F && analog[8] == 0x7F, "analog polls should report centred sticks");
+-    }
+-
+-    // sio2man sends memory card packets by DMA through dmacman, so those calls must drive SIO2.
+-    bool testDmacmanDrivesSio2Dma()
+-    {
+-        const std::filesystem::path image = std::filesystem::temp_directory_path() / "ps2x_dmacman_test_card.ps2";
+-        std::error_code ec;
+-        std::filesystem::remove(image, ec);
+-
+-        IopMemory memory;
+-        IopDmacman dmacman(memory);
+-        memory.attachMemoryCard(0, image.string());
+-
+-        constexpr uint32_t kStack = 0x1000u;
+-        constexpr uint32_t kSendBuffer = 0x17000u;
+-        constexpr uint32_t kReplyBuffer = 0x17630u;
+-        constexpr uint32_t kChannelSio2In = 11u;
+-        constexpr uint32_t kChannelSio2Out = 12u;
+-        const auto call = [&](uint16_t ordinal, uint32_t a0, uint32_t a1 = 0u, uint32_t a2 = 0u, uint32_t a3 = 0u)
+-        {
+-            IopCpuState cpu{};
+-            cpu.gpr[4] = a0;
+-            cpu.gpr[5] = a1;
+-            cpu.gpr[6] = a2;
+-            cpu.gpr[7] = a3;
+-            cpu.gpr[29] = kStack;
+-            const bool handled = dmacman.dispatchImport(ordinal, cpu);
+-            return handled ? cpu.gpr[2] : 0xDEADBEEFu;
+-        };
+-
+-        (void)call(33u, kChannelSio2In, 3u);
+-        (void)call(34u, kChannelSio2In);
+-        (void)call(34u, kChannelSio2Out);
+-        if (!expect(memory.read32(0x1F801570u) == 0x008B0000u, "DPCR2 should hold SIO2in priority 3 and both SIO2 enable bits"))
+-            return false;
+-
+-        // One probe packet: port 0, four bytes, sent as one four-byte DMA block each way.
+-        memory.write32(0x1F808200u, 4u << 8u);
+-        const uint8_t probe[4] = {0x81, 0x11, 0x00, 0x00};
+-        (void)memory.writeRam(kSendBuffer, probe, sizeof(probe));
+-
+-        memory.write32(kStack + 16u, 1u); // direction: from memory
+-        if (!expect(call(28u, kChannelSio2In, kSendBuffer, 1u, 1u) == 1u, "sceSetSliceDMA should accept SIO2in"))
+-            return false;
+-        if (!expect(memory.read32(0x1F801540u) == kSendBuffer && memory.read32(0x1F801544u) == 0x10001u &&
+-                        memory.read32(0x1F801548u) == 0x201u,
+-                    "sceSetSliceDMA should program MADR, BCR and CHCR without starting the channel") ||
+-            !expect(!std::filesystem::exists(image), "no SIO2 byte should move before sceStartDMA"))
+-            return false;
+-        (void)call(32u, kChannelSio2In);
+-
+-        memory.write32(kStack + 16u, 0u); // direction: to memory
+-        (void)call(28u, kChannelSio2Out, kReplyBuffer, 1u, 1u);
+-        (void)call(32u, kChannelSio2Out);
+-
+-        uint8_t reply[4] = {};
+-        (void)memory.readRam(kReplyBuffer, reply, sizeof(reply));
+-        bool sio2InIrq = false;
+-        bool sio2OutIrq = false;
+-        while (const auto start = memory.takeDmaStart())
+-        {
+-            sio2InIrq = sio2InIrq || start->irq == 0x2C;
+-            sio2OutIrq = sio2OutIrq || start->irq == 0x2D;
+-        }
+-        const bool created = std::filesystem::exists(image);
+-        std::filesystem::remove(image, ec);
+-        return expect(created, "the DMA-fed probe should reach the memory card") &&
+-               expect(reply[2] == 0x2B && reply[3] == 0x55, "the SIO2out DMA should deliver the probe reply to IOP RAM") &&
+-               expect((memory.read32(0x1F801548u) & 0x01000000u) == 0u && (memory.read32(0x1F801558u) & 0x01000000u) == 0u,
+-                      "finished channels should clear their CHCR start bit") &&
+-               expect(sio2InIrq && sio2OutIrq, "both SIO2 DMA channels should raise their completion interrupts") &&
+-               expect(call(9u, kChannelSio2Out) == memory.read32(0x1F801558u), "dmac_ch_get_chcr should read the channel register") &&
+-               expect(call(28u, 6u, kSendBuffer, 1u, 1u) == 0u, "sceSetSliceDMA must reject the OTC channel");
+-    }
+-
+     // Module entries get (argc, argv): CRI ADX reads "spucore=1" from argv and otherwise streams on
+     // core 0, where its looping block transfer then blocks every voice transfer on that DMA channel.
+     bool testModuleStartArgumentsBuildArgv()
+@@ -878,9 +717,9 @@ namespace
+ int main()
+ {
+     if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdSearchFile() ||
+-        !testTimrmanPeriodicCallback() || !testSio2MemoryCard() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
++        !testTimrmanPeriodicCallback() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
+         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||
+-        !testDmacmanDrivesSio2Dma() || !testSio2DualShock2() || !testSifGetOtherData() || !testUnalignedLoadPair() ||
++        !testSifGetOtherData() || !testUnalignedLoadPair() ||
+         !testRpcServerKeepsItsThreadPriority() || !testModuleStartArgumentsBuildArgv() ||
+         !testPrintfAndSprintfExpandArguments() || !testLookCtypeTableClassifiesCharacters())
+         return 1;

@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 439c2ad09c597f5dc26922016f9d1ad0d82b0f1c..8bf06987b07743859f1c56959b0a064e9c67b252 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -306,6 +306,9 @@
+@@ -318,6 +318,9 @@ public:
      // Hardware register interface
      bool writeIORegister(uint32_t address, uint32_t value);
      uint32_t readIORegister(uint32_t address);
@@ -10,37 +12,11 @@
  
      // EE timers advance from the scheduler's emulated EE-cycle clock. The
      // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
---- a/ps2xRuntime/src/lib/ps2_memory.cpp
-+++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1208,6 +1208,12 @@
-         {
-             m_ioRegisters[address] = value;
-         }
-+        return true;
-+    }
-+
-+    if (address == 0x1000F000u) // INTC_STAT: write one to clear
-+    {
-+        m_ioRegisters[address] = (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u) & ~value;
-         return true;
-     }
- 
-@@ -2316,6 +2322,12 @@
-     return progressed;
- }
- 
-+void PS2Memory::raiseIntcStatus(uint32_t cause)
-+{
-+    if (cause < 15u)
-+        m_ioRegisters[0x1000F000u] = (m_ioRegisters.count(0x1000F000u) ? m_ioRegisters[0x1000F000u] : 0u) | (1u << cause);
-+}
-+
- uint32_t PS2Memory::readIORegister(uint32_t address)
- {
-     if (address == 0x1000F520u)
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index fafd57bfd8262ca6eb28c814481452f69e47cb47..3a895f5ea2f8373591163c0e995909d98e9458c7 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1472,8 +1472,12 @@
+@@ -1500,8 +1500,12 @@ uint32_t EeScheduler::invocationStackTop()
      {
          return existing->second;
      }
@@ -54,7 +30,7 @@
      if (top == 0u)
      {
          throw std::runtime_error("EE invocation stack space exhausted");
-@@ -1557,6 +1561,8 @@
+@@ -1585,6 +1589,8 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -63,3 +39,33 @@
      const uint32_t mask = dmac ? m_enabledDmacMask : m_enabledIntcMask;
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index caf70fe04f7719edf81d907bad1111f74b12c748..defef18229ea093595676afc6426e39eac52d409 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -1232,6 +1232,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+         return true;
+     }
+ 
++    if (address == 0x1000F000u) // INTC_STAT: write one to clear
++    {
++        m_ioRegisters[address] = (m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u) & ~value;
++        return true;
++    }
++
+     if (address == 0x1000E010u)
+     {
+         const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
+@@ -2675,6 +2681,12 @@ int PS2Memory::pollDmaRegisters()
+     return progressed;
+ }
+ 
++void PS2Memory::raiseIntcStatus(uint32_t cause)
++{
++    if (cause < 15u)
++        m_ioRegisters[0x1000F000u] = (m_ioRegisters.count(0x1000F000u) ? m_ioRegisters[0x1000F000u] : 0u) | (1u << cause);
++}
++
+ uint32_t PS2Memory::readIORegister(uint32_t address)
+ {
+     if (address == 0x1000F520u)

@@ -2,9 +2,11 @@ Maintainer-approved IOP USB HLE: disconnected bus, guest LDD registration, expli
 No original driver or OHCI code copied; public API/ABI reference:
 https://github.com/ps2dev/ps2sdk/blob/master/iop/usb/usbd/include/usbd.h
 
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index 660c9b87df562b4a45438bedc6878005c1dae8ce..492bd5b558919385288c2a270d857e5612910048 100644
 --- a/ps2xIOP/CMakeLists.txt
 +++ b/ps2xIOP/CMakeLists.txt
-@@ -24,6 +24,7 @@
+@@ -28,6 +28,7 @@ add_library(ps2_iop STATIC
      src/emulator/imports/iop_sysclib.cpp
      src/emulator/imports/iop_sysmem.cpp
      src/emulator/imports/iop_timrman.cpp
@@ -12,102 +14,9 @@ https://github.com/ps2dev/ps2sdk/blob/master/iop/usb/usbd/include/usbd.h
      src/emulator/imports/iop_vblank.cpp
      src/modules/dbcman.cpp
      src/modules/libsd.cpp
---- a/ps2xIOP/src/iop_subsystem.cpp
-+++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -45,6 +45,8 @@
- 
-         void rebuildRoutes()
-         {
-+            constexpr std::string_view usbAliases[] = {"usbd"};
-+            emulator.setUsbDisconnectedMode(moduleManager.isLoaded(usbAliases));
-             routes.clear();
-             lastError.clear();
-             for (const auto &service : coreServices)
-@@ -75,6 +77,8 @@
-             message += hle ? "' physical IRX unavailable; using registered HLE provider"
-                            : "' no HLE provider accepted the module; physical IRX was not loaded";
-             loadOutcomes.push_back(message);
-+            if (hle && ps2PathLeafKey(path) == "usbd")
-+                message = "[IOP:HLE] usbd: disconnected USB bus; guest device-driver RPC remains original";
-             host.log(hle ? LogLevel::Info : LogLevel::Warning, message);
-         }
- 
-@@ -120,7 +124,8 @@
-         if (!parsed)
-             return {true, -1, -1};
- 
--        if (parsed.device != Ps2PathDevice::Rom0)
-+        // Maintainer-approved USB HLE exposes an empty bus; device drivers remain original IRX.
-+        if (parsed.device != Ps2PathDevice::Rom0 && ps2PathLeafKey(path) != "usbd")
-         {
-             ModuleLoadResult physical = m_impl->emulator.loadModule(path, arguments, argumentSize);
-             if (physical.moduleId > 0)
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -15,6 +15,7 @@
- #include "imports/iop_sysmem.h"
- #include "imports/iop_timrman.h"
- #include "imports/iop_vblank.h"
-+#include "imports/iop_usbd.h"
- #include "iop_emulator_const.h"
- 
- #include <algorithm>
-@@ -106,6 +107,7 @@
-               intrman(memory),
-               timrman(),
-               ioman(memory),
-+              usbd(memory),
-               cpuCore(memory),
-               imports(memory),
-               loadcore(memory, imports)
-@@ -124,6 +126,7 @@
-             intrman.reset();
-             timrman.reset();
-             ioman.reset();
-+            usbd.setActive(false);
-             pendingDmaInterrupts.clear();
-             pendingGuestCallbacks.clear();
-             nextModuleId = 1;
-@@ -244,6 +247,9 @@
-             {
-                 cpu.gpr[2] = value;
-             };
-+
-+            if (iequals(call.library, "usbd") && usbd.dispatchImport(call.ordinal, cpu))
-+                return ImportDisposition::Handled;
- 
-             if (iequals(call.library, "sysmem") && sysmem.dispatchImport(call.ordinal, cpu))
-                 return ImportDisposition::Handled;
-@@ -698,6 +704,7 @@
-         IopIntrman intrman;
-         IopTimrman timrman;
-         IopIoman ioman;
-+        IopUsbd usbd;
-         IopCpuCore cpuCore;
-         IopImportRegistry imports;
-         IopLoadcore loadcore;
-@@ -726,6 +733,11 @@
- 
-     IopEmulator::~IopEmulator() = default;
- 
-+    void IopEmulator::setUsbDisconnectedMode(bool active)
-+    {
-+        m_impl->usbd.setActive(active);
-+    }
-+
-     void IopEmulator::reset()
-     {
-         m_impl->reset();
---- a/ps2xIOP/src/emulator/iop_emulator.h
-+++ b/ps2xIOP/src/emulator/iop_emulator.h
-@@ -21,6 +21,7 @@
-         IopEmulator &operator=(const IopEmulator &) = delete;
- 
-         void reset();
-+        void setUsbDisconnectedMode(bool active);
-         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
-         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
-         [[nodiscard]] bool stopModule(int32_t moduleId, int32_t *result);
+diff --git a/ps2xIOP/src/emulator/imports/iop_usbd.cpp b/ps2xIOP/src/emulator/imports/iop_usbd.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bdeb0dd91bc3e00ddbb7e66490f4b9af4d0f2e59
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/imports/iop_usbd.cpp
 @@ -0,0 +1,89 @@
@@ -200,6 +109,9 @@ https://github.com/ps2dev/ps2sdk/blob/master/iop/usb/usbd/include/usbd.h
 +        }
 +    }
 +}
+diff --git a/ps2xIOP/src/emulator/imports/iop_usbd.h b/ps2xIOP/src/emulator/imports/iop_usbd.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e5b501e6f8efabf27d8d174f4a479fddd402d0e
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/imports/iop_usbd.h
 @@ -0,0 +1,24 @@
@@ -227,3 +139,105 @@ https://github.com/ps2dev/ps2sdk/blob/master/iop/usb/usbd/include/usbd.h
 +        std::vector<uint32_t> m_drivers;
 +    };
 +}
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 0baa4cadfeb28a221c059ff3c8f6486dcf60bab6..09592cc2699ab292168cb38c0ee83c89968cded7 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -16,6 +16,7 @@
+ #include "imports/iop_sysmem.h"
+ #include "imports/iop_timrman.h"
+ #include "imports/iop_vblank.h"
++#include "imports/iop_usbd.h"
+ #include "iop_emulator_const.h"
+ 
+ #include <algorithm>
+@@ -111,6 +112,7 @@ namespace ps2x::iop::detail
+               dmacman(memory),
+               timrman(),
+               ioman(memory),
++              usbd(memory),
+               cpuCore(memory),
+               imports(memory),
+               loadcore(memory, imports)
+@@ -130,6 +132,7 @@ namespace ps2x::iop::detail
+             intrman.reset();
+             timrman.reset();
+             ioman.reset();
++            usbd.setActive(false);
+             pendingDmaInterrupts.clear();
+             earliestDmaInterrupt = UINT64_MAX;
+             pendingGuestCallbacks.clear();
+@@ -267,6 +270,9 @@ namespace ps2x::iop::detail
+                 cpu.gpr[2] = value;
+             };
+ 
++            if (iequals(call.library, "usbd") && usbd.dispatchImport(call.ordinal, cpu))
++                return ImportDisposition::Handled;
++
+             if (iequals(call.library, "sysmem") && sysmem.dispatchImport(call.ordinal, cpu))
+                 return ImportDisposition::Handled;
+ 
+@@ -866,6 +872,7 @@ namespace ps2x::iop::detail
+         IopDmacman dmacman;
+         IopTimrman timrman;
+         IopIoman ioman;
++        IopUsbd usbd;
+         IopCpuCore cpuCore;
+         IopImportRegistry imports;
+         IopLoadcore loadcore;
+@@ -897,6 +904,11 @@ namespace ps2x::iop::detail
+ 
+     IopEmulator::~IopEmulator() = default;
+ 
++    void IopEmulator::setUsbDisconnectedMode(bool active)
++    {
++        m_impl->usbd.setActive(active);
++    }
++
+     void IopEmulator::reset()
+     {
+         m_impl->reset();
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index d016e0eeb965af1e4d162d12d679e52ad301f76a..b66f4fb2b20e4cc490afaa035951beb6a8c2661b 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -21,6 +21,7 @@ namespace ps2x::iop::detail
+         IopEmulator &operator=(const IopEmulator &) = delete;
+ 
+         void reset();
++        void setUsbDisconnectedMode(bool active);
+         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
+         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
+         [[nodiscard]] bool stopModule(int32_t moduleId, int32_t *result);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 58ae756250a27c1452fc65d5ca1a0cb9a147575b..299d4225357ced4835cfaac4faf11284e8030d90 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -45,6 +45,8 @@ namespace ps2x::iop
+ 
+         void rebuildRoutes()
+         {
++            constexpr std::string_view usbAliases[] = {"usbd"};
++            emulator.setUsbDisconnectedMode(moduleManager.isLoaded(usbAliases));
+             routes.clear();
+             lastError.clear();
+             for (const auto &service : coreServices)
+@@ -75,6 +77,8 @@ namespace ps2x::iop
+             message += hle ? "' physical IRX unavailable; using registered HLE provider"
+                            : "' no HLE provider accepted the module; physical IRX was not loaded";
+             loadOutcomes.push_back(message);
++            if (hle && ps2PathLeafKey(path) == "usbd")
++                message = "[IOP:HLE] usbd: disconnected USB bus; guest device-driver RPC remains original";
+             host.log(hle ? LogLevel::Info : LogLevel::Warning, message);
+         }
+ 
+@@ -120,7 +124,8 @@ namespace ps2x::iop
+         if (!parsed)
+             return {true, -1, -1};
+ 
+-        if (parsed.device != Ps2PathDevice::Rom0)
++        // Maintainer-approved USB HLE exposes an empty bus; device drivers remain original IRX.
++        if (parsed.device != Ps2PathDevice::Rom0 && ps2PathLeafKey(path) != "usbd")
+         {
+             ModuleLoadResult physical = m_impl->emulator.loadModule(path, arguments, argumentSize);
+             if (physical.moduleId > 0)

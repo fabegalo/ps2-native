@@ -1,6 +1,8 @@
 Restore existing bounded SIF register traces behind PS2N_DEVICE_TRACE, including the caller condition register.
 No register behavior or default logging change; retain the existing 128-read/write limits.
 
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index a93d083bd5fa62317017d1543bbf5e68b2652067..dc254160def924794fccdf926a26fc082038175d 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 @@ -7,6 +7,7 @@
@@ -11,7 +13,7 @@ No register behavior or default logging change; retain the existing 128-read/wri
  #include <limits>
  #include <vector>
  
-@@ -93,6 +94,8 @@
+@@ -93,6 +94,8 @@ namespace ps2_stubs
  
          bool shouldTraceSifReg(uint32_t reg)
          {
@@ -20,7 +22,7 @@ No register behavior or default logging change; retain the existing 128-read/wri
              switch (reg)
              {
              case 0x2u:
-@@ -482,15 +485,14 @@
+@@ -482,15 +485,14 @@ namespace ps2_stubs
          }
          if (shouldLog)
          {
@@ -37,7 +39,7 @@ No register behavior or default logging change; retain the existing 128-read/wri
          }
          setReturnU32(ctx, value);
      }
-@@ -779,7 +781,6 @@
+@@ -787,7 +789,6 @@ namespace ps2_stubs
          }
          if (shouldLog)
          {
@@ -45,7 +47,7 @@ No register behavior or default logging change; retain the existing 128-read/wri
                  auto flags = std::cerr.flags();
                  std::cerr << "[sceSifSetReg] reg=0x" << std::hex << reg
                            << " prev=0x" << prev
-@@ -788,7 +789,6 @@
+@@ -796,7 +797,6 @@ namespace ps2_stubs
                            << " ra=0x" << (ctx ? getRegU32(ctx, 31) : 0u)
                            << std::dec << std::endl;
                  std::cerr.flags(flags);

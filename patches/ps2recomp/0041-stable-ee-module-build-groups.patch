@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/cmake/PS2EEAot.cmake b/ps2xRuntime/cmake/PS2EEAot.cmake
+index a6191766f33c452eff3a33371fcde0f96f5c0e9b..4cfd2f1aa13ec60603aa3fe3571ea0b8a2550829 100644
 --- a/ps2xRuntime/cmake/PS2EEAot.cmake
 +++ b/ps2xRuntime/cmake/PS2EEAot.cmake
-@@ -8,7 +8,19 @@
+@@ -8,7 +8,19 @@ function(ps2x_add_ee_aot_module target generated)
      add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})
      target_include_directories(${target} PRIVATE "${generated}")
      target_link_libraries(${target} PRIVATE ps2_runtime)

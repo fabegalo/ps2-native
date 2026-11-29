@@ -1,0 +1,21 @@
+Present the GS picture at 4:3 whatever the framebuffer width: the CRTC stretches any width across the
+whole display, so pixels are not square.
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 6bd0bd5fabcfa4040c050c3d8f35c99e339e76bf..837937a8f0dd9c3f2b555da7848e30eeba8c1861 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2654,9 +2654,10 @@ void PS2Runtime::run()
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
+-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
+-        const float dstWidth = srcWidth * scale;
+-        const float dstHeight = srcHeight * scale;
++        // The CRTC scans any framebuffer width across the whole 4:3 picture
++        // (MAGH stretches 512-pixel frames), so pixels are not square.
++        const float dstHeight = std::min(screenHeight, screenWidth * 3.0f / 4.0f);
++        const float dstWidth = dstHeight * 4.0f / 3.0f;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,

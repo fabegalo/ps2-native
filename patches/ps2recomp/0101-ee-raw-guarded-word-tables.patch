@@ -2,9 +2,11 @@ Prepare proven, bounds-checked word-table destinations in flat EE images.
 Reuse the existing offline decoder and entry-point queue; validate the complete table before adding code.
 No runtime decoder or title-specific addresses are introduced.
 
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 3b91d0c9c55ec0984576af0f1ed8290c552f528f..92ff30f3f6e960ab8710e6fc829b49bef0498696 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -23,6 +23,7 @@
+@@ -24,6 +24,7 @@
  #include <fstream>
  #include <sstream>
  #include <algorithm>
@@ -12,7 +14,7 @@ No runtime decoder or title-specific addresses are introduced.
  #include <cstring>
  
  namespace
-@@ -2334,6 +2335,42 @@
+@@ -2612,6 +2613,42 @@ namespace ps2recomp
              }
          };
          R5900Decoder decoder;
@@ -55,7 +57,7 @@ No runtime decoder or title-specific addresses are introduced.
          while (!pending.empty())
          {
              uint32_t pc = pending.back(); pending.pop_back();
-@@ -2358,6 +2395,8 @@
+@@ -2636,6 +2673,8 @@ namespace ps2recomp
                      }
                      else
                      {
@@ -64,7 +66,7 @@ No runtime decoder or title-specific addresses are introduced.
                          if (inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL)
                              enqueue(decoder.getJumpTarget(inst), true);
                          if (inst.opcode == OPCODE_JAL ||
-@@ -2372,7 +2411,7 @@
+@@ -2650,7 +2689,7 @@ namespace ps2recomp
              }
          }
          // No section metadata exists in a flat image. Translate only reachable code;

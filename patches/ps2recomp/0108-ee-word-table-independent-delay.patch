@@ -2,9 +2,11 @@ Discover bounds-checked word tables whose BEQZ delay slot is an unrelated ALU in
 (the table base is built after it); the slot must write none of the switch registers.
 All cases are then translated at once instead of one entry-point learning round each.
 
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 92ff30f3f6e960ab8710e6fc829b49bef0498696..adad61fba0d21b3ceaffb2a78d4e1dcd168cda55 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2335,15 +2335,20 @@ namespace ps2recomp
+@@ -2613,15 +2613,20 @@ namespace ps2recomp
              }
          };
          R5900Decoder decoder;
@@ -32,7 +34,7 @@ All cases are then translated at once instead of one entry-point learning round 
              }
              const auto& bound = pattern[0]; const auto& guard = pattern[1];
              const auto& high = pattern[2]; const auto& shift = pattern[3];
-@@ -2361,8 +2366,30 @@ namespace ps2recomp
+@@ -2639,8 +2644,30 @@ namespace ps2recomp
                  load.opcode != OPCODE_LW || load.rs != sum.rd || !load.rt ||
                  jump.opcode != OPCODE_SPECIAL || jump.function != SPECIAL_JR || jump.rs != load.rt)
                  return;
@@ -64,7 +66,7 @@ All cases are then translated at once instead of one entry-point learning round 
              const int64_t table = (uint32_t(high.immediate) << 16) + int64_t(int16_t(low.immediate)) + int16_t(load.immediate);
              const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
              if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
-@@ -2371,6 +2398,10 @@ namespace ps2recomp
+@@ -2649,6 +2676,10 @@ namespace ps2recomp
              for (uint32_t i = 0; i < bound.immediate; ++i)
                  enqueue(readWord(uint32_t(table) + i * 4u), true);
          };

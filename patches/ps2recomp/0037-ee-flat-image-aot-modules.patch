@@ -1,6 +1,47 @@
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index 1bdf0f612b7129cbbc08b0d356dfc83040e584ef..7e8bacba071e193f6f05ca35b213df2f0df9f902 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -68,6 +68,9 @@ namespace ps2recomp
+         std::unordered_map<uint32_t, std::vector<uint32_t>> m_resumeEntryTargetsByOwner;
+         const std::vector<Section>& m_sections;
+         BootstrapInfo m_bootstrapInfo;
++        std::string m_moduleIdentity;
++        uint32_t m_moduleBase = 0;
++        std::string instructionGuard(const Instruction& instruction) const;
+         bool m_emitInstructionComments = true;
+         RecompilerReporter *m_reporter = nullptr;
+         std::string m_currentFunctionName;
+diff --git a/ps2xRecomp/include/ps2recomp/elf_parser.h b/ps2xRecomp/include/ps2recomp/elf_parser.h
+index 10f9e4ce8999c6efc59b72a2481e1dc292d047b1..2cf91de772d7a95e2d05672827b1353503bf1434 100644
+--- a/ps2xRecomp/include/ps2recomp/elf_parser.h
++++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
+@@ -23,6 +23,11 @@ namespace ps2recomp
+                 ~ElfParser();
+ 
+                 bool parse();
++                bool parseRaw(uint32_t base, uint32_t entry, const std::unordered_set<uint32_t>& extraEntries);
++                bool rawInstructionReachable(uint32_t address) const {
++                    return m_rawReachable.empty() || (address >= m_rawBase &&
++                        (address - m_rawBase) / 4 < m_rawReachable.size() && m_rawReachable[(address - m_rawBase) / 4]);
++                }
+ 
+                 bool loadGhidraFunctionMap(const std::string &mapPath);
+                 std::vector<Function> extractFunctions() const;
+@@ -42,6 +47,8 @@ namespace ps2recomp
+                 void debugAddress(uint32_t address) const;
+ 
+         private:
++                uint32_t m_rawBase = 0;
++                std::vector<uint8_t> m_rawReachable;
+                 std::string m_filePath;
+                 std::unique_ptr<ELFIO::elfio> m_elf;
+ 
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index 9bd687df8867febd20edda7ccb5563e0f0527127..50f0069b92ddaf4ce4689eff6f58a1c7f25227a4 100644
 --- a/ps2xRecomp/include/ps2recomp/types.h
 +++ b/ps2xRecomp/include/ps2recomp/types.h
-@@ -178,6 +178,10 @@
+@@ -178,6 +178,10 @@ namespace ps2recomp
          std::string inputPath;
          std::string outputPath;
          std::string ghidraMapPath;
@@ -11,9 +52,59 @@
          bool singleFileOutput = false;
          bool lowMemoryMode = false;
          uint32_t outputWorkerThreads = 0;
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index 68b09847551dca0b444b377560842a310da7645b..e4d429c8afdc1e973a0266dcc1225db704699d61 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -32,6 +32,25 @@
+ 
+ namespace ps2recomp
+ {
++    std::string CodeGenerator::instructionGuard(const Instruction& instruction) const
++    {
++        if (m_moduleIdentity.empty()) return {};
++        // The original image is authoritative even when decoding applied a configured patch.
++        for (const auto& section : m_sections)
++            if (section.data && instruction.address >= section.address &&
++                uint64_t(instruction.address) + 4u <= uint64_t(section.address) + section.size)
++            {
++                const auto* p = section.data + instruction.address - section.address;
++                const uint32_t word = uint32_t(p[0]) | uint32_t(p[1]) << 8 |
++                                      uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
++                std::ostringstream code;
++                code << "ps2CheckEeAotInstruction(rdram, 0x" << std::hex << instruction.address
++                     << "u, 0x" << word << "u);\n";
++                return code.str();
++            }
++        throw std::runtime_error("EE module instruction is outside its image");
++    }
++
+     const std::unordered_set<std::string> kKeywords = {
+         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool",
+         "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class",
+@@ -267,7 +286,16 @@ namespace ps2recomp
+         const Function &function, const std::vector<Instruction> &instructions, const std::vector<Function> *allFunctions)
+     {
+         ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter);
+-        return analyzer.analyze(function, instructions, allFunctions);
++        auto result = analyzer.analyze(function, instructions, allFunctions);
++        if (!m_moduleIdentity.empty())
++        {
++            std::unordered_set<uint32_t> decoded;
++            for (const auto& inst : instructions) decoded.insert(inst.address);
++            for (auto it = result.entryPoints.begin(); it != result.entryPoints.end();)
++                if (!decoded.contains(*it)) it = result.entryPoints.erase(it);
++                else ++it;
++        }
++        return result;
+     }
+ 
+     std::string ps2recomp::CodeGenerator::generateFunction(
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index 97dc2ddb40a1a37944f8fc721af18be02724a9ea..ec3bef891ef1ccf98a0e2dd5695002e9ede31e59 100644
 --- a/ps2xRecomp/src/lib/config_manager.cpp
 +++ b/ps2xRecomp/src/lib/config_manager.cpp
-@@ -40,6 +40,22 @@
+@@ -40,6 +40,22 @@ namespace ps2recomp
              config.inputPath = toml::find<std::string>(general, "input");
              config.ghidraMapPath = toml::find_or<std::string>(general, "ghidra_output", "");
              config.outputPath = toml::find<std::string>(general, "output");
@@ -36,7 +127,7 @@
              config.singleFileOutput = toml::find_or<bool>(general, "single_file_output", false);
              config.lowMemoryMode = toml::find_or<bool>(general, "low_memory_mode", config.lowMemoryMode);
              const int64_t configuredOutputWorkers = toml::find_or<int64_t>(
-@@ -298,6 +314,14 @@
+@@ -298,6 +314,14 @@ namespace ps2recomp
          general["skip"] = config.skipFunctions;
          general["stubs"] = config.stubImplementations;
          general["entry_points"] = config.entryPointHints;
@@ -51,29 +142,37 @@
          data["general"] = general;
  
          if (!config.mmioByInstructionAddress.empty())
---- a/ps2xRecomp/include/ps2recomp/elf_parser.h
-+++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
-@@ -23,6 +23,11 @@
-                 ~ElfParser();
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index d1e68cbb92dc3e9a10036d8a5e617b4b40a883b6..aab10e4261f73f054943fdbe2103cc9b7f7d2b9e 100644
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -44,7 +44,7 @@ namespace ps2recomp
  
-                 bool parse();
-+                bool parseRaw(uint32_t base, uint32_t entry, const std::unordered_set<uint32_t>& extraEntries);
-+                bool rawInstructionReachable(uint32_t address) const {
-+                    return m_rawReachable.empty() || (address >= m_rawBase &&
-+                        (address - m_rawBase) / 4 < m_rawReachable.size() && m_rawReachable[(address - m_rawBase) / 4]);
-+                }
+     bool ControlFlowEmitter::hasRealDelaySlot() const
+     {
+-        return !m_delaySlotOverride.empty() || !isGuestNop(m_delaySlot);
++        return !m_gen.m_moduleIdentity.empty() || !m_delaySlotOverride.empty() || !isGuestNop(m_delaySlot);
+     }
  
-                 bool loadGhidraFunctionMap(const std::string &mapPath);
-                 std::vector<Function> extractFunctions() const;
-@@ -42,6 +47,8 @@
-                 void debugAddress(uint32_t address) const;
+     bool ControlFlowEmitter::isCallLikeEdge() const
+@@ -120,6 +120,7 @@ namespace ps2recomp
+             code += " (Delay Slot)\n";
+         }
  
-         private:
-+                uint32_t m_rawBase = 0;
-+                std::vector<uint8_t> m_rawReachable;
-                 std::string m_filePath;
-                 std::unique_ptr<ELFIO::elfio> m_elf;
++        code += m_gen.instructionGuard(m_delaySlot);
+         code += m_gen.translateInstruction(m_delaySlot);
+         return code;
+     }
+@@ -209,6 +210,7 @@ namespace ps2recomp
  
+     bool ControlFlowEmitter::emitDirectFunctionJumpIfAvailable(uint32_t target, StaticBranchKind kind, std::string_view indent)
+     {
++        if (!m_gen.m_moduleIdentity.empty()) return false;
+         if (kind != StaticBranchKind::Jump)
+         {
+             return false;
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 565ccfe8ea9440bd6635418c587b9897b7169365..6029df52ab3f3bbe0185a35553a4140040abc476 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
 @@ -1,4 +1,5 @@
@@ -82,7 +181,7 @@
  #include "ps2recomp/instructions.h"
  #include "ps2recomp/recompiler_reporter.h"
  #include "ps2recomp/types.h"
-@@ -2278,6 +2279,107 @@
+@@ -2556,6 +2557,107 @@ namespace ps2recomp
  
      ElfParser::~ElfParser() = default;
  
@@ -190,136 +289,11 @@
      bool ElfParser::parse()
      {
          if (!m_elf->load(m_filePath))
---- a/ps2xRecomp/include/ps2recomp/code_generator.h
-+++ b/ps2xRecomp/include/ps2recomp/code_generator.h
-@@ -68,6 +68,9 @@
-         std::unordered_map<uint32_t, std::vector<uint32_t>> m_resumeEntryTargetsByOwner;
-         const std::vector<Section>& m_sections;
-         BootstrapInfo m_bootstrapInfo;
-+        std::string m_moduleIdentity;
-+        uint32_t m_moduleBase = 0;
-+        std::string instructionGuard(const Instruction& instruction) const;
-         bool m_emitInstructionComments = true;
-         RecompilerReporter *m_reporter = nullptr;
-         std::string m_currentFunctionName;
---- a/ps2xRecomp/src/lib/code_generator.cpp
-+++ b/ps2xRecomp/src/lib/code_generator.cpp
-@@ -32,6 +32,25 @@
- 
- namespace ps2recomp
- {
-+    std::string CodeGenerator::instructionGuard(const Instruction& instruction) const
-+    {
-+        if (m_moduleIdentity.empty()) return {};
-+        // The original image is authoritative even when decoding applied a configured patch.
-+        for (const auto& section : m_sections)
-+            if (section.data && instruction.address >= section.address &&
-+                uint64_t(instruction.address) + 4u <= uint64_t(section.address) + section.size)
-+            {
-+                const auto* p = section.data + instruction.address - section.address;
-+                const uint32_t word = uint32_t(p[0]) | uint32_t(p[1]) << 8 |
-+                                      uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
-+                std::ostringstream code;
-+                code << "ps2CheckEeAotInstruction(rdram, 0x" << std::hex << instruction.address
-+                     << "u, 0x" << word << "u);\n";
-+                return code.str();
-+            }
-+        throw std::runtime_error("EE module instruction is outside its image");
-+    }
-+
-     const std::unordered_set<std::string> kKeywords = {
-         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool",
-         "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class",
-@@ -267,7 +286,16 @@
-         const Function &function, const std::vector<Instruction> &instructions, const std::vector<Function> *allFunctions)
-     {
-         ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter);
--        return analyzer.analyze(function, instructions, allFunctions);
-+        auto result = analyzer.analyze(function, instructions, allFunctions);
-+        if (!m_moduleIdentity.empty())
-+        {
-+            std::unordered_set<uint32_t> decoded;
-+            for (const auto& inst : instructions) decoded.insert(inst.address);
-+            for (auto it = result.entryPoints.begin(); it != result.entryPoints.end();)
-+                if (!decoded.contains(*it)) it = result.entryPoints.erase(it);
-+                else ++it;
-+        }
-+        return result;
-     }
- 
-     std::string ps2recomp::CodeGenerator::generateFunction(
---- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
-+++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-@@ -903,7 +903,8 @@
-             m_reporter.progress("parsing ELF");
-             m_elfParser = std::make_unique<ElfParser>(m_config.inputPath);
-             m_elfParser->setReporter(&m_reporter);
--            if (!m_elfParser->parse())
-+            if (!(m_config.moduleIdentity.empty() ? m_elfParser->parse() :
-+                  m_elfParser->parseRaw(m_config.rawBase, m_config.rawEntry, m_entryPointHintStarts)))
-             {
-                 m_reporter.error("elf", "Failed to parse ELF file: " + m_config.inputPath);
-                 return false;
-@@ -1000,6 +1001,8 @@
-             m_decoder = std::make_unique<R5900Decoder>();
-             m_codeGenerator = std::make_unique<CodeGenerator>(m_symbols, m_sections);
-             m_codeGenerator->setReporter(&m_reporter);
-+            m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
-+            m_codeGenerator->m_moduleBase = m_config.rawBase;
-             std::unordered_map<uint32_t, std::string> relocationCallNames;
-             relocationCallNames.reserve(m_relocations.size());
-             for (const auto &reloc : m_relocations)
-@@ -1190,6 +1193,14 @@
-     {
-         try
-         {
-+            if (!m_config.moduleIdentity.empty())
-+            {
-+                if (m_config.singleFileOutput)
-+                    throw std::runtime_error("EE modules require incremental per-function output");
-+                for (const auto& function : m_functions)
-+                    if (function.isStub || function.isSkipped)
-+                        throw std::runtime_error("Raw EE modules require native functions; stub/skip is unsupported");
-+            }
-             m_functionRenames.clear();
- 
-             auto makeName = [&](const Function &function) -> std::string
-@@ -1222,7 +1233,8 @@
-                 if (!shouldGenerateCodeForFunction(function))
-                     continue;
- 
--                m_functionRenames[function.start] = makeName(function);
-+                m_functionRenames[function.start] = m_config.moduleIdentity.empty() ? makeName(function) :
-+                    "ee_" + m_config.moduleIdentity + "_" + makeName(function);
-             }
- 
-             if (m_codeGenerator)
-@@ -1768,6 +1780,8 @@
- 
-             m_decodedFunctions.clear();
- 
-+            if (!m_config.moduleIdentity.empty() && (m_reporter.hasErrors() || m_reporter.counters().decodeFailures))
-+                throw std::runtime_error("EE module has unsupported instructions or decode failures; no module descriptor published");
-             std::string registerFunctions = m_codeGenerator->generateFunctionRegistration(m_functions, m_generatedStubs);
-             m_generatedStubs.clear();
- 
-@@ -2125,8 +2139,11 @@
-         uint32_t start = function.start;
-         uint32_t end = function.end;
- 
--        for (uint32_t address = start; address < end; address += 4)
--        {
-+        for (uint32_t address = start; address < end ||
-+             (!m_config.moduleIdentity.empty() && !instructions.empty() && instructions.back().hasDelaySlot &&
-+              address == instructions.back().address + 4u); address += 4)
-+        {
-+            if (!m_elfParser->rawInstructionReachable(address)) continue;
-             try
-             {
-                 if (!m_elfParser->isValidAddress(address))
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index 3192e90ac6a8b49029abbddaf45d8f07b93333c4..4ce4cf3cb793b2ad3f62d5d4c054fa2d4549f8e7 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
-@@ -43,9 +43,10 @@
+@@ -43,9 +43,10 @@ namespace ps2recomp
          if (useHeaders)
          {
              ss << "#include <stdexcept>\n";
@@ -331,7 +305,7 @@
              ss << "#include <ps2_recompiled_stubs.h>\n\n";
              ss << "#include \"ps2_syscalls.h\"\n";
              ss << "#include \"ps2_stubs.h\"\n\n";
-@@ -129,6 +130,7 @@
+@@ -129,6 +130,7 @@ namespace ps2recomp
  
              try
              {
@@ -339,7 +313,7 @@
                  if (inst.hasDelaySlot)
                  {
                      const bool hasDecodedDelaySlot =
-@@ -178,7 +180,7 @@
+@@ -178,7 +180,7 @@ namespace ps2recomp
                  }
                  else
                  {
@@ -348,36 +322,11 @@
                      {
                          gifDmaKickPlan = tryBuildGifDmaKickPlan(instructions, i, constantRegisters, internalTargets);
                      }
---- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
-+++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
-@@ -44,7 +44,7 @@
- 
-     bool ControlFlowEmitter::hasRealDelaySlot() const
-     {
--        return !m_delaySlotOverride.empty() || !isGuestNop(m_delaySlot);
-+        return !m_gen.m_moduleIdentity.empty() || !m_delaySlotOverride.empty() || !isGuestNop(m_delaySlot);
-     }
- 
-     bool ControlFlowEmitter::isCallLikeEdge() const
-@@ -120,6 +120,7 @@
-             code += " (Delay Slot)\n";
-         }
- 
-+        code += m_gen.instructionGuard(m_delaySlot);
-         code += m_gen.translateInstruction(m_delaySlot);
-         return code;
-     }
-@@ -209,6 +210,7 @@
- 
-     bool ControlFlowEmitter::emitDirectFunctionJumpIfAvailable(uint32_t target, StaticBranchKind kind, std::string_view indent)
-     {
-+        if (!m_gen.m_moduleIdentity.empty()) return false;
-         if (kind != StaticBranchKind::Jump)
-         {
-             return false;
+diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
+index 4484196e4fecce65fa7f8bb38bc60943b6671d1d..3c9f06374cd0e6326393f0a67530e4871432cf11 100644
 --- a/ps2xRecomp/src/lib/function_table_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
-@@ -135,6 +135,38 @@
+@@ -135,6 +135,38 @@ namespace ps2recomp
          std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b)
                    { return a.first < b.first; });
  
@@ -416,6 +365,108 @@
          uint32_t tableBase = 0u;
          uint32_t tableEnd = 0u;
          uint32_t slotCount = 0u;
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index ca00a83bb5e397e07e5cb82b0a286c3b4e5e1910..bcbc98d896f7d6fba0890ecaa80999fd7203809d 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -952,7 +952,8 @@ namespace ps2recomp
+             m_reporter.progress("parsing ELF");
+             m_elfParser = std::make_unique<ElfParser>(m_config.inputPath);
+             m_elfParser->setReporter(&m_reporter);
+-            if (!m_elfParser->parse())
++            if (!(m_config.moduleIdentity.empty() ? m_elfParser->parse() :
++                  m_elfParser->parseRaw(m_config.rawBase, m_config.rawEntry, m_entryPointHintStarts)))
+             {
+                 m_reporter.error("elf", "Failed to parse ELF file: " + m_config.inputPath);
+                 return false;
+@@ -1049,6 +1050,8 @@ namespace ps2recomp
+             m_decoder = std::make_unique<R5900Decoder>();
+             m_codeGenerator = std::make_unique<CodeGenerator>(m_symbols, m_sections);
+             m_codeGenerator->setReporter(&m_reporter);
++            m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
++            m_codeGenerator->m_moduleBase = m_config.rawBase;
+             std::unordered_map<uint32_t, std::string> relocationCallNames;
+             relocationCallNames.reserve(m_relocations.size());
+             for (const auto &reloc : m_relocations)
+@@ -1268,6 +1271,14 @@ namespace ps2recomp
+     {
+         try
+         {
++            if (!m_config.moduleIdentity.empty())
++            {
++                if (m_config.singleFileOutput)
++                    throw std::runtime_error("EE modules require incremental per-function output");
++                for (const auto& function : m_functions)
++                    if (function.isStub || function.isSkipped)
++                        throw std::runtime_error("Raw EE modules require native functions; stub/skip is unsupported");
++            }
+             m_functionRenames.clear();
+ 
+             auto makeName = [&](const Function &function) -> std::string
+@@ -1300,7 +1311,8 @@ namespace ps2recomp
+                 if (!shouldGenerateCodeForFunction(function))
+                     continue;
+ 
+-                m_functionRenames[function.start] = makeName(function);
++                m_functionRenames[function.start] = m_config.moduleIdentity.empty() ? makeName(function) :
++                    "ee_" + m_config.moduleIdentity + "_" + makeName(function);
+             }
+ 
+             if (m_codeGenerator)
+@@ -1846,6 +1858,8 @@ namespace ps2recomp
+ 
+             m_decodedFunctions.clear();
+ 
++            if (!m_config.moduleIdentity.empty() && (m_reporter.hasErrors() || m_reporter.counters().decodeFailures))
++                throw std::runtime_error("EE module has unsupported instructions or decode failures; no module descriptor published");
+             std::string registerFunctions = m_codeGenerator->generateFunctionRegistration(m_functions, m_generatedStubs);
+             m_generatedStubs.clear();
+ 
+@@ -2222,6 +2236,7 @@ namespace ps2recomp
+ 
+         for (uint32_t address = start; address < end || endsInBranch(address); address += 4)
+         {
++            if (!m_elfParser->rawInstructionReachable(address)) continue;
+             try
+             {
+                 if (!m_elfParser->isValidAddress(address))
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index ab696e291733534eed8e3138a5b0ee796725890f..f99237d5683af4651a43d6083b77cf6247cce5dd 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -611,3 +611,5 @@ endif()
+ install(DIRECTORY include/
+     DESTINATION include
+ )
++
++include("${CMAKE_CURRENT_LIST_DIR}/cmake/PS2EEAot.cmake")
+diff --git a/ps2xRuntime/cmake/PS2EEAot.cmake b/ps2xRuntime/cmake/PS2EEAot.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6191766f33c452eff3a33371fcde0f96f5c0e9b
+--- /dev/null
++++ b/ps2xRuntime/cmake/PS2EEAot.cmake
+@@ -0,0 +1,18 @@
++# Native EE modules prepared by the SDK recompiler. Content identity and
++# preparation receipts belong to the caller's content/preparation boundary.
++function(ps2x_add_ee_aot_module target generated)
++    file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
++    if(NOT _sources OR NOT EXISTS "${generated}/register_functions.cpp")
++        message(FATAL_ERROR "EE module has no prepared native sources: ${generated}")
++    endif()
++    add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})
++    target_include_directories(${target} PRIVATE "${generated}")
++    target_link_libraries(${target} PRIVATE ps2_runtime)
++    set_target_properties(${target} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 32)
++    if(MSVC)
++        target_compile_options(${target} PRIVATE /bigobj /FS)
++    endif()
++    if(COMMAND EnableFastReleaseMode AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
++        EnableFastReleaseMode(${target})
++    endif()
++endfunction()
+diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/ee_aot.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1a2e9e45608fa32c48ea1ce92434726acdcd8f7
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ee_aot.h
 @@ -0,0 +1,39 @@
@@ -458,32 +509,3 @@
 +    if (actual != expected)
 +        throw std::runtime_error("EE AOT code changed at " + std::to_string(address));
 +}
---- /dev/null
-+++ b/ps2xRuntime/cmake/PS2EEAot.cmake
-@@ -0,0 +1,18 @@
-+# Native EE modules prepared by the SDK recompiler. Content identity and
-+# preparation receipts belong to the caller's content/preparation boundary.
-+function(ps2x_add_ee_aot_module target generated)
-+    file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
-+    if(NOT _sources OR NOT EXISTS "${generated}/register_functions.cpp")
-+        message(FATAL_ERROR "EE module has no prepared native sources: ${generated}")
-+    endif()
-+    add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})
-+    target_include_directories(${target} PRIVATE "${generated}")
-+    target_link_libraries(${target} PRIVATE ps2_runtime)
-+    set_target_properties(${target} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 32)
-+    if(MSVC)
-+        target_compile_options(${target} PRIVATE /bigobj /FS)
-+    endif()
-+    if(COMMAND EnableFastReleaseMode AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
-+        EnableFastReleaseMode(${target})
-+    endif()
-+endfunction()
---- a/ps2xRuntime/CMakeLists.txt
-+++ b/ps2xRuntime/CMakeLists.txt
-@@ -609,3 +609,5 @@
- install(DIRECTORY include/
-     DESTINATION include
- )
-+
-+include("${CMAKE_CURRENT_LIST_DIR}/cmake/PS2EEAot.cmake")

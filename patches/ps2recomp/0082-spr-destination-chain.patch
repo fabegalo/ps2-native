@@ -1,18 +1,19 @@
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 2119918..9bf31a9 100644
+index 3c5d9b672220c94edf1125d5801afa82417e397f..51a7e75f499de2c81f2ab26b6191f6bbaede58c3 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1624,54 +1624,86 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1661,59 +1661,87 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
      if (channelBase != kSprFromChannel && channelBase != kSprToChannel)
          return false;
  
 +    const bool fromScratchpad = channelBase == kSprFromChannel;
      const uint32_t mode = (chcr >> 2u) & 0x3u;
+-    if (mode == 1u && channelBase == kSprToChannel)
++    if (mode == 1u && !fromScratchpad)
+         return processToScratchpadChain(chcr);
 -    if (mode != 0u)
-+    // Destination chain exists only on fromSPR: tags live in SPR at SADR (PCSX2 SPR.cpp _dmaSPR0).
-+    if (mode != 0u && !(mode == 1u && fromScratchpad))
-         return false;
- 
+-        return false;
+-
 -    const uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
 -    const uint32_t byteCount = qwc * 16u;
 -    const uint32_t originalMadr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
@@ -24,23 +25,26 @@ index 2119918..9bf31a9 100644
 -        mainOffset = translateAddress(originalMadr);
 -    }
 -    catch (const std::exception &)
-+    uint32_t madr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
-+    uint32_t sadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
-+    uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
-+    const auto transfer = [&]
-     {
+-    {
 -        return false;
 -    }
 -
 -    if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
--        return false;
--
++    // Destination chain exists only on fromSPR: tags live in SPR at SADR (PCSX2 SPR.cpp _dmaSPR0).
++    if (mode != 0u && !(mode == 1u && fromScratchpad))
+         return false;
+ 
 -    const bool fromScratchpad = channelBase == kSprFromChannel;
 -    uint32_t scratchOffset = originalSadr;
 -    uint32_t bytesLeft = byteCount;
 -    uint32_t copied = 0u;
 -    while (bytesLeft != 0u)
--    {
++    uint32_t madr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
++    uint32_t sadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
++    uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
++    uint32_t physicalEnd = 0u;
++    const auto transfer = [&]
+     {
 -        const uint32_t scratchChunk = PS2_SCRATCHPAD_SIZE - scratchOffset;
 -        const uint32_t chunk = std::min(bytesLeft, scratchChunk);
 -        if (fromScratchpad)
@@ -78,6 +82,7 @@ index 2119918..9bf31a9 100644
 +            sadr = (sadr + chunk) & (PS2_SCRATCHPAD_SIZE - 1u);
          }
 +        madr = (madr + byteCount) & 0x7FFFFFF0u;
++        physicalEnd = mainOffset + byteCount;
 +        qwc = 0u;
 +        return true;
 +    };
@@ -85,8 +90,6 @@ index 2119918..9bf31a9 100644
 -        copied += chunk;
 -        bytesLeft -= chunk;
 -        scratchOffset = (scratchOffset + chunk) & (PS2_SCRATCHPAD_SIZE - 1u);
-+    const auto dctrl = m_ioRegisters.find(0x1000E000u);
-+    const bool stallFromSpr = fromScratchpad && dctrl != m_ioRegisters.end() && ((dctrl->second >> 6u) & 3u) == 2u;
 +    if (!transfer())
 +        return false;
 +    if (mode == 1u)
@@ -106,15 +109,11 @@ index 2119918..9bf31a9 100644
 +            m_ioRegisters[channelBase] = chcr;
 +            if (!transfer())
 +                return false;
-+            if (id == 0u && stallFromSpr) // CNTS
-+                m_ioRegisters[0x1000E020u] = madr;
++            if (id == 0u) // CNTS
++                advanceDmaStallAddress(kStallSourceFromSpr, physicalEnd);
 +            if (id == 7u || ((chcr & 0x80u) && (tag[0] & 0x80000000u)))
 +                break;
 +        }
-+    }
-+    else if (stallFromSpr)
-+    {
-+        m_ioRegisters[0x1000E020u] = madr;
      }
  
 -    m_ioRegisters[channelBase + 0x10u] = (originalMadr + byteCount) & 0x7FFFFFF0u;
@@ -123,5 +122,10 @@ index 2119918..9bf31a9 100644
 -    m_ioRegisters[channelBase + 0x80u] = (originalSadr + byteCount) & 0x3FF0u;
 +    m_ioRegisters[channelBase + 0x80u] = sadr;
      completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
+-    if (fromScratchpad)
+-        advanceDmaStallAddress(kStallSourceFromSpr, mainOffset + byteCount);
++    if (fromScratchpad && mode == 0u) // in a chain only CNTS tags move D_STADR
++        advanceDmaStallAddress(kStallSourceFromSpr, physicalEnd);
      return true;
  }
+ 

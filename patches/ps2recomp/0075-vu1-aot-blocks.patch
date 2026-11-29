@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 837937a8f0dd9c3f2b555da7848e30eeba8c1861..3815a531a8a2db0d3a26f7b6f3b0f6d53e885f8d 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -698,7 +698,8 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -782,7 +782,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                               m_memory.getVU1Code(), m_memory.getVU1Data(), startPC, top, itop,
                                               m_vu1.state().dBitEnabled, m_vu1.state().tBitEnabled, 65536,
                                               [this](const uint8_t *packet, uint32_t size)
@@ -10,7 +12,7 @@
                                           m_vu1.state().stoppedByD = result.stoppedByD;
                                           m_vu1.state().stoppedByT = result.stoppedByT;
                                       }
-@@ -727,7 +728,8 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -811,7 +812,8 @@ bool PS2Runtime::syncCoreSubsystems()
                                               m_memory.getVU1Code(), m_memory.getVU1Data(), -1, top, itop,
                                               m_vu1.state().dBitEnabled, m_vu1.state().tBitEnabled, 65536,
                                               [this](const uint8_t *packet, uint32_t size)
@@ -20,6 +22,9 @@
                                           m_vu1.state().stoppedByD = result.stoppedByD;
                                           m_vu1.state().stoppedByT = result.stoppedByT;
                                       }
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f38be633591bbae19e545e4abc04a94c9ff353d0
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot.h
 @@ -0,0 +1,33 @@
@@ -56,6 +61,9 @@
 +    // Appends each untranslated block, once, as a text line "pc word0 word1 ..." (hex) to this file.
 +    void setRecordPath(const char *utf8Path);
 +}
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9b9243d8b0e4a3266a5ea5ccc835515e18e44d5
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
 @@ -0,0 +1,221 @@
@@ -280,6 +288,8 @@
 +        return VU->VI[REG_TPC].UL == Pc + 8u && (VU0.VI[REG_VPU_STAT].UL & 0x100u) != 0u && VU->cycle < budgetEnd;
 +    }
 +}
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+index b24c627011aa2a0f5598c8b68cbaa7a070c442b2..f200233be182bf8a9f2cdcec358a314877eaebc3 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
 @@ -1,14 +1,218 @@
@@ -555,6 +565,8 @@
              if (!vu.xgkickenable && !s_kickPacket.empty())
              {
                  submit(s_kickPacket.data(), static_cast<uint32_t>(s_kickPacket.size()));
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+index beee55707c2b260ce0342b03fff9037d10e3be69..f169cba995245079b97d9122c2d9e3294489d504 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
 @@ -18,5 +18,6 @@ namespace pcsx2vu1

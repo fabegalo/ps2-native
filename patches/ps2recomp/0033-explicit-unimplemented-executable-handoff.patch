@@ -1,5 +1,7 @@
 Stop unsupported executable handoffs instead of reporting success.
 
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
+index 15fbbd5426b07fb080ae7ecb6051e4aaf9745605..8ade61df0c898bdc3b1f637dcd3be42ec02f9ccb 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 @@ -1,6 +1,8 @@
@@ -11,7 +13,7 @@ Stop unsupported executable handoffs instead of reporting success.
  
  namespace ps2_syscalls
  {
-@@ -22,6 +24,16 @@
+@@ -22,6 +24,16 @@ namespace ps2_syscalls
          case 0x04:
              ExitThread(rdram, ctx, runtime);
              return true;

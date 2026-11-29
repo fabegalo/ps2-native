@@ -2,6 +2,8 @@ Accept the original OSD libgraph NTSC/PAL encoding in SetGsCrt: sceGsResetGraph 
 mode | 0x70 (0x72/0x73) for modes 2 and 3, so SMODE1 kept no video standard and paraLLEl-GS
 scanned out nothing.
 
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index e351500d979a1b1ac64043ee2d6423da83ca800c..4a41e71297b47ae33f7d0796b42a5b8d2a6b245f 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 @@ -19,6 +19,10 @@ namespace ps2_syscalls

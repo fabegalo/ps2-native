@@ -1,14 +1,30 @@
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 945fd8396022e7335865918cbf14e5cc13619b2d..901fef1ace4a7a70e95f1cfb255f8f3e0fa3b761 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -272,6 +272,9 @@ void PS2IopHostAdapter::audioCommand(uint32_t sid,
+                                      ps2x::iop::GuestBuffer send,
+                                      ps2x::iop::GuestBuffer receive)
+ {
++    // A real sound server must drive the attached SPU2, never the legacy VAG player.
++    if (spu2Backend())
++        throw std::runtime_error("Audio RPC requires the original sound IRX server with SPU2 attached");
+     uint8_t *sendPointer = nullptr;
+     uint8_t *receivePointer = nullptr;
+     if (send.address && !guestRange(send.address, send.size, sendPointer))
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 9f6e3093235b6901a2969015da2a82661300d544..98257148c965e1e5c76abdfc17aa686cbddb6d63 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -13,6 +13,7 @@
+@@ -14,6 +14,7 @@
  #include "Kernel/Stubs/GS.h"
  #include "Kernel/Stubs/MPEG.h"
  #include "ps2_host_backend.h"
 +#include "runtime/host_devices.h"
  #include "ps2_iop_host.h"
+ #include "ps2_audio_stream.h"
  #include "ps2x/iop/iop_subsystem.h"
- 
-@@ -771,8 +772,12 @@
+@@ -855,8 +856,12 @@ bool PS2Runtime::initialize(const char *title)
  #else
          SetConfigFlags(FLAG_WINDOW_RESIZABLE);
          InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
@@ -23,15 +39,3 @@
  #endif
          SetTargetFPS(60);
          if (m_debugUiInitCallback)
---- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -272,6 +272,9 @@
-                                      ps2x::iop::GuestBuffer send,
-                                      ps2x::iop::GuestBuffer receive)
- {
-+    // A real sound server must drive the attached SPU2, never the legacy VAG player.
-+    if (spu2Backend())
-+        throw std::runtime_error("Audio RPC requires the original sound IRX server with SPU2 attached");
-     uint8_t *sendPointer = nullptr;
-     uint8_t *receivePointer = nullptr;
-     if (send.address && !guestRange(send.address, send.size, sendPointer))

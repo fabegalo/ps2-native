@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index 9cb4750f30ca0d6b7d9994b363c9556afbe362ff..57b572cbefe9c24e339bc27fa0d51d478d91fa24 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
-@@ -62,6 +62,11 @@
+@@ -62,6 +62,11 @@ namespace ps2x::iop
          // The same pad source used by EE compatibility services; false means disconnected.
          virtual bool readPadState(int port, int slot, uint8_t *data, size_t size) { return false; }
          virtual void setPadRumble(int port, int slot, uint8_t small, uint8_t large) {}
@@ -12,32 +14,23 @@
  
          virtual bool readGuest(uint32_t address, void *destination, size_t size) const = 0;
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -87,6 +87,7 @@
-         void markOwned(uint32_t address, size_t size);
-         void writeSio2(uint8_t value);
-         void finishSio2Packet();
-+        void memoryCardPacket(unsigned port, std::vector<uint8_t>& reply);
-         void startSio2Dma(uint32_t address, uint32_t value);
+diff --git a/ps2xIOP/include/ps2x/iop/ps2_path.h b/ps2xIOP/include/ps2x/iop/ps2_path.h
+index f9e02dcc315b28307b95dcbcc17f7a7a1fc636d1..05f6a75ef70cdf8f1a05624e42bac9732511c234 100644
+--- a/ps2xIOP/include/ps2x/iop/ps2_path.h
++++ b/ps2xIOP/include/ps2x/iop/ps2_path.h
+@@ -13,6 +13,7 @@ namespace ps2x::iop
+         MemoryCard0,
+         Rom0,
+         NativeHost,
++        MemoryCard1,
+     };
  
-         struct SerialPad {
-@@ -96,6 +97,12 @@
-         };
-         IopHost* m_host = nullptr;
-         std::array<SerialPad, 2> m_serialPads{};
-+        struct SerialCard {
-+            uint32_t address = 0;
-+            uint8_t terminator = 0x55;
-+            bool validAddress = false;
-+        };
-+        std::array<SerialCard, 2> m_serialCards{};
-         std::array<uint32_t, 16> m_sio2Commands{};
-         std::vector<uint8_t> m_sio2Input;
-         mutable std::deque<uint8_t> m_sio2Output;
+     struct ParsedPs2Path
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index b1b722d06169853af66cf9059b697e9337970dc5..fecefa75fbd866fcab01f993c1657700fa92f323 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -33,6 +33,7 @@
+@@ -38,6 +38,7 @@ namespace ps2x::iop::detail
          if (m_host)
              for (int port = 0; port < 2; ++port) m_host->setPadRumble(port, 0, 0, 0);
          m_serialPads = {};
@@ -45,7 +38,7 @@
          m_sio2Commands = {};
          m_sio2Input.clear();
          m_sio2Output.clear();
-@@ -406,6 +407,93 @@
+@@ -470,6 +471,93 @@ namespace ps2x::iop::detail
          }
      }
  
@@ -139,7 +132,7 @@
      void IopMemory::finishSio2Packet()
      {
          const auto descriptor = m_sio2Commands[m_sio2Command];
-@@ -415,12 +503,12 @@
+@@ -479,12 +567,12 @@ namespace ps2x::iop::detail
          std::vector<uint8_t> reply(size, 0xff);
          const auto& input = m_sio2Input;
          if (input.empty()) throw std::runtime_error("SIO2 packet has no device byte");
@@ -156,7 +149,7 @@
          m_sio2Status |= 0x1000u;
          m_sio2Status = (m_sio2Status & 0x300u) ? ((m_sio2Status & ~0x300u) | 0x200u) : (m_sio2Status | 0x100u);
          if (!connected) {
-@@ -429,6 +517,8 @@
+@@ -493,6 +581,8 @@ namespace ps2x::iop::detail
                  m_serialPads[port] = {};
                  if (m_host) m_host->setPadRumble(port, 0, 0, 0);
              }
@@ -165,155 +158,74 @@
          } else {
              if (input.size() < 2) throw std::runtime_error("Truncated SIO2 pad command");
              auto& pad = m_serialPads[port];
---- a/ps2xRuntime/src/lib/ps2_iop_host.h
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.h
-@@ -5,6 +5,8 @@
- #include <cstdint>
- #include <cstdio>
- #include <mutex>
-+#include <memory>
-+#include "runtime/ps2_vfs.h"
- #include <unordered_map>
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index 4023c1991f52d48d4c3e071a25a1542ae939f4ba..9a3d63b91f9d67e0c9539c15b0dc32887c5b4e08 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -171,6 +171,7 @@ namespace ps2x::iop::detail
+         void queueInterrupt(int irq, uint64_t delayCycles);
+         void writeSio2(uint8_t value);
+         void finishSio2Packet();
++        void memoryCardPacket(unsigned port, std::vector<uint8_t>& reply);
+         void startSio2Dma(uint32_t address, uint32_t value);
  
- class PS2Runtime;
-@@ -47,6 +49,11 @@
-     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
-     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
-     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
-+    bool memoryCardPresent(int port, int slot) override;
-+    bool readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) override;
-+    bool writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) override;
-+    bool eraseMemoryCard(int port, uint32_t page) override;
-+    bool flushMemoryCard(int port) override;
-     bool readGuest(uint32_t address, void *destination, size_t size) const override;
-     bool writeGuest(uint32_t address, const void *source, size_t size) override;
-     bool zeroGuest(uint32_t address, size_t size) override;
-@@ -103,6 +110,7 @@
-     struct HostFile
-     {
-         std::FILE *stream = nullptr;
-+        std::unique_ptr<IPS2OpenFile> card;
-         uint64_t size = 0u;
-     };
-     mutable std::mutex m_hostFileMutex;
---- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
-+++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -17,6 +17,11 @@
- #include "Kernel/Stubs/SIF.h"
- #include "runtime/ps2_memory.h"
- #include "Kernel/Stubs/MemoryCard.h"
-+bool PS2IopHostAdapter::memoryCardPresent(int port, int slot) { return ps2_stubs::mcNandPresent(port, slot); }
-+bool PS2IopHostAdapter::readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) { return ps2_stubs::mcNandRead(port,address,data,size); }
-+bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return ps2_stubs::mcNandWrite(port,address,data,size); }
-+bool PS2IopHostAdapter::eraseMemoryCard(int port, uint32_t page) { return ps2_stubs::mcNandErase(port,page); }
-+bool PS2IopHostAdapter::flushMemoryCard(int port) { return ps2_stubs::mcNandFlush(port); }
- #include "Kernel/Syscalls/Common.h"
+         struct SerialPad {
+@@ -180,6 +181,12 @@ namespace ps2x::iop::detail
+         };
+         IopHost* m_host = nullptr;
+         std::array<SerialPad, 2> m_serialPads{};
++        struct SerialCard {
++            uint32_t address = 0;
++            uint8_t terminator = 0x55;
++            bool validAddress = false;
++        };
++        std::array<SerialCard, 2> m_serialCards{};
+         std::array<uint32_t, 16> m_sio2Commands{};
+         std::vector<uint8_t> m_sio2Input;
+         mutable std::deque<uint8_t> m_sio2Output;
+diff --git a/ps2xIOP/src/ps2_path.cpp b/ps2xIOP/src/ps2_path.cpp
+index 420f053a1c8ca3aa0f89735f76fda3d13efea30d..266c2f82a0143b5bbca2c6b172940e0c2972b0c7 100644
+--- a/ps2xIOP/src/ps2_path.cpp
++++ b/ps2xIOP/src/ps2_path.cpp
+@@ -15,11 +15,12 @@ namespace ps2x::iop
+             return result;
+         }
  
- #include <algorithm>
-@@ -95,6 +100,8 @@
+-        void normalizeSuffix(std::string &suffix)
++        void normalizeSuffix(std::string &suffix, bool versionSuffix)
+         {
+             std::replace(suffix.begin(), suffix.end(), '\\', '/');
+             while (!suffix.empty() && suffix.front() == '/')
+                 suffix.erase(suffix.begin());
++            if (!versionSuffix) return;
  
- PS2IopHostAdapter::~PS2IopHostAdapter()
- {
-+    try { ps2_stubs::mcCloseStorage(); }
-+    catch(const std::exception& error) { std::cerr << "[memory-card] shutdown persistence failed: " << error.what() << '\n'; }
-     std::lock_guard<std::mutex> lock(m_hostFileMutex);
-     for (auto &[handle, file] : m_hostFiles)
-     {
-@@ -300,6 +307,9 @@
+             const size_t semicolon = suffix.rfind(';');
+             if (semicolon == std::string::npos || semicolon + 1u == suffix.size())
+@@ -66,10 +67,10 @@ namespace ps2x::iop
+             result.deviceName = "cdrom";
+             prefixLength = 6u;
+         }
+-        else if (lower.rfind("mc0:", 0u) == 0u)
++        else if (lower.rfind("mc0:", 0u) == 0u || lower.rfind("mc1:", 0u) == 0u)
+         {
+-            result.device = Ps2PathDevice::MemoryCard0;
+-            result.deviceName = "mc0";
++            result.device = lower[2] == '0' ? Ps2PathDevice::MemoryCard0 : Ps2PathDevice::MemoryCard1;
++            result.deviceName = lower.substr(0, 3);
+             prefixLength = 4u;
+         }
+         else if (lower.rfind("rom0:", 0u) == 0u)
+@@ -97,7 +98,7 @@ namespace ps2x::iop
  
- std::string PS2IopHostAdapter::translateGuestPath(std::string_view path) const
- {
-+    const auto parsed=ps2x::iop::parsePs2Path(path);
-+    if(parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard1)
-+        return std::string(path);
-     const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
-     const PS2VfsMounts mounts{paths.hostRoot, paths.cdRoot, paths.mcRoot};
-     std::filesystem::path hostPath;
-@@ -315,6 +325,17 @@
-         return 0u;
+         result.path.assign(value.substr(prefixLength));
+         if (result.device != Ps2PathDevice::NativeHost)
+-            normalizeSuffix(result.path);
++            normalizeSuffix(result.path, result.device != Ps2PathDevice::MemoryCard0 && result.device != Ps2PathDevice::MemoryCard1);
+         return result;
      }
  
-+    const auto parsed=ps2x::iop::parsePs2Path(path);
-+    if(parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard1) {
-+        const auto& root=PS2Runtime::getIoPaths().mcRoot; PS2VfsStat status{};
-+        const int port=parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1;
-+        if(!ps2_stubs::mcVfsStat(port,parsed.path,root,status) || status.directory) return 0;
-+        auto file=ps2_stubs::mcVfsOpen(port,parsed.path,PS2_FIO_O_RDONLY,root); if(!file) return 0;
-+        std::lock_guard<std::mutex> lock(m_hostFileMutex);
-+        uint64_t handle=m_nextHostFileHandle++; if(!handle) handle=m_nextHostFileHandle++;
-+        HostFile entry; entry.size=status.size; entry.card=std::move(file);
-+        m_hostFiles.emplace(handle,std::move(entry)); return handle;
-+    }
-     const std::filesystem::path hostPath{std::string(path)};
- #if defined(_WIN32)
-     std::FILE *stream = ::_wfopen(hostPath.c_str(), L"rb");
-@@ -340,7 +361,7 @@
-     {
-         handle = m_nextHostFileHandle++;
-     }
--    m_hostFiles.emplace(handle, HostFile{stream, size});
-+    m_hostFiles.emplace(handle, HostFile{stream, {}, size});
-     return handle;
- }
- 
-@@ -349,7 +370,7 @@
-     size = 0u;
-     std::lock_guard<std::mutex> lock(m_hostFileMutex);
-     const auto it = m_hostFiles.find(handle);
--    if (it == m_hostFiles.end() || !it->second.stream)
-+    if (it == m_hostFiles.end() || (!it->second.stream && !it->second.card))
-     {
-         return false;
-     }
-@@ -371,11 +392,16 @@
- 
-     std::lock_guard<std::mutex> lock(m_hostFileMutex);
-     const auto it = m_hostFiles.find(handle);
--    if (it == m_hostFiles.end() || !it->second.stream)
--    {
--        return false;
--    }
--
-+    if (it == m_hostFiles.end() || (!it->second.stream && !it->second.card))
-+    {
-+        return false;
-+    }
-+
-+    if(it->second.card) {
-+        if(offset>INT64_MAX || it->second.card->seek(int64_t(offset),SEEK_SET)<0) return false;
-+        const auto count=it->second.card->read(destination,size);
-+        if(count<0) return false; bytesRead=size_t(count); return true;
-+    }
- #if defined(_WIN32)
-     if (offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
-         _fseeki64(it->second.stream, static_cast<int64_t>(offset), SEEK_SET) != 0)
---- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
-@@ -5,11 +5,24 @@
- #include <array>
- #include <cstdint>
- #include <filesystem>
-+#include <memory>
- #include <string>
- #include <vector>
-+#include "runtime/ps2_vfs.h"
- 
- namespace ps2_stubs
- {
-+    bool mcNandPresent(int port, int slot);
-+    bool mcNandRead(int port, uint32_t address, uint8_t* data, size_t size);
-+    bool mcNandWrite(int port, uint32_t address, const uint8_t* data, size_t size);
-+    bool mcNandErase(int port, uint32_t page);
-+    bool mcNandFlush(int port);
-+    void mcFlushStorage();
-+    void mcCloseStorage();
-+    std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port, std::string_view path, uint32_t flags, const std::filesystem::path& root);
-+    bool mcVfsStat(int port, std::string_view path, const std::filesystem::path& root, PS2VfsStat& status);
-+    int32_t mcVfsMkdir(int port, std::string_view path);
-+    int32_t mcVfsRemove(int port, std::string_view path);
- 
-     struct MemoryCardDebugOpenFile
-     {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 48219c1f42c02e4804041dc729d8bfdc781f0f4b..05c8ff66ac7a12d4e1794be42385fed567c5b9d4 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 @@ -1,5 +1,8 @@
@@ -325,7 +237,7 @@
  
  namespace ps2_stubs
  {
-@@ -69,11 +72,13 @@
+@@ -69,11 +72,13 @@ namespace ps2_stubs
  
          static_assert(sizeof(SceMcTblGetDir) == 64, "sceMcTblGetDir size mismatch");
  
@@ -342,7 +254,7 @@
          };
  
          struct McPortState
-@@ -82,6 +87,10 @@
+@@ -82,6 +87,10 @@ namespace ps2_stubs
              bool formatted = true;
          };
  
@@ -353,7 +265,7 @@
          std::mutex g_mcStateMutex;
          int32_t g_mcNextFd = 1;
          int32_t g_mcLastCmd = 0;
-@@ -112,6 +121,14 @@
+@@ -112,6 +121,14 @@ namespace ps2_stubs
              return port >= 0 && port < static_cast<int32_t>(g_mcPorts.size()) && slot == 0;
          }
  
@@ -368,7 +280,7 @@
          std::filesystem::path getMcRootPath(int32_t port)
          {
              const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
-@@ -130,31 +147,61 @@
+@@ -130,31 +147,61 @@ namespace ps2_stubs
                  }
              }
  
@@ -377,29 +289,15 @@
 -            {
 -                return root;
 -            }
--
++            return mcSlotRoot(root,port);
++        }
+ 
 -            const std::filesystem::path parent = root.parent_path();
 -            const std::string leaf = root.filename().string();
 -            const std::string lowerLeaf = toLowerAscii(leaf);
 -            if (lowerLeaf == "mc0")
 -            {
 -                return (parent / "mc1").lexically_normal();
--            }
--            if (leaf.empty())
--            {
--                return (root / "mc1").lexically_normal();
--            }
--
--            return (parent / (leaf + "_slot" + std::to_string(port))).lexically_normal();
--        }
--
--        void ensureMcRootExists(int32_t port)
--        {
--            std::error_code ec;
--            std::filesystem::create_directories(getMcRootPath(port), ec);
-+            return mcSlotRoot(root,port);
-+        }
-+
 +        void setMcCommandResultLocked(int32_t cmd,int32_t result);
 +        ps2card::Image& cardForPortLocked(int32_t port,const std::filesystem::path& configuredRoot = {}) {
 +            if (!isValidMcPortSlot(port,0)) throw ps2card::Error(-4,"Invalid memory-card port");
@@ -413,7 +311,10 @@
 +                g_mcImages[port]=std::make_shared<ps2card::Image>(root);
 +                g_mcImageRoots[port]=root;
 +                g_mcDirEntries[port].clear(); g_mcDirCursor[port]=0; g_mcPorts[port].currentDir="/";
-+            }
+             }
+-            if (leaf.empty())
+-            {
+-                return (root / "mc1").lexically_normal();
 +            g_mcPorts[port].formatted=g_mcImages[port]->formatted();
 +            return *g_mcImages[port];
 +        }
@@ -434,8 +335,15 @@
 +            catch(const ps2card::Error& error) { return error.result; }
 +            catch(const std::exception& error) {
 +                std::cerr << "[memory-card] " << error.what() << '\n'; return kMcResultDeniedPermit;
-+            }
-+        }
+             }
+-
+-            return (parent / (leaf + "_slot" + std::to_string(port))).lexically_normal();
+         }
+-
+-        void ensureMcRootExists(int32_t port)
+-        {
+-            std::error_code ec;
+-            std::filesystem::create_directories(getMcRootPath(port), ec);
 +        template<class F> void mcCommand(R5900Context* ctx,int32_t command,F operation) {
 +            std::lock_guard<std::mutex> lock(g_mcStateMutex);
 +            setMcCommandResultLocked(command,mcResult(operation));
@@ -455,12 +363,13 @@
          }
  
          std::vector<std::string> splitMcPathComponents(const std::string &value)
-@@ -367,115 +414,146 @@
+@@ -367,116 +414,147 @@ namespace ps2_stubs
              g_mcCommandPending = true;
          }
  
 -        void closeMcFilesLocked()
--        {
++        void closeMcFilesLocked(bool allApis = false)
+         {
 -            for (auto &[fd, openFile] : g_mcFiles)
 -            {
 -                if (openFile.file)
@@ -471,8 +380,6 @@
 -            }
 -            g_mcFiles.clear();
 -        }
-+        void closeMcFilesLocked(bool allApis = false)
-+        {
 +            for(auto& [fd,file]:g_mcFiles) if(allApis||file.libmc) file.image->flush();
 +            std::erase_if(g_mcFiles,[&](const auto& row) { return allApis||row.second.libmc; });
 +    }
@@ -513,19 +420,33 @@
 -                {
 -                    g_mcNextFd = 1;
 -                }
--
++            if(g_mcImages[port]) g_mcImages[port]->flush();
++            std::erase_if(g_mcFiles,[&](const auto& row) { return row.second.port==port; });
++    }
+ 
 -                const int32_t fd = g_mcNextFd++;
 -                if (g_mcFiles.find(fd) != g_mcFiles.end())
 -                {
 -                    continue;
 -                }
--
+ 
 -                g_mcFiles.emplace(fd, McOpenFile{file, port, hostPath});
 -                return fd;
 -            }
--
++    }
+ 
 -            return kMcResultUpLimitHandle;
--        }
++    namespace {
++        int32_t openMcHandleLocked(int port,const std::string& path,uint32_t flags,const std::filesystem::path& root,bool libmc) {
++            if(g_mcFiles.size()>=kMcMaxOpenFiles) throw ps2card::Error(-7,"Too many memory-card file handles");
++            auto& card=cardForPortLocked(port,root); openCardPath(card,path,flags);
++            while(g_mcFiles.contains(g_mcNextFd)||g_mcNextFd<=0) g_mcNextFd=g_mcNextFd==INT32_MAX?1:g_mcNextFd+1;
++            const auto fd=g_mcNextFd; g_mcNextFd=g_mcNextFd==INT32_MAX?1:g_mcNextFd+1;
++            McOpenFile file; file.port=port; file.guestPath=path; file.flags=flags; file.libmc=libmc;
++            file.image=g_mcImages[port]; file.hostPath=g_mcImageRoots[port]/".ps2n-card.raw";
++            if(flags&PS2_FIO_O_APPEND) file.cursor=card.stat(path).size();
++            g_mcFiles.emplace(fd,std::move(file)); return fd;
+         }
 -
 -        FILE *openMcHostFile(const std::filesystem::path &hostPath, uint32_t flags)
 -        {
@@ -554,43 +475,6 @@
 -                {
 -                    mode = "r+b";
 -                }
--            }
--            else if (write)
--            {
--                if (append)
--                {
--                    mode = exists ? "ab" : "wb";
--                }
--                else if (truncate || (create && !exists))
--                {
--                    mode = "wb";
--                }
--                else
--                {
--                    mode = "r+b";
--                }
--            }
--
--            return std::fopen(hostPath.string().c_str(), mode);
--        }
-+            if(g_mcImages[port]) g_mcImages[port]->flush();
-+            std::erase_if(g_mcFiles,[&](const auto& row) { return row.second.port==port; });
-+    }
-+
-+
-+    }
-+
-+    namespace {
-+        int32_t openMcHandleLocked(int port,const std::string& path,uint32_t flags,const std::filesystem::path& root,bool libmc) {
-+            if(g_mcFiles.size()>=kMcMaxOpenFiles) throw ps2card::Error(-7,"Too many memory-card file handles");
-+            auto& card=cardForPortLocked(port,root); openCardPath(card,path,flags);
-+            while(g_mcFiles.contains(g_mcNextFd)||g_mcNextFd<=0) g_mcNextFd=g_mcNextFd==INT32_MAX?1:g_mcNextFd+1;
-+            const auto fd=g_mcNextFd; g_mcNextFd=g_mcNextFd==INT32_MAX?1:g_mcNextFd+1;
-+            McOpenFile file; file.port=port; file.guestPath=path; file.flags=flags; file.libmc=libmc;
-+            file.image=g_mcImages[port]; file.hostPath=g_mcImageRoots[port]/".ps2n-card.raw";
-+            if(flags&PS2_FIO_O_APPEND) file.cursor=card.stat(path).size();
-+            g_mcFiles.emplace(fd,std::move(file)); return fd;
-+        }
 +        int32_t readMcHandleLocked(int fd,void* output,size_t size) {
 +            auto& file=mcFile(fd);
 +            if((!output&&size)||size>INT32_MAX||(file.flags&PS2_FIO_O_RDWR)==PS2_FIO_O_WRONLY) return -5;
@@ -623,11 +507,27 @@
 +            ~McVfsFile() override {
 +                std::lock_guard<std::mutex> lock(g_mcStateMutex);
 +                if(g_mcFiles.contains(m_fd)) (void)mcResult([&] { return closeMcHandleLocked(m_fd); });
-+            }
+             }
+-            else if (write)
+-            {
+-                if (append)
+-                {
+-                    mode = exists ? "ab" : "wb";
+-                }
+-                else if (truncate || (create && !exists))
+-                {
+-                    mode = "wb";
+-                }
+-                else
+-                {
+-                    mode = "r+b";
+-                }
 +            int64_t read(void* output,size_t size) override {
 +                std::lock_guard<std::mutex> lock(g_mcStateMutex);
 +                return mcResult([&] { return readMcHandleLocked(m_fd,output,size); });
-+            }
+             }
+-
+-            return std::fopen(hostPath.string().c_str(), mode);
 +            int64_t write(const void* input,size_t size) override {
 +                std::lock_guard<std::mutex> lock(g_mcStateMutex);
 +                return mcResult([&] { return writeMcHandleLocked(m_fd,input,size); });
@@ -645,8 +545,8 @@
 +#else
 +            return timegm(&value);
 +#endif
-+        }
-+    }
+         }
+     }
 +    std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port,std::string_view path,uint32_t flags,const std::filesystem::path& root) {
 +        if(root.empty()) return {};
 +        std::lock_guard<std::mutex> lock(g_mcStateMutex);
@@ -705,10 +605,11 @@
 +        closeMcFilesLocked(true);
 +        for(auto& image:g_mcImages) image.reset();
 +        for(auto& entries:g_mcDirEntries) entries.clear(); g_mcDirCursor={};
-     }
++    }
  
      MemoryCardDebugSnapshot getMemoryCardDebugSnapshot()
-@@ -491,7 +569,7 @@
+     {
+@@ -491,7 +569,7 @@ namespace ps2_stubs
          {
              snapshot.ports[i].port = static_cast<int32_t>(i);
              snapshot.ports[i].currentDir = g_mcPorts[i].currentDir;
@@ -717,7 +618,7 @@
              snapshot.ports[i].rootPath = getMcRootPath(static_cast<int32_t>(i));
          }
  
-@@ -516,399 +594,121 @@
+@@ -516,399 +594,121 @@ namespace ps2_stubs
  
      void sceMcChdir(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
@@ -753,6 +654,17 @@
 -                        state.currentDir = resolvedDir;
 -                        currentDir = resolvedDir;
 -                        result = kMcResultSucceed;
+-                    }
+-                }
+-            }
+-
+-            setMcCommandResultLocked(kMcCmdChdir, result);
+-        }
+-
+-        RUNTIME_LOG("[MC] Chdir port=" << port << " '" << requestedDir
+-                                       << "' -> result=" << result << " cwd='" << currentDir << "'");
+-        writeMcCString(rdram, currentDirAddr, currentDir);
+-        setReturnS32(ctx, 0);
 +        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
 +        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
 +        std::string current="/";
@@ -765,83 +677,10 @@
 +            g_mcPorts[port].currentDir=current=guest; return 0;
 +        });
 +        writeMcCString(rdram,getRegU32(ctx,7),current);
-+    }
-+
-+    void sceMcClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        mcCommand(ctx,kMcCmdClose,[&] { return closeMcHandleLocked(int32_t(getRegU32(ctx,4))); });
-+    }
-+
-+    void sceMcDelete(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
-+        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
-+        mcCommand(ctx,kMcCmdDelete,[&]() -> int32_t {
-+            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
-+            auto& card=cardForPortLocked(port);
-+            const auto guest=normalizeGuestMcPathLocked(port,path);
-+            card.remove(guest); card.flush(); return 0;
-+        });
-+    }
-+
-+    void sceMcEnd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
-+        const auto result=mcResult([&]() -> int32_t { closeMcFilesLocked(); g_mcNextFd=1; g_mcCommandPending=false; return 0; });
-+        setReturnS32(ctx,result);
-+    }
-+
-+    void sceMcFlush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        mcCommand(ctx,kMcCmdFlush,[&]() -> int32_t { mcFile(int32_t(getRegU32(ctx,4))).image->flush(); return 0; });
-+    }
-+
-+    void sceMcFormat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
-+        mcCommand(ctx,kMcCmdFormat,[&]() -> int32_t {
-+            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
-+            auto& card=cardForPortLocked(port);
-+            closeMcFilesForPortLocked(port); card.format(true); card.flush();
-+            g_mcPorts[port].currentDir="/"; g_mcPorts[port].formatted=card.formatted(); g_mcDirEntries[port].clear(); g_mcDirCursor[port]=0; return 0;
-+        });
-+    }
-+
-+    void sceMcGetDir(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-+    {
-+        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
-+        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
-+        const auto flags=getRegU32(ctx,7); const auto maximum=int32_t(getRegU32(ctx,8));
-+        mcCommand(ctx,kMcCmdGetDir,[&]() -> int32_t {
-+            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
-+            auto& card=cardForPortLocked(port);
-+            const auto query=normalizeGuestMcPathLocked(port,path.empty()?".":path);
-+            auto& cached=g_mcDirEntries; auto& cursor=g_mcDirCursor;
-+            if(flags==0) {
-+                auto parent=query; std::string pattern="*";
-+                if(query.find_first_of("*?")!=std::string::npos) {
-+                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
-+                } else {
-+                    bool directory=false;
-+                    try { directory=card.stat(query).directory(); }
-+                    catch(const ps2card::Error& error) { if(error.result!=kMcResultNoEntry) throw; }
-+                    if(!directory) {
-+                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
-                     }
-                 }
--            }
--
--            setMcCommandResultLocked(kMcCmdChdir, result);
--        }
--
--        RUNTIME_LOG("[MC] Chdir port=" << port << " '" << requestedDir
--                                       << "' -> result=" << result << " cwd='" << currentDir << "'");
--        writeMcCString(rdram, currentDirAddr, currentDir);
--        setReturnS32(ctx, 0);
--    }
--
--    void sceMcClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
+     }
+ 
+     void sceMcClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
 -        int32_t result = kMcResultNoEntry;
 -        {
@@ -858,10 +697,11 @@
 -            setMcCommandResultLocked(kMcCmdClose, result);
 -        }
 -        setReturnS32(ctx, 0);
--    }
--
--    void sceMcDelete(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
++        mcCommand(ctx,kMcCmdClose,[&] { return closeMcHandleLocked(int32_t(getRegU32(ctx,4))); });
+     }
+ 
+     void sceMcDelete(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
 -        const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
 -        const std::string path = readPs2CStringBounded(rdram, getRegU32(ctx, 6), kMcMaxPathLen);
@@ -906,10 +746,18 @@
 -            setMcCommandResultLocked(kMcCmdDelete, result);
 -        }
 -        setReturnS32(ctx, 0);
--    }
--
--    void sceMcEnd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
++        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
++        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
++        mcCommand(ctx,kMcCmdDelete,[&]() -> int32_t {
++            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
++            auto& card=cardForPortLocked(port);
++            const auto guest=normalizeGuestMcPathLocked(port,path);
++            card.remove(guest); card.flush(); return 0;
++        });
+     }
+ 
+     void sceMcEnd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        {
 -            std::lock_guard<std::mutex> lock(g_mcStateMutex);
 -            closeMcFilesLocked();
@@ -925,10 +773,13 @@
 -
 -        // libmc teardown is just a local state reset in this immediate runtime model.
 -        setReturnS32(ctx, 0);
--    }
--
--    void sceMcFlush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
++        std::lock_guard<std::mutex> lock(g_mcStateMutex);
++        const auto result=mcResult([&]() -> int32_t { closeMcFilesLocked(); g_mcNextFd=1; g_mcCommandPending=false; return 0; });
++        setReturnS32(ctx,result);
+     }
+ 
+     void sceMcFlush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        const int32_t fd = static_cast<int32_t>(getRegU32(ctx, 4));
 -        int32_t result = kMcResultNoEntry;
 -        {
@@ -941,10 +792,11 @@
 -            setMcCommandResultLocked(kMcCmdFlush, result);
 -        }
 -        setReturnS32(ctx, 0);
--    }
--
--    void sceMcFormat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
++        mcCommand(ctx,kMcCmdFlush,[&]() -> int32_t { mcFile(int32_t(getRegU32(ctx,4))).image->flush(); return 0; });
+     }
+ 
+     void sceMcFormat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
 -        const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
 -
@@ -971,10 +823,17 @@
 -            setMcCommandResultLocked(kMcCmdFormat, result);
 -        }
 -        setReturnS32(ctx, 0);
--    }
--
--    void sceMcGetDir(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
--    {
++        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
++        mcCommand(ctx,kMcCmdFormat,[&]() -> int32_t {
++            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
++            auto& card=cardForPortLocked(port);
++            closeMcFilesForPortLocked(port); card.format(true); card.flush();
++            g_mcPorts[port].currentDir="/"; g_mcPorts[port].formatted=card.formatted(); g_mcDirEntries[port].clear(); g_mcDirCursor[port]=0; return 0;
++        });
+     }
+ 
+     void sceMcGetDir(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
 -        const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
 -        const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
 -        const std::string rawPath = readPs2CStringBounded(rdram, getRegU32(ctx, 6), kMcMaxPathLen);
@@ -1115,15 +974,26 @@
 -                        {
 -                            result = kMcResultDeniedPermit;
 -                        }
--                    }
--                }
--            }
--
--            setMcCommandResultLocked(kMcCmdGetDir, result);
--        }
--        RUNTIME_LOG("[MC] GetDir port=" << port << " '" << rawPath
--                                        << "' maxent=" << maxEntries << " -> result=" << result);
--        setReturnS32(ctx, 0);
++        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
++        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
++        const auto flags=getRegU32(ctx,7); const auto maximum=int32_t(getRegU32(ctx,8));
++        mcCommand(ctx,kMcCmdGetDir,[&]() -> int32_t {
++            if(!isValidMcPortSlot(port,slot)) return kMcResultNoEntry;
++            auto& card=cardForPortLocked(port);
++            const auto query=normalizeGuestMcPathLocked(port,path.empty()?".":path);
++            auto& cached=g_mcDirEntries; auto& cursor=g_mcDirCursor;
++            if(flags==0) {
++                auto parent=query; std::string pattern="*";
++                if(query.find_first_of("*?")!=std::string::npos) {
++                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
++                } else {
++                    bool directory=false;
++                    try { directory=card.stat(query).directory(); }
++                    catch(const ps2card::Error& error) { if(error.result!=kMcResultNoEntry) throw; }
++                    if(!directory) {
++                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
+                     }
+                 }
 +                cached[port]=card.list(parent); std::erase_if(cached[port],[&](const auto& e) { return !wildcardMatch(pattern,e.name()); }); cursor[port]=0;
 +            } else if(flags!=1) return kMcResultDeniedPermit;
 +            const auto count=std::min<size_t>(maximum>0?maximum:0,cached[port].size()-cursor[port]);
@@ -1135,7 +1005,13 @@
 +                row.FileSizeByte=entry.directory()?0:entry.size(); row.AttrFile=uint16_t(entry.mode());
 +                const auto name=entry.name(); std::copy(name.begin(),name.end(),row.EntryName);
 +                std::memcpy(output+i*sizeof(row),&row,sizeof(row));
-+            }
+             }
+-
+-            setMcCommandResultLocked(kMcCmdGetDir, result);
+-        }
+-        RUNTIME_LOG("[MC] GetDir port=" << port << " '" << rawPath
+-                                        << "' maxent=" << maxEntries << " -> result=" << result);
+-        setReturnS32(ctx, 0);
 +            cursor[port]+=count; return int32_t(count);
 +        });
      }
@@ -1222,7 +1098,7 @@
      }
  
      void sceMcGetSlotMax(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-@@ -918,276 +718,84 @@
+@@ -918,276 +718,84 @@ namespace ps2_stubs
  
      void sceMcInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
@@ -1446,11 +1322,6 @@
 -                        result = ec ? kMcResultDeniedPermit : kMcResultSucceed;
 -                    }
 -                }
--            }
--
--            setMcCommandResultLocked(kMcCmdRename, result);
--        }
--        setReturnS32(ctx, 0);
 +        const int32_t port=int32_t(getRegU32(ctx,4)),slot=int32_t(getRegU32(ctx,5));
 +        const auto path=readPs2CStringBounded(rdram,getRegU32(ctx,6),kMcMaxPathLen);
 +        const auto destination=readPs2CStringBounded(rdram,getRegU32(ctx,7),kMcMaxPathLen);
@@ -1462,7 +1333,11 @@
 +            for(auto& [fd,file]:g_mcFiles) if(file.port==port) {
 +                if(file.guestPath==old) file.guestPath=next;
 +                else if(file.guestPath.starts_with(old+"/")) file.guestPath=next+file.guestPath.substr(old.size());
-+            }
+             }
+-
+-            setMcCommandResultLocked(kMcCmdRename, result);
+-        }
+-        setReturnS32(ctx, 0);
 +            return 0;
 +        });
      }
@@ -1553,7 +1428,7 @@
      }
  
      void sceMcSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-@@ -1236,69 +844,22 @@
+@@ -1236,69 +844,22 @@ namespace ps2_stubs
  
      void sceMcUnformat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
@@ -1635,76 +1510,38 @@
      }
  
      void mcCallMessageTypeSe(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
---- /dev/null
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
-@@ -0,0 +1,67 @@
-+#pragma once
-+#include <array>
-+#include <cstdint>
-+#include <filesystem>
-+#include <span>
-+#include <stdexcept>
-+#include <string>
-+#include <vector>
-+
-+namespace ps2card {
-+struct Error : std::runtime_error {
-+    int result;
-+    Error(int result, const char* message) : std::runtime_error(message), result(result) {}
-+};
-+// One NAND image backs both the original IOP driver and the file service.
-+class Image {
-+public:
-+    static constexpr uint32_t PageBytes = 512, RawPageBytes = 528, Pages = 16384;
-+    struct Entry {
-+        std::array<uint8_t, 512> bytes{};
-+        uint32_t address = 0;
-+        uint32_t mode() const;
-+        uint32_t size() const;
-+        uint32_t cluster() const;
-+        std::string name() const;
-+        bool directory() const { return (mode() & 0x20) != 0; }
-+    };
-+    explicit Image(const std::filesystem::path& legacyRoot);
-+    ~Image();
-+    Image(const Image&) = delete;
-+    Image& operator=(const Image&) = delete;
-+    bool formatted() const;
-+    uint32_t freeClusters() const;
-+    void format(bool formatted = true);
-+    void flush();
-+    void readRaw(uint32_t address, std::span<uint8_t> output) const;
-+    void writeRaw(uint32_t address, std::span<const uint8_t> input);
-+    void eraseBlock(uint32_t page);
-+    Entry stat(const std::string& path) const;
-+    std::vector<Entry> list(const std::string& path) const;
-+    uint32_t entrySpace(const std::string& path) const;
-+    void create(const std::string& path, bool directory);
-+    void remove(const std::string& path);
-+    void rename(const std::string& path, const std::string& name);
-+    size_t read(const std::string& path, uint32_t offset, std::span<uint8_t> output) const;
-+    void write(const std::string& path, uint32_t offset, std::span<const uint8_t> input);
-+    void truncate(const std::string& path);
-+    void setInfo(const std::string& path, std::span<const uint8_t> info, uint32_t flags);
-+private:
-+    std::filesystem::path m_path;
-+    std::vector<uint8_t> m_raw;
-+    bool m_dirty = false;
-+    intptr_t m_lock = -1;
-+    uint32_t word(uint32_t address) const;
-+    void word(uint32_t address, uint32_t value);
-+    void data(uint32_t address, std::span<uint8_t> output) const;
-+    void data(uint32_t address, std::span<const uint8_t> input);
-+    uint32_t clusterAddress(uint32_t cluster) const;
-+    uint32_t fatAddress(uint32_t cluster) const;
-+    std::vector<uint32_t> chain(uint32_t first) const;
-+    uint32_t allocate();
-+    Entry entry(uint32_t address) const;
-+    std::vector<Entry> entries(const Entry& directory) const;
-+    void update(const Entry& entry);
-+    void import(const std::filesystem::path& directory, const std::string& path);
-+};
-+}
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
+index 2a71bb2cb5e285e3809a943d303791e13a8820eb..85a3312b5d3a3545486f969de80c7ab6faad8ccd 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
+@@ -5,11 +5,24 @@
+ #include <array>
+ #include <cstdint>
+ #include <filesystem>
++#include <memory>
+ #include <string>
+ #include <vector>
++#include "runtime/ps2_vfs.h"
+ 
+ namespace ps2_stubs
+ {
++    bool mcNandPresent(int port, int slot);
++    bool mcNandRead(int port, uint32_t address, uint8_t* data, size_t size);
++    bool mcNandWrite(int port, uint32_t address, const uint8_t* data, size_t size);
++    bool mcNandErase(int port, uint32_t page);
++    bool mcNandFlush(int port);
++    void mcFlushStorage();
++    void mcCloseStorage();
++    std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port, std::string_view path, uint32_t flags, const std::filesystem::path& root);
++    bool mcVfsStat(int port, std::string_view path, const std::filesystem::path& root, PS2VfsStat& status);
++    int32_t mcVfsMkdir(int port, std::string_view path);
++    int32_t mcVfsRemove(int port, std::string_view path);
+ 
+     struct MemoryCardDebugOpenFile
+     {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3aa6e29a80ca9ed27f86ba5d3fef189403183231
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
 @@ -0,0 +1,370 @@
@@ -2078,6 +1915,263 @@
 +    m_dirty=false;
 +}
 +}
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f93e911491faf9dc9fe4dc3d1d4ba1f60d6ac28d
+--- /dev/null
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
+@@ -0,0 +1,67 @@
++#pragma once
++#include <array>
++#include <cstdint>
++#include <filesystem>
++#include <span>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace ps2card {
++struct Error : std::runtime_error {
++    int result;
++    Error(int result, const char* message) : std::runtime_error(message), result(result) {}
++};
++// One NAND image backs both the original IOP driver and the file service.
++class Image {
++public:
++    static constexpr uint32_t PageBytes = 512, RawPageBytes = 528, Pages = 16384;
++    struct Entry {
++        std::array<uint8_t, 512> bytes{};
++        uint32_t address = 0;
++        uint32_t mode() const;
++        uint32_t size() const;
++        uint32_t cluster() const;
++        std::string name() const;
++        bool directory() const { return (mode() & 0x20) != 0; }
++    };
++    explicit Image(const std::filesystem::path& legacyRoot);
++    ~Image();
++    Image(const Image&) = delete;
++    Image& operator=(const Image&) = delete;
++    bool formatted() const;
++    uint32_t freeClusters() const;
++    void format(bool formatted = true);
++    void flush();
++    void readRaw(uint32_t address, std::span<uint8_t> output) const;
++    void writeRaw(uint32_t address, std::span<const uint8_t> input);
++    void eraseBlock(uint32_t page);
++    Entry stat(const std::string& path) const;
++    std::vector<Entry> list(const std::string& path) const;
++    uint32_t entrySpace(const std::string& path) const;
++    void create(const std::string& path, bool directory);
++    void remove(const std::string& path);
++    void rename(const std::string& path, const std::string& name);
++    size_t read(const std::string& path, uint32_t offset, std::span<uint8_t> output) const;
++    void write(const std::string& path, uint32_t offset, std::span<const uint8_t> input);
++    void truncate(const std::string& path);
++    void setInfo(const std::string& path, std::span<const uint8_t> info, uint32_t flags);
++private:
++    std::filesystem::path m_path;
++    std::vector<uint8_t> m_raw;
++    bool m_dirty = false;
++    intptr_t m_lock = -1;
++    uint32_t word(uint32_t address) const;
++    void word(uint32_t address, uint32_t value);
++    void data(uint32_t address, std::span<uint8_t> output) const;
++    void data(uint32_t address, std::span<const uint8_t> input);
++    uint32_t clusterAddress(uint32_t cluster) const;
++    uint32_t fatAddress(uint32_t cluster) const;
++    std::vector<uint32_t> chain(uint32_t first) const;
++    uint32_t allocate();
++    Entry entry(uint32_t address) const;
++    std::vector<Entry> entries(const Entry& directory) const;
++    void update(const Entry& entry);
++    void import(const std::filesystem::path& directory, const std::string& path);
++};
++}
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+index ccfca5e61196e6025d69182f93ea2647da55c03d..d6efcfd3e7778f983b457a8edc0e69473fc68b55 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+@@ -1,5 +1,6 @@
+ #include "Common.h"
+ #include "FileIO.h"
++#include "Stubs/MemoryCard.h"
+ 
+ namespace ps2_syscalls
+ {
+@@ -256,6 +257,11 @@ namespace ps2_syscalls
+             setReturnS32(ctx, -1); // -EFAULT
+             return;
+         }
++        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
++        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
++            setReturnS32(ctx,ps2_stubs::mcVfsMkdir(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
++            return;
++        }
+         std::filesystem::path hostPath;
+         if (!runtime || !runtime->vfs().resolveHostPath(ps2Path, currentVfsMounts(), hostPath))
+         {
+@@ -311,6 +317,11 @@ namespace ps2_syscalls
+             setReturnS32(ctx, -1);
+             return;
+         }
++        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
++        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
++            setReturnS32(ctx,ps2_stubs::mcVfsRemove(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
++            return;
++        }
+         std::filesystem::path hostPath;
+         if (!runtime || !runtime->vfs().resolveHostPath(ps2Path, currentVfsMounts(), hostPath))
+         {
+@@ -391,6 +402,11 @@ namespace ps2_syscalls
+             return;
+         }
+ 
++        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
++        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
++            setReturnS32(ctx,ps2_stubs::mcVfsRemove(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
++            return;
++        }
+         std::filesystem::path hostPath;
+         if (!runtime || !runtime->vfs().resolveHostPath(ps2Path, currentVfsMounts(), hostPath))
+         {
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 3686e7802fd89c3c7591b0832adac0c1d0a07bbf..68215d5eea64f3bd1cae76c75fdf9a0c09fb0411 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -17,6 +17,11 @@ void PS2IopHostAdapter::setPadRumble(int port, int slot, uint8_t small, uint8_t
+ #include "Kernel/Stubs/SIF.h"
+ #include "runtime/ps2_memory.h"
+ #include "Kernel/Stubs/MemoryCard.h"
++bool PS2IopHostAdapter::memoryCardPresent(int port, int slot) { return ps2_stubs::mcNandPresent(port, slot); }
++bool PS2IopHostAdapter::readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) { return ps2_stubs::mcNandRead(port,address,data,size); }
++bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return ps2_stubs::mcNandWrite(port,address,data,size); }
++bool PS2IopHostAdapter::eraseMemoryCard(int port, uint32_t page) { return ps2_stubs::mcNandErase(port,page); }
++bool PS2IopHostAdapter::flushMemoryCard(int port) { return ps2_stubs::mcNandFlush(port); }
+ #include "Kernel/Syscalls/Common.h"
+ 
+ #include <algorithm>
+@@ -95,6 +100,8 @@ PS2IopHostAdapter::PS2IopHostAdapter(PS2Runtime &runtime)
+ 
+ PS2IopHostAdapter::~PS2IopHostAdapter()
+ {
++    try { ps2_stubs::mcCloseStorage(); }
++    catch(const std::exception& error) { std::cerr << "[memory-card] shutdown persistence failed: " << error.what() << '\n'; }
+     std::lock_guard<std::mutex> lock(m_hostFileMutex);
+     for (auto &[handle, file] : m_hostFiles)
+     {
+@@ -305,6 +312,9 @@ std::string PS2IopHostAdapter::hostPath(ps2x::iop::HostPathKind kind) const
+ 
+ std::string PS2IopHostAdapter::translateGuestPath(std::string_view path) const
+ {
++    const auto parsed=ps2x::iop::parsePs2Path(path);
++    if(parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard1)
++        return std::string(path);
+     const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
+     const PS2VfsMounts mounts{paths.hostRoot, paths.cdRoot, paths.mcRoot};
+     std::filesystem::path hostPath;
+@@ -320,6 +330,17 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
+         return 0u;
+     }
+ 
++    const auto parsed=ps2x::iop::parsePs2Path(path);
++    if(parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard1) {
++        const auto& root=PS2Runtime::getIoPaths().mcRoot; PS2VfsStat status{};
++        const int port=parsed.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1;
++        if(!ps2_stubs::mcVfsStat(port,parsed.path,root,status) || status.directory) return 0;
++        auto file=ps2_stubs::mcVfsOpen(port,parsed.path,PS2_FIO_O_RDONLY,root); if(!file) return 0;
++        std::lock_guard<std::mutex> lock(m_hostFileMutex);
++        uint64_t handle=m_nextHostFileHandle++; if(!handle) handle=m_nextHostFileHandle++;
++        HostFile entry; entry.size=status.size; entry.card=std::move(file);
++        m_hostFiles.emplace(handle,std::move(entry)); return handle;
++    }
+     const std::filesystem::path hostPath{std::string(path)};
+ #if defined(_WIN32)
+     std::FILE *stream = ::_wfopen(hostPath.c_str(), L"rb");
+@@ -345,7 +366,7 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
+     {
+         handle = m_nextHostFileHandle++;
+     }
+-    m_hostFiles.emplace(handle, HostFile{stream, size});
++    m_hostFiles.emplace(handle, HostFile{stream, {}, size});
+     return handle;
+ }
+ 
+@@ -354,7 +375,7 @@ bool PS2IopHostAdapter::hostFileSize(uint64_t handle, uint64_t &size) const
+     size = 0u;
+     std::lock_guard<std::mutex> lock(m_hostFileMutex);
+     const auto it = m_hostFiles.find(handle);
+-    if (it == m_hostFiles.end() || !it->second.stream)
++    if (it == m_hostFiles.end() || (!it->second.stream && !it->second.card))
+     {
+         return false;
+     }
+@@ -376,11 +397,16 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
+ 
+     std::lock_guard<std::mutex> lock(m_hostFileMutex);
+     const auto it = m_hostFiles.find(handle);
+-    if (it == m_hostFiles.end() || !it->second.stream)
++    if (it == m_hostFiles.end() || (!it->second.stream && !it->second.card))
+     {
+         return false;
+     }
+ 
++    if(it->second.card) {
++        if(offset>INT64_MAX || it->second.card->seek(int64_t(offset),SEEK_SET)<0) return false;
++        const auto count=it->second.card->read(destination,size);
++        if(count<0) return false; bytesRead=size_t(count); return true;
++    }
+ #if defined(_WIN32)
+     if (offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
+         _fseeki64(it->second.stream, static_cast<int64_t>(offset), SEEK_SET) != 0)
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index 171f563eb2260bede448d69d9d4b09256741da06..a97da939fc02676826a018524b5e4f83bb0198c5 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -6,6 +6,8 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <mutex>
++#include <memory>
++#include "runtime/ps2_vfs.h"
+ #include <unordered_map>
+ 
+ class PS2Runtime;
+@@ -48,6 +50,11 @@ public:
+     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
+     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
+     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
++    bool memoryCardPresent(int port, int slot) override;
++    bool readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) override;
++    bool writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) override;
++    bool eraseMemoryCard(int port, uint32_t page) override;
++    bool flushMemoryCard(int port) override;
+     bool readGuest(uint32_t address, void *destination, size_t size) const override;
+     bool writeGuest(uint32_t address, const void *source, size_t size) override;
+     bool zeroGuest(uint32_t address, size_t size) override;
+@@ -105,6 +112,7 @@ private:
+     struct HostFile
+     {
+         std::FILE *stream = nullptr;
++        std::unique_ptr<IPS2OpenFile> card;
+         uint64_t size = 0u;
+     };
+     mutable std::mutex m_hostFileMutex;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 03706fc13d3f16bea541ef2598c0567512d82aac..6b8f2ce4fa551915711705effed29238ec1d9cb1 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1147,7 +1147,7 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
+     {
+         paths.hostRoot = paths.elfDirectory;
+         paths.cdRoot = paths.elfDirectory;
+-        paths.mcRoot = paths.elfDirectory / "mc0";
++        if (paths.mcRoot.empty()) paths.mcRoot = paths.elfDirectory / "mc0";
+     }
+ 
+     setIoPaths(paths);
+diff --git a/ps2xRuntime/src/lib/ps2_vfs.cpp b/ps2xRuntime/src/lib/ps2_vfs.cpp
+index aff25e66077451d7bf1771d521f2a52423c2bff8..63acc08d7244f06054ed1414fd9d31f4d8cc5368 100644
 --- a/ps2xRuntime/src/lib/ps2_vfs.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vfs.cpp
 @@ -2,6 +2,7 @@
@@ -2088,7 +2182,7 @@
  
  #include <algorithm>
  #include <chrono>
-@@ -161,7 +162,13 @@
+@@ -161,7 +162,13 @@ int32_t PS2Vfs::open(std::string_view path, uint32_t flags, const PS2VfsMounts &
          return -1;
  
      std::unique_ptr<IPS2OpenFile> file;
@@ -2103,7 +2197,7 @@
      {
          const uint32_t access = flags & PS2_FIO_O_RDWR;
          if (access != PS2_FIO_O_RDONLY || (flags & (PS2_FIO_O_CREAT | PS2_FIO_O_TRUNC)) != 0u)
-@@ -238,6 +245,9 @@
+@@ -238,6 +245,9 @@ bool PS2Vfs::stat(std::string_view path, const PS2VfsMounts &mounts, const PS2Ro
      const ps2x::iop::ParsedPs2Path parsed = ps2x::iop::parsePs2Path(path);
      if (!parsed)
          return false;
@@ -2113,7 +2207,7 @@
      if (parsed.device == ps2x::iop::Ps2PathDevice::Rom0)
      {
          if (!rom.fileSize(parsed.path, result.size))
-@@ -289,8 +299,8 @@
+@@ -289,8 +299,8 @@ bool PS2Vfs::resolveHostPath(std::string_view path, const PS2VfsMounts &mounts,
          base = mounts.cdRoot;
          break;
      case ps2x::iop::Ps2PathDevice::MemoryCard0:
@@ -2124,108 +2218,3 @@
      default:
          return false;
      }
---- a/ps2xIOP/include/ps2x/iop/ps2_path.h
-+++ b/ps2xIOP/include/ps2x/iop/ps2_path.h
-@@ -13,6 +13,7 @@
-         MemoryCard0,
-         Rom0,
-         NativeHost,
-+        MemoryCard1,
-     };
- 
-     struct ParsedPs2Path
---- a/ps2xIOP/src/ps2_path.cpp
-+++ b/ps2xIOP/src/ps2_path.cpp
-@@ -15,11 +15,12 @@
-             return result;
-         }
- 
--        void normalizeSuffix(std::string &suffix)
-+        void normalizeSuffix(std::string &suffix, bool versionSuffix)
-         {
-             std::replace(suffix.begin(), suffix.end(), '\\', '/');
-             while (!suffix.empty() && suffix.front() == '/')
-                 suffix.erase(suffix.begin());
-+            if (!versionSuffix) return;
- 
-             const size_t semicolon = suffix.rfind(';');
-             if (semicolon == std::string::npos || semicolon + 1u == suffix.size())
-@@ -66,10 +67,10 @@
-             result.deviceName = "cdrom";
-             prefixLength = 6u;
-         }
--        else if (lower.rfind("mc0:", 0u) == 0u)
-+        else if (lower.rfind("mc0:", 0u) == 0u || lower.rfind("mc1:", 0u) == 0u)
-         {
--            result.device = Ps2PathDevice::MemoryCard0;
--            result.deviceName = "mc0";
-+            result.device = lower[2] == '0' ? Ps2PathDevice::MemoryCard0 : Ps2PathDevice::MemoryCard1;
-+            result.deviceName = lower.substr(0, 3);
-             prefixLength = 4u;
-         }
-         else if (lower.rfind("rom0:", 0u) == 0u)
-@@ -97,7 +98,7 @@
- 
-         result.path.assign(value.substr(prefixLength));
-         if (result.device != Ps2PathDevice::NativeHost)
--            normalizeSuffix(result.path);
-+            normalizeSuffix(result.path, result.device != Ps2PathDevice::MemoryCard0 && result.device != Ps2PathDevice::MemoryCard1);
-         return result;
-     }
- 
---- a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
-@@ -1,5 +1,6 @@
- #include "Common.h"
- #include "FileIO.h"
-+#include "Stubs/MemoryCard.h"
- 
- namespace ps2_syscalls
- {
-@@ -256,6 +257,11 @@
-             setReturnS32(ctx, -1); // -EFAULT
-             return;
-         }
-+        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
-+        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
-+            setReturnS32(ctx,ps2_stubs::mcVfsMkdir(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
-+            return;
-+        }
-         std::filesystem::path hostPath;
-         if (!runtime || !runtime->vfs().resolveHostPath(ps2Path, currentVfsMounts(), hostPath))
-         {
-@@ -309,6 +315,11 @@
-         {
-             std::cerr << "fioRmdir error: Invalid path address" << std::endl;
-             setReturnS32(ctx, -1);
-+            return;
-+        }
-+        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
-+        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
-+            setReturnS32(ctx,ps2_stubs::mcVfsRemove(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
-             return;
-         }
-         std::filesystem::path hostPath;
-@@ -391,6 +402,11 @@
-             return;
-         }
- 
-+        const auto cardPath=ps2x::iop::parsePs2Path(ps2Path);
-+        if(runtime && (cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0 || cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard1)) {
-+            setReturnS32(ctx,ps2_stubs::mcVfsRemove(cardPath.device==ps2x::iop::Ps2PathDevice::MemoryCard0?0:1,cardPath.path));
-+            return;
-+        }
-         std::filesystem::path hostPath;
-         if (!runtime || !runtime->vfs().resolveHostPath(ps2Path, currentVfsMounts(), hostPath))
-         {
---- a/ps2xRuntime/src/lib/ps2_runtime.cpp
-+++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1063,7 +1063,7 @@
-     {
-         paths.hostRoot = paths.elfDirectory;
-         paths.cdRoot = paths.elfDirectory;
--        paths.mcRoot = paths.elfDirectory / "mc0";
-+        if (paths.mcRoot.empty()) paths.mcRoot = paths.elfDirectory / "mc0";
-     }
- 
-     setIoPaths(paths);

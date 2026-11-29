@@ -1,6 +1,19 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_stdio.cpp b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+index 1cacc591e60e10029b23f916b050065b85ced72c..3d0d70b25ee7d0deb901d9c4c9cd3ca8566a5352 100644
+--- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
+@@ -1,5 +1,6 @@
+ #include "iop_stdio.h"
+ #include "iop_format.h"
++#include "iop_sysclib.h"
+ 
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+index d19f45d32c830a9805c592998edf6b500b33d594..d360d9413efbf934ea1ea9ee6d3ccba117b3c7db 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
-@@ -4,13 +4,93 @@
+@@ -5,7 +5,9 @@
  #include "../core/iop_memory.h"
  
  #include <cctype>
@@ -10,9 +23,10 @@
  #include <optional>
  #include <string>
  #include <vector>
+@@ -44,6 +46,84 @@ namespace ps2x::iop::detail
+         }
+     }
  
- namespace ps2x::iop::detail
- {
 +    std::string formatGuestString(const IopMemory &memory, uint32_t format,
 +                                  const std::function<uint32_t(uint32_t)> &argument)
 +    {
@@ -94,39 +108,11 @@
      IopSysclib::IopSysclib(IopMemory &memory) noexcept
          : m_memory(memory)
      {
-@@ -124,15 +204,20 @@
-         case 18: // prnt
-             setV0(0);
-             return true;
--        case 19: // sprintf: preserve useful literal formats even before full vararg formatting.
--        case 42: // vsprintf fallback: copy format literal.
--        {
--            const std::string format = m_memory.readString(a1, 4096u);
--            for (size_t i = 0; i <= format.size(); ++i)
--            {
--                m_memory.write8(a0 + static_cast<uint32_t>(i), i < format.size() ? static_cast<uint8_t>(format[i]) : 0u);
--            }
--            setV0(static_cast<uint32_t>(format.size()));
-+        case 19: // sprintf(buffer, format, ...): o32 varargs start at a2.
-+        case 42: // vsprintf(buffer, format, va_list)
-+        {
-+            const uint32_t sp = cpu.gpr[29];
-+            const std::string text = formatGuestString(m_memory, a1, [&](uint32_t index) -> uint32_t
-+            {
-+                if (ordinal == 42)
-+                    return m_memory.read32(a2 + 4u * index);
-+                const uint32_t slot = index + 2u;
-+                return slot < 4u ? cpu.gpr[4 + slot] : m_memory.read32(sp + 4u * slot);
-+            });
-+            for (size_t i = 0; i <= text.size(); ++i)
-+                m_memory.write8(a0 + static_cast<uint32_t>(i), i < text.size() ? static_cast<uint8_t>(text[i]) : 0u);
-+            setV0(static_cast<uint32_t>(text.size()));
-             return true;
-         }
-         case 20:
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.h b/ps2xIOP/src/emulator/imports/iop_sysclib.h
+index a462a6e796c99fa9a957a300abbafd97a85afe82..a42678f7dc33bbc08735e1bcac9033a9b229bc87 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.h
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.h
-@@ -1,11 +1,18 @@
+@@ -1,12 +1,19 @@
  #pragma once
  
  #include <cstdint>
@@ -137,40 +123,12 @@
  {
      struct IopCpuState;
      class IopMemory;
-+
+ 
 +    // C printf formatting of a guest format string; argument(i) returns the
 +    // i-th 32-bit variadic argument.
 +    std::string formatGuestString(const IopMemory &memory, uint32_t format,
 +                                  const std::function<uint32_t(uint32_t)> &argument);
- 
++
      class IopSysclib
      {
---- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
-+++ b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
-@@ -1,4 +1,5 @@
- #include "iop_stdio.h"
-+#include "iop_sysclib.h"
- 
- #include "../core/iop_cpu.h"
- #include "../core/iop_memory.h"
-@@ -30,9 +31,18 @@
- 
-         switch (ordinal)
-         {
--        case 4: // printf
--            logString("[IOP printf] ", a0);
-+        case 4: // printf(format, ...): o32 varargs start at a1.
-+        {
-+            const uint32_t sp = cpu.gpr[29];
-+            const std::string text = formatGuestString(m_memory, a0, [&](uint32_t index) -> uint32_t
-+            {
-+                const uint32_t slot = index + 1u;
-+                return slot < 4u ? cpu.gpr[4 + slot] : m_memory.read32(sp + 4u * slot);
-+            });
-+            m_host.log(LogLevel::Info, "[IOP printf] " + text);
-+            setV0(static_cast<uint32_t>(text.size()));
-             return true;
-+        }
-         case 5: // getchar
-         case 10:
-             setV0(0xFFFFFFFFu);
+     public:

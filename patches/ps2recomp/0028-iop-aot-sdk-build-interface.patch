@@ -1,6 +1,21 @@
 Own generic native IOP preparation and compilation inside the pinned PS2Recomp SDK.
 Clients retain catalog/session policy; preserve target identities, object paths and GPL-3.0 terms.
 
+diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
+index 58f7a2d2695344db099bd5608fe89bc5f1e86ff0..90a8403426ed50d882435f350a0678cc618b9ec9 100644
+--- a/ps2xIOP/CMakeLists.txt
++++ b/ps2xIOP/CMakeLists.txt
+@@ -47,6 +47,7 @@ target_include_directories(ps2_iop
+ )
+ 
+ add_library(ps2x::iop ALIAS ps2_iop)
++include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PS2IOPAot.cmake")
+ 
+ if(PS2X_IOP_BUILD_TESTS)
+     enable_testing()
+diff --git a/ps2xIOP/cmake/PS2IOPAot.cmake b/ps2xIOP/cmake/PS2IOPAot.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..4224ee3236c66f8353b815d952a01ab72bf32a83
 --- /dev/null
 +++ b/ps2xIOP/cmake/PS2IOPAot.cmake
 @@ -0,0 +1,33 @@
@@ -37,16 +52,8 @@ Clients retain catalog/session policy; preserve target identities, object paths 
 +        target_compile_options(${target} PRIVATE /bigobj /FS)
 +    endif()
 +endfunction()
---- a/ps2xIOP/CMakeLists.txt
-+++ b/ps2xIOP/CMakeLists.txt
-@@ -43,6 +43,7 @@
- )
- 
- add_library(ps2x::iop ALIAS ps2_iop)
-+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PS2IOPAot.cmake")
- 
- if(PS2X_IOP_BUILD_TESTS)
-     enable_testing()
+diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
+index bad702a098aaac3eeb91850ad017cc438c35ef4b..cbd365befefb5e3eeadeef92ab70630d5f47cdcc 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -1,5 +1,5 @@

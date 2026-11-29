@@ -1,34 +1,60 @@
---- a/ps2xIOP/src/emulator/services/iop_rpc.h
-+++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -4,6 +4,8 @@
- 
- #include <cstddef>
- #include <cstdint>
-+#include <deque>
-+#include <vector>
- #include <unordered_map>
- 
- namespace ps2x::iop
-@@ -50,6 +52,9 @@
-         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
-         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index 3c39b7eeb480b4b50882482edf3c942e75b4f60e..343f4ec7848cf010c6bd9514e355f1ef485d7c7e 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -34,6 +34,8 @@ namespace ps2x::iop
+         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
          void onSifTransfer(const SifTransfer &transfer);
-+        void flushSifCommands();
 +        uint32_t readSifRegister(uint32_t reg);
 +        uint32_t writeSifRegister(uint32_t reg, uint32_t value);
-         void removeServersInRange(uint32_t base, uint32_t size);
  
-         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
-@@ -74,5 +79,9 @@
-         std::unordered_map<uint32_t, RpcServer> m_servers;
-         uint32_t m_nextDmaId = 1u;
-         bool m_sifInitialized = false;
-+        uint32_t m_commandBuffer = 0;
-+        uint32_t m_eeCommandBuffer = 0;
-+        std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
-+        std::deque<std::vector<uint8_t>> m_pendingCommands;
-     };
- }
+         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 27f7d1a7ffa4725d4a65c11448a1b4820f56f569..3dd174897a064b30f8bbc1277d00e447bc826041 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -662,6 +662,7 @@ namespace ps2x::iop::detail
+                 const uint64_t target = totalCycles + cycles;
+                 while (totalCycles < target)
+                 {
++                    rpc.flushSifCommands();
+                     if (memory.hasSpu2Backend()) serviceSpu2();
+                     else advanceSpu2();
+                     servicePendingDmaInterrupts();
+@@ -1022,6 +1023,16 @@ namespace ps2x::iop::detail
+         return m_impl->rpc.hasServer(sid);
+     }
+ 
++    uint32_t IopEmulator::readSifRegister(uint32_t reg)
++    {
++        return m_impl->rpc.readSifRegister(reg);
++    }
++
++    uint32_t IopEmulator::writeSifRegister(uint32_t reg, uint32_t value)
++    {
++        return m_impl->rpc.writeSifRegister(reg, value);
++    }
++
+     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
+     {
+         m_impl->rpc.onSifTransfer(transfer);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index b66f4fb2b20e4cc490afaa035951beb6a8c2661b..fd134aa3b2d38cf1f6b870997bca99c32ce71351 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -30,6 +30,8 @@ namespace ps2x::iop::detail
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
+         [[nodiscard]] bool hasRpcServer(uint32_t sid) const noexcept;
+         void onSifTransfer(const SifTransfer &transfer);
++        uint32_t readSifRegister(uint32_t reg);
++        uint32_t writeSifRegister(uint32_t reg, uint32_t value);
+ 
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+         [[nodiscard]] bool freeMemory(uint32_t address);
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index a95a4630182fb506f5015f4d668954c315f7380b..d5ad6d28688a369f27fb5f304dc3e493184978c3 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -8,7 +8,10 @@
@@ -42,7 +68,7 @@
  #include <vector>
  
  namespace ps2x::iop::detail
-@@ -23,6 +26,10 @@
+@@ -23,6 +26,10 @@ namespace ps2x::iop::detail
          m_servers.clear();
          m_nextDmaId = 1u;
          m_sifInitialized = false;
@@ -53,7 +79,7 @@
      }
  
      bool IopRpcBridge::dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu)
-@@ -197,10 +204,10 @@
+@@ -197,10 +204,10 @@ namespace ps2x::iop::detail
              std::memcpy(packet.data() + 4u, &extraDestination, sizeof(extraDestination));
              std::memcpy(packet.data() + 8u, &commandId, sizeof(commandId));
  
@@ -68,7 +94,7 @@
  
              const uint32_t dmaId = m_nextDmaId++;
              if (m_nextDmaId == 0u || m_nextDmaId > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
-@@ -322,11 +329,86 @@
+@@ -339,11 +346,86 @@ namespace ps2x::iop::detail
  
      void IopRpcBridge::onSifTransfer(const SifTransfer &transfer)
      {
@@ -160,58 +186,44 @@
      }
  
      void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
---- a/ps2xIOP/src/emulator/iop_emulator.h
-+++ b/ps2xIOP/src/emulator/iop_emulator.h
-@@ -29,6 +29,8 @@
-         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
-         [[nodiscard]] bool hasRpcServer(uint32_t sid) const noexcept;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 698b3eba6009a6ebbcdbbb8a9e8be227d6c55965..9f055944bc14ce452a6d85cec765d98e6beacd10 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -4,6 +4,8 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <deque>
++#include <vector>
+ #include <unordered_map>
+ 
+ namespace ps2x::iop
+@@ -50,6 +52,9 @@ namespace ps2x::iop::detail
+         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
          void onSifTransfer(const SifTransfer &transfer);
++        void flushSifCommands();
 +        uint32_t readSifRegister(uint32_t reg);
 +        uint32_t writeSifRegister(uint32_t reg, uint32_t value);
+         void removeServersInRange(uint32_t base, uint32_t size);
  
-         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
-         [[nodiscard]] bool freeMemory(uint32_t address);
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -606,6 +606,7 @@
-                 const uint64_t target = totalCycles + cycles;
-                 while (totalCycles < target)
-                 {
-+                    rpc.flushSifCommands();
-                     serviceSpu2();
-                     servicePendingDmaInterrupts();
-                     servicePendingGuestCallbacks();
-@@ -840,6 +841,16 @@
-         return m_impl->rpc.hasServer(sid);
-     }
- 
-+    uint32_t IopEmulator::readSifRegister(uint32_t reg)
-+    {
-+        return m_impl->rpc.readSifRegister(reg);
-+    }
-+
-+    uint32_t IopEmulator::writeSifRegister(uint32_t reg, uint32_t value)
-+    {
-+        return m_impl->rpc.writeSifRegister(reg, value);
-+    }
-+
-     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
-     {
-         m_impl->rpc.onSifTransfer(transfer);
---- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
-+++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
-@@ -32,6 +32,8 @@
-         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;
-         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
-         void onSifTransfer(const SifTransfer &transfer);
-+        uint32_t readSifRegister(uint32_t reg);
-+        uint32_t writeSifRegister(uint32_t reg, uint32_t value);
- 
-         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
-         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
+@@ -77,5 +82,9 @@ namespace ps2x::iop::detail
+         std::unordered_map<uint32_t, RpcServer> m_servers;
+         uint32_t m_nextDmaId = 1u;
+         bool m_sifInitialized = false;
++        uint32_t m_commandBuffer = 0;
++        uint32_t m_eeCommandBuffer = 0;
++        std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
++        std::deque<std::vector<uint8_t>> m_pendingCommands;
+     };
+ }
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 43bfb670f060c91a45298f02538ea5cfa3b5345d..34ba1c5098b1b9ed6e562b2758f910abec0b1ac5 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
-@@ -231,6 +231,16 @@
+@@ -236,6 +236,16 @@ namespace ps2x::iop
          return hle ? hle->handleRpc(request) : emulated;
      }
  
@@ -228,28 +240,49 @@
      void IopSubsystem::onSifTransfer(const SifTransfer &transfer)
      {
          for (auto &service : m_impl->coreServices)
---- a/ps2xRuntime/src/lib/ps2_iop_transport.h
-+++ b/ps2xRuntime/src/lib/ps2_iop_transport.h
-@@ -33,6 +33,16 @@
-         return !runtime || runtime->canBindIopRpc(sid);
-     }
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 731bcc7211742d6cc710d72e183136a3cb1f019c..cad7b621c8a018ec20fe1079fc0492db24346a36 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ee_scheduler.h"
+ #include "runtime/guest_executable_request.h"
++#include "../ps2_iop_transport.h"
  
-+    static uint32_t readSifRegister(PS2Runtime* runtime, uint32_t reg)
-+    {
-+        return runtime ? runtime->m_iopSubsystem->readSifRegister(reg) : 0u;
-+    }
-+
-+    static uint32_t writeSifRegister(PS2Runtime* runtime, uint32_t reg, uint32_t value)
-+    {
-+        return runtime ? runtime->m_iopSubsystem->writeSifRegister(reg, value) : 0u;
-+    }
-+
-     static void notifyTransfer(
-         PS2Runtime *runtime,
-         uint8_t *rdram,
+ #include "ps2_log.h"
+ #include "ps2_runtime_macros.h"
+@@ -382,6 +383,8 @@ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
+     bindAotModule(*module, module->linkedBase, m_rdram);
+     setExecutableArguments(std::move(arguments));
+     m_runtime.configureGuestHeap(static_cast<uint32_t>(end));
++    PS2IopTransport::writeSifRegister(&m_runtime, 0x80000001u, 0u);
++    PS2IopTransport::writeSifRegister(&m_runtime, 0x80000002u, 0u);
+     m_runtime.gs().reset();
+     m_runtime.vu0().reset();
+     m_runtime.vu1().reset();
+@@ -1565,9 +1568,15 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
+     for (const auto &[id, handler] : handlers)
+     {
+         (void)id;
+-        if (handler.enabled && handler.cause == cause && handler.handler != 0u &&
+-            m_runtime.hasFunction(handler.handler))
++        if (handler.enabled && handler.cause == cause && handler.handler != 0u)
+         {
++            if (!m_runtime.hasFunction(handler.handler))
++            {
++                R5900Context context = currentContext() ? *currentContext() : m_runtime.cpu();
++                m_runtime.reportMissingFunction(m_rdram, &context, handler.handler, context.pc,
++                    PS2Runtime::GuestBranchKind::DirectCall, "EE interrupt handler");
++                continue;
++            }
+             matching.push_back(handler);
+         }
+     }
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index 8beb7b0198b4927782111301a3afdacad8b0f5f3..a93d083bd5fa62317017d1543bbf5e68b2652067 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
-@@ -65,7 +65,6 @@
+@@ -65,7 +65,6 @@ namespace ps2_stubs
          std::mutex g_sifDmaTransferMutex;
          uint32_t g_nextSifDmaTransferId = 1u;
          std::mutex g_sifCmdStateMutex;
@@ -257,7 +290,7 @@
          std::unordered_map<uint32_t, uint32_t> g_sifSregs;
          struct SifCmdHandler
          {
-@@ -80,15 +79,8 @@
+@@ -80,15 +79,8 @@ namespace ps2_stubs
          uint32_t g_sifGetRegLogCount = 0u;
          uint32_t g_sifSetRegLogCount = 0u;
  
@@ -273,7 +306,7 @@
              g_sifSregs.clear();
              g_sifCmdHandlers.clear();
              g_sifCmdBuffer = 0u;
-@@ -97,10 +89,6 @@
+@@ -97,10 +89,6 @@ namespace ps2_stubs
              g_sifGetRegLogCount = 0u;
              g_sifSetRegLogCount = 0u;
  
@@ -284,11 +317,10 @@
          }
  
          bool shouldTraceSifReg(uint32_t reg)
-@@ -234,6 +222,24 @@
-     {
+@@ -235,6 +223,24 @@ namespace ps2_stubs
          if (!rdram || !runtime || !packet || packetSize < 16u || packetSize > 112u)
              return false;
-+
+ 
 +        // SYSREG_MAINADDR is the EE library's ABI-compatible cmd_data pointer.
 +        // Preserve the original SIF0 interrupt dispatcher when it is registered.
 +        const uint32_t commandData = PS2IopTransport::readSifRegister(runtime, 0x80000001u);
@@ -306,10 +338,11 @@
 +            ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);
 +            return true;
 +        }
- 
++
          SifCmdHandler registered{};
          {
-@@ -464,15 +470,10 @@
+             std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
+@@ -464,15 +470,10 @@ namespace ps2_stubs
      void sceSifGetReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
          const uint32_t reg = getRegU32(ctx, 4);
@@ -326,7 +359,7 @@
              shouldLog = shouldTraceSifReg(reg) && g_sifGetRegLogCount < 128u;
              if (shouldLog)
              {
-@@ -622,7 +623,9 @@
+@@ -630,7 +631,9 @@ namespace ps2_stubs
      void sceSifSetDChain(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
          (void)rdram;
@@ -337,7 +370,7 @@
          setReturnS32(ctx, 0);
      }
  
-@@ -750,7 +753,7 @@
+@@ -758,7 +761,7 @@ namespace ps2_stubs
              return;
          }
  
@@ -346,7 +379,7 @@
  
          setReturnS32(ctx, static_cast<int32_t>(allocateSifDmaTransferId()));
      }
-@@ -764,16 +767,10 @@
+@@ -772,16 +775,10 @@ namespace ps2_stubs
      {
          const uint32_t reg = getRegU32(ctx, 4);
          const uint32_t value = getRegU32(ctx, 5);
@@ -364,47 +397,33 @@
              shouldLog = shouldTraceSifReg(reg) && g_sifSetRegLogCount < 128u;
              if (shouldLog)
              {
---- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1,5 +1,6 @@
- #include "runtime/ee_scheduler.h"
- #include "runtime/guest_executable_request.h"
-+#include "../ps2_iop_transport.h"
- 
- #include "ps2_log.h"
- #include "ps2_runtime_macros.h"
-@@ -380,6 +381,8 @@
-     bindAotModule(*module, module->linkedBase, m_rdram);
-     setExecutableArguments(std::move(arguments));
-     m_runtime.configureGuestHeap(static_cast<uint32_t>(end));
-+    PS2IopTransport::writeSifRegister(&m_runtime, 0x80000001u, 0u);
-+    PS2IopTransport::writeSifRegister(&m_runtime, 0x80000002u, 0u);
-     m_runtime.gs().reset();
-     m_runtime.vu0().reset();
-     m_runtime.vu1().reset();
-@@ -1537,9 +1540,15 @@
-     for (const auto &[id, handler] : handlers)
-     {
-         (void)id;
--        if (handler.enabled && handler.cause == cause && handler.handler != 0u &&
--            m_runtime.hasFunction(handler.handler))
--        {
-+        if (handler.enabled && handler.cause == cause && handler.handler != 0u)
-+        {
-+            if (!m_runtime.hasFunction(handler.handler))
-+            {
-+                R5900Context context = currentContext() ? *currentContext() : m_runtime.cpu();
-+                m_runtime.reportMissingFunction(m_rdram, &context, handler.handler, context.pc,
-+                    PS2Runtime::GuestBranchKind::DirectCall, "EE interrupt handler");
-+                continue;
-+            }
-             matching.push_back(handler);
-         }
+diff --git a/ps2xRuntime/src/lib/ps2_iop_transport.h b/ps2xRuntime/src/lib/ps2_iop_transport.h
+index 6bd1835ce5786784904ebf6ef49bfa8bb4dfbb73..9afa4fe40f0bdbd8ad6e157b31cb2df3f32865d6 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_transport.h
++++ b/ps2xRuntime/src/lib/ps2_iop_transport.h
+@@ -33,6 +33,16 @@ public:
+         return !runtime || runtime->canBindIopRpc(sid);
      }
+ 
++    static uint32_t readSifRegister(PS2Runtime* runtime, uint32_t reg)
++    {
++        return runtime ? runtime->m_iopSubsystem->readSifRegister(reg) : 0u;
++    }
++
++    static uint32_t writeSifRegister(PS2Runtime* runtime, uint32_t reg, uint32_t value)
++    {
++        return runtime ? runtime->m_iopSubsystem->writeSifRegister(reg, value) : 0u;
++    }
++
+     static void notifyTransfer(
+         PS2Runtime *runtime,
+         uint8_t *rdram,
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 2de366dda27ed67c5df782e86b5a4a768047457d..caf70fe04f7719edf81d907bad1111f74b12c748 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2436,6 +2436,8 @@
-         {
+@@ -2794,6 +2794,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+                 return m_ioRegisters[address];
              if ((address & 0xFF) == 0x00)
              {
 +                // SIF0 completes on packet arrival, not on a guest status read.

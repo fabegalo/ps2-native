@@ -2,9 +2,33 @@ Advance COP0 Count from the existing shared EE cycle clock; guest writes retain 
 Count is an EE processor-cycle counter, not per-thread saved state.
 Reference behavior: https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900.cpp
 
+diff --git a/ps2xRecomp/src/lib/cop0_translator.cpp b/ps2xRecomp/src/lib/cop0_translator.cpp
+index 1823a3946249cd7c734e166378a6ff3a750d0a99..44fd9c7b8964302738f22520b5652adbf101f2ee 100644
+--- a/ps2xRecomp/src/lib/cop0_translator.cpp
++++ b/ps2xRecomp/src/lib/cop0_translator.cpp
+@@ -44,7 +44,7 @@ namespace ps2recomp
+             case COP0_REG_BADVADDR:
+                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_badvaddr);", rt);
+             case COP0_REG_COUNT:
+-                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_count);", rt);
++                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)runtime->readCop0Count());", rt);
+             case COP0_REG_ENTRYHI:
+                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_entryhi);", rt);
+             case COP0_REG_COMPARE:
+@@ -94,7 +94,7 @@ namespace ps2recomp
+             case COP0_REG_BADVADDR:
+                 return "// MTC0 to BADVADDR register ignored (read-only)";
+             case COP0_REG_COUNT:
+-                return fmt::format("ctx->cop0_count = GPR_U32(ctx, {});", rt);
++                return fmt::format("runtime->writeCop0Count(GPR_U32(ctx, {}));", rt);
+             case COP0_REG_ENTRYHI:
+                 return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
+             case COP0_REG_COMPARE:
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 9bc1329e2b5961a6f602b384759f1ca94f7c987d..d19a015cabf1c77f54274dd93c9e472c98c50ccb 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
-@@ -399,6 +399,8 @@
+@@ -402,6 +402,8 @@ public:
      const EeScheduler &eeScheduler() const;
      void postEeEvent(EeEvent event);
      bool eeCheckpointDue(uint32_t cycles = 32u) noexcept;
@@ -13,9 +37,61 @@ Reference behavior: https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900.cpp
      [[noreturn]] void eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc);
  
      struct EeExitHandlerRegistration
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index cfacd16dc4809a5c394c4139b6708c0fd817a54e..8da0f37ee316f122a14d09b243a42d9580fb7036 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -285,6 +285,8 @@ public:
+     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
+     // Advances EE time and runs the IOP up to it immediately.
+     void accountCycles(uint32_t cycles) noexcept;
++    uint32_t readCop0Count() const noexcept;
++    void writeCop0Count(uint32_t value) noexcept;
+     [[nodiscard]] bool isExecutingGuest() const noexcept;
+ 
+     // Kernel object API. All calls except postEvent/requestStop execute on the
+@@ -434,6 +436,7 @@ private:
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
+     uint64_t m_iopPendingEeCycles = 0;
++    uint32_t m_cop0CountOffset = 0;
+     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
+     std::thread::id m_executorThread{};
+     std::atomic<bool> m_running{false};
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 2ded06e7cb04b6d3ebca3f56e08e5d758e8c5b90..658f0a0035c8fa8ef0ab32752b6e8ada73febcb8 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -114,6 +114,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     m_pendingEeTimerInterrupts = 0u;
+     m_eeCycle = 0u;
+     m_iopPendingEeCycles = 0u;
++    m_cop0CountOffset = mainContext.cop0_count;
+     m_sliceEndCycle = kDefaultTimeSliceCycles;
+     m_stopRequested.store(false, std::memory_order_release);
+     m_checkpointPending.store(false, std::memory_order_release);
+@@ -399,6 +400,16 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+     return false;
+ }
+ 
++uint32_t EeScheduler::readCop0Count() const noexcept
++{
++    return m_cop0CountOffset + static_cast<uint32_t>(m_eeCycle);
++}
++
++void EeScheduler::writeCop0Count(uint32_t value) noexcept
++{
++    m_cop0CountOffset = value - static_cast<uint32_t>(m_eeCycle);
++}
++
+ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+ {
+     advanceGuestCycles(cycles);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 88518ccd3f59fe1b827816f42be79dde4d5f06cf..f97f323be78d6649ffe92b2aeff28228bf3d2d33 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -2257,6 +2257,16 @@
+@@ -2363,6 +2363,16 @@ void PS2Runtime::postEeEvent(EeEvent event)
      m_eeScheduler->postEvent(event);
  }
  
@@ -32,69 +108,3 @@ Reference behavior: https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900.cpp
  bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
  {
      return m_eeScheduler->checkpointDue(cycles);
---- a/ps2xRuntime/include/runtime/ee_scheduler.h
-+++ b/ps2xRuntime/include/runtime/ee_scheduler.h
-@@ -280,6 +280,8 @@
-     void postEvent(EeEvent event);
-     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
-     void accountCycles(uint32_t cycles) noexcept;
-+    uint32_t readCop0Count() const noexcept;
-+    void writeCop0Count(uint32_t value) noexcept;
-     [[nodiscard]] bool isExecutingGuest() const noexcept;
- 
-     // Kernel object API. All calls except postEvent/requestStop execute on the
-@@ -426,6 +428,7 @@
-     bool m_insideInterrupt = false;
-     uint32_t m_pendingEeTimerInterrupts = 0;
-     uint64_t m_eeCycle = 0;
-+    uint32_t m_cop0CountOffset = 0;
-     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
-     std::thread::id m_executorThread{};
-     std::atomic<bool> m_running{false};
---- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -112,6 +112,7 @@
-     m_insideInterrupt = false;
-     m_pendingEeTimerInterrupts = 0u;
-     m_eeCycle = 0u;
-+    m_cop0CountOffset = mainContext.cop0_count;
-     m_sliceEndCycle = kDefaultTimeSliceCycles;
-     m_stopRequested.store(false, std::memory_order_release);
-     m_checkpointPending.store(false, std::memory_order_release);
-@@ -388,6 +389,16 @@
-     return false;
- }
- 
-+uint32_t EeScheduler::readCop0Count() const noexcept
-+{
-+    return m_cop0CountOffset + static_cast<uint32_t>(m_eeCycle);
-+}
-+
-+void EeScheduler::writeCop0Count(uint32_t value) noexcept
-+{
-+    m_cop0CountOffset = value - static_cast<uint32_t>(m_eeCycle);
-+}
-+
- void EeScheduler::accountCycles(uint32_t cycles) noexcept
- {
-     const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
---- a/ps2xRecomp/src/lib/cop0_translator.cpp
-+++ b/ps2xRecomp/src/lib/cop0_translator.cpp
-@@ -44,7 +44,7 @@
-             case COP0_REG_BADVADDR:
-                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_badvaddr);", rt);
-             case COP0_REG_COUNT:
--                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_count);", rt);
-+                return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)runtime->readCop0Count());", rt);
-             case COP0_REG_ENTRYHI:
-                 return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)ctx->cop0_entryhi);", rt);
-             case COP0_REG_COMPARE:
-@@ -94,7 +94,7 @@
-             case COP0_REG_BADVADDR:
-                 return "// MTC0 to BADVADDR register ignored (read-only)";
-             case COP0_REG_COUNT:
--                return fmt::format("ctx->cop0_count = GPR_U32(ctx, {});", rt);
-+                return fmt::format("runtime->writeCop0Count(GPR_U32(ctx, {}));", rt);
-             case COP0_REG_ENTRYHI:
-                 return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
-             case COP0_REG_COMPARE:

@@ -2,9 +2,11 @@ Advance an idle IOP clock to its next real event instead of polling every EE cyc
 The horizon covers thread wakes, timers, DMA, callbacks and SPU2, is capped at 1 ms for audio,
 and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-report polling.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 9bcf74db46944d13690b94c99f48bdef2b9a7746..47334e63a27822fdce8cbe164b0b8f255cd07b3c 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -871,8 +871,15 @@ namespace ps2x::iop::detail
+@@ -908,8 +908,15 @@ namespace ps2x::iop::detail
          {
              try
              {
@@ -21,7 +23,7 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
                  while (totalCycles < target)
                  {
                      rpc.advanceNativeRpc();
-@@ -884,13 +891,16 @@ namespace ps2x::iop::detail
+@@ -922,7 +929,7 @@ namespace ps2x::iop::detail
                      IopThread *next = kernel.beginNextReady(totalCycles);
                      if (!next)
                      {
@@ -30,16 +32,17 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
                          for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
                              nextWake = std::min(nextWake, completionCycle);
                          if (!pendingGuestCallbacks.empty())
-                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
+@@ -930,6 +937,9 @@ namespace ps2x::iop::detail
                          nextWake = timrman.nextEventCycle(nextWake);
-                         nextWake = std::min(nextWake, memory.nextSpu2Event());
+                         // AutoDMA completions fall on SPU2 block boundaries; sleeping past them starves streams.
+                         nextWake = std::min(nextWake, memory.hasSpu2Backend() ? memory.nextSpu2Event() : spu2Cycle + static_cast<uint64_t>(memory.spu2FramesUntilBlock()) * IopSpu2::kCyclesPerSample);
 +                        // Bound the skip so SPU2 output still advances at least once per 1 ms of IOP time.
 +                        if (idleFastPath && rpc.quiescent())
 +                            idleUntil = std::min(nextWake, totalCycles + kIdleSkipLimit);
                          totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
                          continue;
                      }
-@@ -1080,6 +1090,10 @@ namespace ps2x::iop::detail
+@@ -1232,6 +1242,10 @@ namespace ps2x::iop::detail
          uint64_t totalInstructions = 0;
          uint64_t totalNativeInstructions = 0, totalDecodedInstructions = 0;
          uint64_t eeCycleCarry = 0;
@@ -50,7 +53,7 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          CpuState *activeCpu = nullptr;
          std::string lastError;
          std::vector<BootCallback> bootCallbacks;
-@@ -1107,26 +1121,31 @@ namespace ps2x::iop::detail
+@@ -1259,26 +1273,31 @@ namespace ps2x::iop::detail
  
      void IopEmulator::setUsbDisconnectedMode(bool active)
      {
@@ -82,15 +85,15 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          return m_impl->stopModule(moduleId, result);
      }
  
-@@ -1141,6 +1160,7 @@ namespace ps2x::iop::detail
+@@ -1304,6 +1323,7 @@ namespace ps2x::iop::detail
  
      RpcResult IopEmulator::handleRpc(const RpcRequest &request)
      {
 +        m_impl->idleUntil = 0;
-         return m_impl->rpc.handleRpc(request, *m_impl);
+         return m_impl->handleRpc(request);
      }
  
-@@ -1151,16 +1171,19 @@ namespace ps2x::iop::detail
+@@ -1314,16 +1334,19 @@ namespace ps2x::iop::detail
  
      uint32_t IopEmulator::readSifRegister(uint32_t reg)
      {
@@ -110,7 +113,7 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          const auto cycles = m_impl->totalCycles;
          const auto carry = m_impl->eeCycleCarry;
          const auto eeFlags = m_impl->rpc.readSifRegister(3);
-@@ -1176,16 +1199,19 @@ namespace ps2x::iop::detail
+@@ -1339,16 +1362,19 @@ namespace ps2x::iop::detail
  
      void IopEmulator::finishBootstrap()
      {
@@ -130,7 +133,7 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          if (m_impl->asyncThread || m_impl->asyncModule)
              throw std::runtime_error("IOP bootstrap module is already pending");
          const auto result = m_impl->loadModule(path, nullptr, 0, true);
-@@ -1194,31 +1220,37 @@ namespace ps2x::iop::detail
+@@ -1357,31 +1383,37 @@ namespace ps2x::iop::detail
  
      std::optional<ModuleLoadResult> IopEmulator::pollBootstrapModule()
      {
@@ -168,7 +171,7 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          return m_impl->memory.freeAllocation(address);
      }
  
-@@ -1230,12 +1262,14 @@ namespace ps2x::iop::detail
+@@ -1393,12 +1425,14 @@ namespace ps2x::iop::detail
  
      bool IopEmulator::writeMemory(uint32_t address, const void *source, size_t size)
      {
@@ -183,6 +186,8 @@ and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-r
          return isMemoryRange(address, size) &&
                 m_impl->memory.zeroRam(address, size);
      }
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 63ec9d844f3ab7119acac59429486788b529a76a..f2a23dde79dc8d8c85cf98e25faf3974678b7d87 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -61,6 +61,8 @@ namespace ps2x::iop::detail

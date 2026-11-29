@@ -1,18 +1,20 @@
 PS2Recomp Release LTCG switch; retains all other upstream Release flags.
 Motivation: https://github.com/Vnnc1/gow-native-pc/blob/main/engine/patches/01-release-ltcg-option.patch
 
+diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
+index ba22f9b604e6b48011ebd9c68450889f7471596a..b7704ceb4d1e0b797a82b3297b4d687e3ab7802c 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
 +++ b/ps2xRuntime/cmake/ReleaseMode.cmake
-@@ -1,6 +1,8 @@
- include(CheckIPOSupported)
+@@ -4,6 +4,8 @@ option(PS2X_ENABLE_LTO "Link Release targets with interprocedural optimization"
  
  check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR)
-+
-+option(PS2X_RELEASE_LTCG "Enable whole-program Release optimization" ON)
  
++option(PS2X_RELEASE_LTCG "Enable whole-program Release optimization" ON)
++
  function(EnableFastReleaseMode TargetName)
      message("> Enabling optimization for: ${TargetName}")
-@@ -10,7 +12,6 @@
+     if(MSVC)
+@@ -12,7 +14,6 @@ function(EnableFastReleaseMode TargetName)
                  /O2 # speed
                  /Ob2 # inline aggressively
                  /Oi # intrinsics
@@ -20,7 +22,7 @@ Motivation: https://github.com/Vnnc1/gow-native-pc/blob/main/engine/patches/01-r
                  /Gy # function-level linking
                  /Gw # global data in COMDAT
                  /GF # string pooling
-@@ -26,7 +27,6 @@
+@@ -28,7 +29,6 @@ function(EnableFastReleaseMode TargetName)
          if(TARGET ${TargetName})
              target_link_options(${TargetName} PRIVATE
                  $<$<CONFIG:Release>:
@@ -28,8 +30,8 @@ Motivation: https://github.com/Vnnc1/gow-native-pc/blob/main/engine/patches/01-r
                      /OPT:REF # remove unreferenced
                      /OPT:ICF # fold identical COMDATs
                  >
-@@ -34,9 +34,14 @@
-         endif()
+@@ -41,9 +41,14 @@ function(EnableFastReleaseMode TargetName)
+         return()
      endif()
  
 -    if(IPO_SUPPORTED)

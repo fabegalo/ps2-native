@@ -282,7 +282,7 @@ void spr_destination_chain_test() {
         put(0x0020u, 0xB2u, 0u);
         put(0x0030u, 0x70000001u, 0x70000u); // END
         put(0x0040u, 0xC3u, 0u);
-        memory.writeIORegister(0x1000E000u, 0x81u); // DMAE, STS = fromSPR
+        memory.writeIORegister(0x1000E000u, 0x21u); // DMAE, STS (bits 4-5) = fromSPR
         memory.writeIORegister(spr + 0x80u, 0x3FF0u);
         memory.writeIORegister(spr + 0x20u, 0u);
         memory.writeIORegister(spr, tie ? 0x184u : 0x104u);

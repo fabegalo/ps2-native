@@ -1,6 +1,8 @@
 SCE symbol scanner: a NAME_old alias with the same bytes as NAME is not an ambiguity,
 so older SDK copies of NAME (for example libcdvd sceCdDiskReady) are named and stubbed.
 
+diff --git a/ps2xAnalyzer/src/sce_symbol_scanner.cpp b/ps2xAnalyzer/src/sce_symbol_scanner.cpp
+index 1427138d1f5e257b5c632dc35e6d79ccd3a9eb35..28e95e513971a117f28398530e060de6b0998936 100644
 --- a/ps2xAnalyzer/src/sce_symbol_scanner.cpp
 +++ b/ps2xAnalyzer/src/sce_symbol_scanner.cpp
 @@ -733,6 +733,15 @@ namespace ps2recomp

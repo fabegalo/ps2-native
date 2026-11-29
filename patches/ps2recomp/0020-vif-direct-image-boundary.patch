@@ -2,9 +2,11 @@ Correct the VIF/GIF boundary while preserving the existing fragmented VIF assemb
 Behavioral reference: https://github.com/drakolordx7/KillzoneRecomp/blob/master/patches/ps2recomp/0005-vif1-direct-image-continuation.patch
 Reorganizes the pinned SDK existing IMAGE wrapping into DIRECT payload processing; no new runtime or game overrides.
 
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+index c9a1ca115f65097d1914f9bbc9ca9c54f8a66406..824fa6638ec2c4c79676c8fafb0fdcf7b4c31b00 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer.cpp
 +++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
-@@ -44,9 +44,8 @@
+@@ -44,9 +44,8 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
      auto &pending = transferState()->vif[channel];
      while (sizeBytes || !pending.empty())
      {
@@ -16,7 +18,7 @@ Reorganizes the pinned SDK existing IMAGE wrapping into DIRECT payload processin
          {
              uint32_t command = 0;
              std::memcpy(&command, pending.data(), 4u);
-@@ -57,7 +56,7 @@
+@@ -57,7 +56,7 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
          data += count;
          sizeBytes -= static_cast<uint32_t>(count);
          if (pending.size() < required) return;
@@ -25,9 +27,11 @@ Reorganizes the pinned SDK existing IMAGE wrapping into DIRECT payload processin
          {
              uint32_t command = 0;
              std::memcpy(&command, pending.data(), 4u);
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index d381da0d1f699201e0b10e883c17b6bf442d6507..daf528d246ea456e51a1275f691f1c906485d580 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -314,33 +314,6 @@
+@@ -314,33 +314,6 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
  
      while (pos + 4 <= sizeBytes)
      {
@@ -61,23 +65,22 @@ Reorganizes the pinned SDK existing IMAGE wrapping into DIRECT payload processin
          uint32_t cmd;
          memcpy(&cmd, data + pos, 4);
          pos += 4;
-@@ -505,17 +478,32 @@
+@@ -505,17 +478,32 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              if (qwCount > availableQw)
                  qwCount = availableQw;
  
 -            if (qwCount > 0)
--            {
--                const bool directHl = (opcode == VIF_DIRECTHL);
--                submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
--
--                const uint32_t pendingImageQw = pendingGifImageQwc(data + pos, qwCount * 16u);
--                if (pendingImageQw != 0u)
 +            // PATH2 IMAGE state belongs to GIF data, never to intervening VIFcodes.
 +            const bool directHl = (opcode == VIF_DIRECTHL);
 +            const uint8_t *gifData = data + pos;
 +            uint32_t gifBytes = qwCount * 16u;
 +            while (gifBytes >= 16u)
-+            {
+             {
+-                const bool directHl = (opcode == VIF_DIRECTHL);
+-                submitGifPacket(GifPathId::Path2, data + pos, qwCount * 16, true, directHl);
+-
+-                const uint32_t pendingImageQw = pendingGifImageQwc(data + pos, qwCount * 16u);
+-                if (pendingImageQw != 0u)
 +                if (m_vif1PendingPath2ImageQwc == 0u)
                  {
 -                    m_vif1PendingPath2ImageQwc = pendingImageQw;

@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index a344a9babd47e63fe0c2687bdaa754630ce20cf9..f0ee6c09fb1d998ae48d06411315be92663e232c 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -509,6 +509,11 @@
+@@ -564,6 +564,11 @@ namespace ps2x::iop::detail
              memory.attachSpu2(host.spu2Backend(), &totalCycles);
              CpuState *previous = activeCpu;
              activeCpu = &cpu;
@@ -12,7 +14,7 @@
              const uint64_t start = totalInstructions;
              while (!cpu.stopped && !cpu.yielded && totalInstructions - start < instructionBudget)
              {
-@@ -520,7 +525,6 @@
+@@ -575,7 +580,6 @@ namespace ps2x::iop::detail
                  if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
                      servicePendingGuestCallbacks();
              }
@@ -20,19 +22,19 @@
              return static_cast<uint32_t>(totalInstructions - start);
          }
  
-@@ -722,9 +726,15 @@
+@@ -782,9 +786,15 @@ namespace ps2x::iop::detail
                          ++totalCycles;
                  }
              }
+-            catch (...)
 +            catch (const std::exception &error)
-+            {
-+                // Runtime scheduling must never throw through EeScheduler::accountCycles().
+             {
+                 // Runtime scheduling must never throw through EeScheduler::accountCycles().
 +                if (lastError != error.what()) log(LogLevel::Error, error.what());
 +                lastError = error.what();
 +            }
-             catch (...)
-             {
--                // Runtime scheduling must never throw through EeScheduler::accountCycles().
++            catch (...)
++            {
 +                // Preserve the noexcept scheduler boundary for foreign host callbacks.
              }
          }

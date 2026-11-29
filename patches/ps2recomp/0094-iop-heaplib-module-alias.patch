@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/iop_module_manager.cpp b/ps2xIOP/src/iop_module_manager.cpp
+index 56e4a8fa13c75c9dedbaf14a27d4822ec79160ed..8ec32f9f02fbd0ad5c47022e513a43fd43f2c0ef 100644
 --- a/ps2xIOP/src/iop_module_manager.cpp
 +++ b/ps2xIOP/src/iop_module_manager.cpp
-@@ -22,6 +22,7 @@
+@@ -22,6 +22,7 @@ namespace ps2x::iop::detail
              "modload",
              "stdio",
              "sysclib",

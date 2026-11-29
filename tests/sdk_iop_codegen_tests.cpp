@@ -23,8 +23,8 @@ int main() {
     try {
         registerFixture();
         IopMemory reference, native;
-        const auto refModule = IopModuleLoader::load(kImage, reference, 0x10000);
-        const auto nativeModule = IopModuleLoader::load(kImage, native, 0x10000);
+        const auto refModule = IopModuleLoader::load(kImage, reference);
+        const auto nativeModule = IopModuleLoader::load(kImage, native);
         require(refModule && nativeModule && refModule.base == nativeModule.base && nativeModule.relocationsComplete,
                 "Relocatable fixture did not load");
         IopAotRegistry registry;

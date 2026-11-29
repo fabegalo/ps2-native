@@ -1,48 +1,24 @@
 Use direct paged IOP AOT lookup; preserve byte validation and console-local lifetime.
 Avoid tree traversal for each instruction and allocate only populated code pages.
 
---- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
-+++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
-@@ -1,9 +1,9 @@
- #pragma once
- #include "ps2x/iop/iop_aot.h"
--#include <map>
-+#include <array>
-+#include <memory>
- #include <optional>
- #include <span>
--#include <vector>
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 8f6e938926293f1f71710021dc96aee69d5b98b0..27f7d1a7ffa4725d4a65c11448a1b4820f56f569 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -463,7 +463,7 @@ namespace ps2x::iop::detail
+             }
  
- namespace ps2x::iop::detail {
- class IopAotRegistry {
-@@ -12,12 +12,20 @@
-                 bool relocationsComplete, const IopMemory& memory);
-     std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
-     void eraseRange(uint32_t base, uint32_t size);
--    void clear() { entries.clear(); }
-+    void clear() { for (auto& page : pages) page.reset(); count = 0; }
-+    bool empty() const { return count == 0; }
- private:
-     struct BoundEntry {
--        uint32_t base, instruction;
--        IopAotInstruction execute;
-+        uint32_t base = 0, instruction = 0;
-+        IopAotInstruction execute = nullptr;
-     };
--    std::map<uint32_t, BoundEntry> entries;
-+    // IOP RAM is 2 MiB. Allocate only the 4 KiB code pages actually prepared.
-+    std::array<std::unique_ptr<BoundEntry[]>, 512> pages;
-+    size_t count = 0;
-+    const BoundEntry* find(uint32_t address) const {
-+        if ((address & 3u) || address >= 0x200000u) return nullptr;
-+        const auto& page = pages[address >> 12];
-+        return page ? &page[(address & 0xfffu) >> 2] : nullptr;
-+    }
- };
- }
+             std::optional<bool> native;
+-            try { native = aot.execute(cpu, memory); }
++            try { if (!aot.empty()) native = aot.execute(cpu, memory); }
+             catch (const std::exception& error) {
+                 cpu.stopped = true;
+                 lastError = error.what();
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+index b9a82734d9385366dcb35d52c827341628ca4287..1f1abaf16224ced690f52281c72c7135a048f2d5 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-@@ -53,33 +53,44 @@
+@@ -53,33 +53,44 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
          throw std::runtime_error("IOP AOT cannot bind an incomplete or invalid relocation");
      // Validate every entry before publishing any of them.
      for (const auto& e : module->entries) {
@@ -54,11 +30,11 @@ Avoid tree traversal for each instruction and allocate only populated code pages
          if ((word & ~e.relocationMask) != (e.instruction & ~e.relocationMask))
              throw std::runtime_error("IOP AOT loaded instruction does not match prepared content");
      }
-     for (const auto& e : module->entries) {
++    for (const auto& e : module->entries) {
 +        const auto index = (base + e.offset) >> 12;
 +        if (!pages[index]) pages[index] = std::make_unique<BoundEntry[]>(1024);
 +    }
-+    for (const auto& e : module->entries) {
+     for (const auto& e : module->entries) {
          const auto address = base + e.offset;
 -        entries.emplace(address, BoundEntry{base, memory.read32(address), e.execute});
 +        pages[address >> 12][(address & 0xfffu) >> 2] = BoundEntry{base, memory.read32(address), e.execute};
@@ -97,14 +73,44 @@ Avoid tree traversal for each instruction and allocate only populated code pages
  }
  }
  }
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -409,7 +409,7 @@
-             }
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+index 9a2e2952754f52640a257bfeef723cb18c62188b..51ea1548e8a2ed411fa43feae796e82853eb4310 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+@@ -1,9 +1,9 @@
+ #pragma once
+ #include "ps2x/iop/iop_aot.h"
+-#include <map>
++#include <array>
++#include <memory>
+ #include <optional>
+ #include <span>
+-#include <vector>
  
-             std::optional<bool> native;
--            try { native = aot.execute(cpu, memory); }
-+            try { if (!aot.empty()) native = aot.execute(cpu, memory); }
-             catch (const std::exception& error) {
-                 cpu.stopped = true;
-                 lastError = error.what();
+ namespace ps2x::iop::detail {
+ class IopAotRegistry {
+@@ -12,12 +12,20 @@ public:
+                 bool relocationsComplete, const IopMemory& memory);
+     std::optional<bool> execute(IopCpuState& cpu, IopMemory& memory) const;
+     void eraseRange(uint32_t base, uint32_t size);
+-    void clear() { entries.clear(); }
++    void clear() { for (auto& page : pages) page.reset(); count = 0; }
++    bool empty() const { return count == 0; }
+ private:
+     struct BoundEntry {
+-        uint32_t base, instruction;
+-        IopAotInstruction execute;
++        uint32_t base = 0, instruction = 0;
++        IopAotInstruction execute = nullptr;
+     };
+-    std::map<uint32_t, BoundEntry> entries;
++    // IOP RAM is 2 MiB. Allocate only the 4 KiB code pages actually prepared.
++    std::array<std::unique_ptr<BoundEntry[]>, 512> pages;
++    size_t count = 0;
++    const BoundEntry* find(uint32_t address) const {
++        if ((address & 3u) || address >= 0x200000u) return nullptr;
++        const auto& page = pages[address >> 12];
++        return page ? &page[(address & 0xfffu) >> 2] : nullptr;
++    }
+ };
+ }
