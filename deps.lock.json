@@ -1584,7 +1584,7 @@
   "ps2native_engine": {
     "aot": {
       "repository": "https://github.com/exoteric33/ps2-native-recomp",
-      "commit": "a50471a823c64e0e2893329527820a7c4deed608",
+      "commit": "0cb148f59eb92b391492b32ba23165db5c4f80a2",
       "license": "MIT",
       "files": {
         "include/ps2/cpu.hpp": "98c526abab1051a79e15315c21ccf8b8aa30b1c4b371cd757ae583f8199e4492",
@@ -1598,15 +1598,15 @@
         "LICENSE": "e1b41e544ac8e9b4812ef77e558815cb8251129b5b4473fa202cbcad18fe39bb",
         "recomp/analysis.cpp": "307d7aa4a5d7e157272cd22ee3dabc26b48b5c30520281baf4dbd41bececc040",
         "recomp/analysis.hpp": "0c2cc96c2bb99b87d84fdf8e3dad43fde0f0a9a6b2c2fc959bd600b6464f2b60",
-        "recomp/codegen.cpp": "b0d5a277ede660d142b705ac5d47d21a826966bac3da93249361668b44a4583a",
+        "recomp/codegen.cpp": "6125b254c934e00685c05ebf0455885a82c2f39d71fee13369fb5ecfb5f4d333",
         "recomp/codegen.hpp": "e359f33bfe6ef5c48d3a93dca6596785a3087f4adac2461fab5794b6b3dfc5fb",
-        "recomp/eerecomp_gen.cpp": "108a8522d143bc1c743193b58d6462cc842f8dff7f9ddbf8c771d06711352ed3",
+        "recomp/eerecomp_gen.cpp": "2bbf0eeca97eb2a38c47c93f485a463ff75fd53543090de018c24ad21c09f140",
         "recomp/eerecomp_gen.hpp": "6f29dc344242fbb673ba0a395918a0d0a51cdf67fd2828e610486ff7bf4c8d98",
-        "recomp/elf.cpp": "dbd46cbb562a77aaed9929b220444d7451a1e4b69a58864ff6630e6349744b4f",
+        "recomp/elf.cpp": "ba85f7294e950e4afb0831a8072a96fdb1b26652262c3e83951565b964d58e53",
         "recomp/elf.hpp": "24c7e08bdfdc58d4cdebf42c12c7ac9b4d18a7213264d1817a063d044b10b742",
         "recomp/main.cpp": "7c4eba1136e73ee0dd9e8b01f9b8807d5220c23a5033bee1c910335bb1b35798",
         "recomp/r5900.cpp": "6c2c575ae0fec578effb50b50c23a693fcb5ec151706585a84c3e4d1087e95cb",
-        "recomp/r5900.hpp": "b0b9e7e62f34d81e8997222760ce545292caa2247961ea3c207677c33674755b",
+        "recomp/r5900.hpp": "3c10401516b1f45328511ba2b3a209f7acd95131a4c782915d52d499489ffbf5",
         "recomp/snr2.cpp": "b0369c6589fcb413f2ad07054cbadf8d35551b1f913aa9ac8f6784fce92b14b4",
         "recomp/snr2.hpp": "ded796b4638dd6f4d4511676f3b6b8e48d5fb51068bc911aed851c997036335f",
         "recomp/xff2.hpp": "3b68f5543787ad2f583d47b45ad7d0a86c21c3b95286935465d229b6e59bd6df"
