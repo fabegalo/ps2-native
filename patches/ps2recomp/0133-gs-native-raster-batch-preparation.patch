@@ -1,0 +1,81 @@
+Avoid constructing discarded raster batches for original GS command devices; retain the common vertex queue, display-source state and debug events.
+
+diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+--- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+@@ -172,7 +172,7 @@
+     void processImageData(const uint8_t *data, uint32_t sizeBytes);
+     bool tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes);
+     GSPrimitiveBatch buildDrawBatch(int vertexCount) const;
+-    void updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch);
++    void updatePreferredDisplaySourceForDraw(int vertexCount);
+     GSPresentationRequest buildPresentationRequestUnlocked() const;
+ 
+ 
+@@ -244,6 +244,7 @@
+ 
+     std::unique_ptr<GSRasterBackend> m_backend;
+     bool m_backendSelected = false;
++    bool m_rasterNotifications = true;
+ };
+ 
+ #endif
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -1627,9 +1627,10 @@
+ 
+     if (drawing && m_backend)
+     {
+-        GSPrimitiveBatch batch = buildDrawBatch(needed);
+-        updatePreferredDisplaySourceForDraw(batch);
+-        m_backend->Submit(batch);
++        updatePreferredDisplaySourceForDraw(needed);
++        // Original command devices render the raw GIF packet already submitted.
++        if (m_rasterNotifications)
++            m_backend->Submit(buildDrawBatch(needed));
+         recordDrawDebugEventUnlocked(needed);
+     }
+ 
+@@ -1717,6 +1718,8 @@
+     }
+ 
+     m_backend = std::move(backend);
++    const auto* commands = dynamic_cast<GSCommandBackend*>(m_backend.get());
++    m_rasterNotifications = !commands || commands->needsRasterNotifications();
+     m_backend->Initialize(m_localMemoryStorage, m_localMemorySize);
+     m_backendSelected = selected;
+ }
+@@ -1761,17 +1764,16 @@
+     return batch;
+ }
+ 
+-void GS::updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch)
+-{
+-    const GSDrawState &state = batch.state;
+-    const GSContext &ctx = state.context;
++void GS::updatePreferredDisplaySourceForDraw(int vertexCount)
++{
++    const GSContext &ctx = m_ctx[m_prim.ctxt ? 1 : 0];
+     if (m_hasPreferredDisplaySource && ctx.frame.fbp == m_preferredDisplayDestFbp)
+         m_hasPreferredDisplaySource = false;
+-    if (state.prim.type != GS_PRIM_SPRITE || batch.vertexCount < 2u)
++    if (m_prim.type != GS_PRIM_SPRITE || vertexCount < 2)
+         return;
+ 
+-    const GSVertex &v0 = batch.vertices[0];
+-    const GSVertex &v1 = batch.vertices[1];
++    const GSVertex &v0 = m_vtxQueue[0];
++    const GSVertex &v1 = m_vtxQueue[1];
+     int x0 = static_cast<int>(v0.x) - (ctx.xyoffset.ofx >> 4);
+     int y0 = static_cast<int>(v0.y) - (ctx.xyoffset.ofy >> 4);
+     int x1 = static_cast<int>(v1.x) - (ctx.xyoffset.ofx >> 4);
+@@ -1782,7 +1784,7 @@
+     const int yEnd = y0 + std::max(1, y1 - y0) - 1;
+     const uint8_t alphaMode = static_cast<uint8_t>(ctx.alpha & 0xFFu);
+     const uint8_t alphaFix = static_cast<uint8_t>((ctx.alpha >> 32u) & 0xFFu);
+-    const bool displayCopy = state.prim.tme && state.prim.abe && state.prim.fst && state.prim.ctxt &&
++    const bool displayCopy = m_prim.tme && m_prim.abe && m_prim.fst && m_prim.ctxt &&
+                              ctx.frame.fbp != ctx.tex0.tbp0 && alphaMode == 0x64u &&
+                              (alphaFix == 0x60u || alphaFix == 0x80u) &&
+                              x0 <= 0 && y0 <= 0 && xEnd >= 639 && yEnd >= 447;

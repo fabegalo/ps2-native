@@ -1839,6 +1839,34 @@
           "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "d13fd487533940b709f08abe3cd216aadaecdf60604fd9a2ae3baae4197fa77c"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0132-pad-test-state-native-iop.patch",
+        "sha256": "2a3d62205784c2b683371ba715a9a04e025ec2713400a2e19124df4589284bd5",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Pad.h": "c48815d6406e1fb7ede2e9ede5091e41435663c3692227f3f393dc72ab52289e",
+          "ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp": "4b83803dc9fbd34556b85e1bb4071735f98dc35be0d2785ec3d20b8aef6b5eb3",
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "3dd1799e2dabeae628dd38604db09b1e84290bc0dfcaf5b9ac56320e752dd24d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Pad.h": "be1c4dd737a2ac7d34b49ae92c70aae00f31c47721ad4edfaa94a0a83e39ee98",
+          "ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp": "c61a7a3eaa02dd96eda4a91085997cb8b9ae5fec683497cdc6eb64aa24e778a0",
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "ec5c02ffcc84ba42b852ced699f3ac3b37f600e68a36a649d7396fba45f2da16"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0133-gs-native-raster-batch-preparation.patch",
+        "sha256": "7ed7b61b025eff66f519de51a1bfbccb0796e61502efeec16bb5c089c2d5257b",
+        "base_files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "54b63b7edaf49c326b7e0023a08435376e3eb49ac953a2d63d6a4ea6957dcd09",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "7b921b114a5c219d048fb32bcafbd045a73225e2abe785217bf65a0161dc4e85"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "6ecd02da05016e3415901019174cbe365ac257029769b3e6ce27dd6a8fd92c8b",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "ec3510f99695c0717592981cbd561fb96fc928017c0e52eeb629d24e65c0214e"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

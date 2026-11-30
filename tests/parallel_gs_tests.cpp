@@ -27,7 +27,9 @@ static void require(bool value, const char* message) {
 // The CPU device is a test oracle: the production GPU path must not raster twice.
 class ComparedDevice final : public GSRasterBackend, public GSCommandBackend {
 public:
-    explicit ComparedDevice(ParallelGS::GSInterface& device) : gpu(device) {}
+    explicit ComparedDevice(ParallelGS::GSInterface& device, bool raster = true) : gpu(device), rasterNotifications(raster) {}
+    bool needsRasterNotifications() const override { return rasterNotifications; }
+    const bool rasterNotifications;
     ParallelGS::GSInterface& gpu;
     GSCpuBackend cpu;
     unsigned packets = 0, registers = 0, draws = 0;
@@ -159,6 +161,47 @@ static void frontendCommands(Vulkan::Device& device) {
     frontend.writeRegister(GS_REG_RGBAQ, 0x3f800000ff112233ull);
     frontend.refreshDisplaySnapshot();
     require(backend.registers == 1, "direct register command was suppressed");
+    // A native device consumes every original packet without a decoded raster batch.
+    auto nativeDevice = std::make_unique<ComparedDevice>(gpu, false);
+    auto& native = *nativeDevice;
+    frontend.setRasterBackend(std::move(nativeDevice));
+    frontend.clearDebugHistory();
+    frontend.setDebugHistoryPaused(false);
+    for (bool packed : {false, true}) {
+        if (packed) require(frontend.processNativePackedGIFPacket(bytes, size), "native packet rejected");
+        else frontend.processGIFPacket(bytes, size);
+    }
+    frontend.refreshDisplaySnapshot();
+    gpu.flush();
+    require(native.packets == 2 && native.draws == 0, "native device received a redundant raster batch or lost packets");
+    require(std::memcmp(gpu.map_vram_read(0, vramSize), reference.data(), vramSize) == 0,
+            "native-only packets changed rendered VRAM");
+    unsigned drawEvents = 0;
+    for (const auto& event : frontend.getDebugHistory())
+        if (event.kind == GSDebugEventKind::Draw) {
+            ++drawEvents;
+            require(event.vertexCount == 2 && event.xMin == 4 && event.xMax == 20,
+                    "native-only frontend lost vertex history");
+        }
+    require(drawEvents == 2, "native-only frontend lost draw events");
+    frontend.writeRegister(GS_REG_FRAME_2, 0x20ull | (10ull << 16));
+    frontend.writeRegister(GS_REG_TEX0_2, 0x100ull | (10ull << 14) | (10ull << 26) | (9ull << 30));
+    frontend.writeRegister(GS_REG_ALPHA_2, 0x64ull | (0x60ull << 32));
+    frontend.writeRegister(GS_REG_PRIM, GS_PRIM_SPRITE | (1u << 4) | (1u << 6) | (1u << 8) | (1u << 9));
+    frontend.writeRegister(GS_REG_XYZ2, 0);
+    frontend.writeRegister(GS_REG_XYZ2, (640ull << 4) | (448ull << 20));
+    auto source = frontend.getDebugSnapshot();
+    require(source.hasPreferredDisplaySource && source.preferredDisplayDestFbp == 0x20 &&
+            source.preferredDisplaySourceFrame.fbp == 0x100, "native-only draw lost preferred display source");
+    frontend.writeRegister(GS_REG_PRIM, GS_PRIM_POINT | (1u << 9));
+    frontend.writeRegister(GS_REG_XYZ2, 0);
+    require(!frontend.getDebugSnapshot().hasPreferredDisplaySource, "native-only draw retained invalid display source");
+    auto mirrorDevice = std::make_unique<ComparedDevice>(gpu);
+    auto& mirror = *mirrorDevice;
+    frontend.setRasterBackend(std::move(mirrorDevice));
+    frontend.processGIFPacket(bytes, size);
+    frontend.refreshDisplaySnapshot();
+    require(mirror.draws == 1, "backend replacement did not restore raster notifications");
     unsigned fidelityWidth = 0, fidelityHeight = 0;
     // A corrupt cache must be replaced, not trusted; each backend saves its pipelines on shutdown.
     const auto pipelineCache = std::filesystem::temp_directory_path() / "ps2n-parallel-gs-test-pipelines.bin";

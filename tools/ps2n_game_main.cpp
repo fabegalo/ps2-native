@@ -8,6 +8,7 @@
 #include "pcsx2_audio.h"
 #include "parallel_gs.h"
 #include "pcsx2_gs_dump.h"
+#include "pad_test_input.h"
 #include "runtime/host_devices.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ee_missing_code.h"
@@ -15,6 +16,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "Kernel/Syscalls/Helpers/State.h"
 #include "Kernel/Stubs/MemoryCard.h"
+#include "Kernel/Stubs/Pad.h"
 #include "ps2native/bios.hpp"
 #include "ps2native/io.hpp"
 #include "ps2native/sha256.hpp"
@@ -480,6 +482,40 @@ int run_game(int argc, char** argv) {
             diagnostics = std::jthread([&](std::stop_token stop) { trace_gs(runtime, stop); });
         } else if (std::getenv("PS2N_PERF_TRACE")) {
             diagnostics = std::jthread([&](std::stop_token stop) { trace_progress(runtime, stop); });
+        }
+        std::jthread padInput;
+        if (const char* inputPath = std::getenv("PS2N_TEST_PAD_INPUT")) {
+            if (!*inputPath) throw std::runtime_error("PS2N_TEST_PAD_INPUT requires a file path");
+            padInput = std::jthread([input = path(inputPath)](std::stop_token stop) {
+                struct RestorePad {
+                    ~RestorePad() { ps2_stubs::clearPadOverrideState(); }
+                } restore;
+                std::optional<uint16_t> previous;
+                bool first = true;
+                while (!stop.stop_requested()) {
+                    std::ifstream file(input);
+                    if (!file) {
+                        std::error_code error;
+                        if (!std::filesystem::exists(input, error) && !error) break;
+                        // A writer may briefly deny reads; only removal ends the channel.
+                    }
+                    const auto buttons = ps2native::testing::readPadButtons(file);
+                    file.close();
+                    if (first || buttons != previous) {
+                        if (buttons) {
+                            ps2_stubs::setPadOverrideState(*buttons, 0x80, 0x80, 0x80, 0x80);
+                            std::fprintf(stderr, "[pad-test] buttons=%04x\n", unsigned(*buttons));
+                        } else {
+                            ps2_stubs::clearPadOverrideState();
+                            std::fprintf(stderr, "[pad-test] invalid input; host pad restored\n");
+                        }
+                        previous = buttons;
+                        first = false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                std::fprintf(stderr, "[pad-test] input ended; host pad restored\n");
+            });
         }
         try {
             runtime.run();

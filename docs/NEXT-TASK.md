@@ -29,12 +29,26 @@ a auditoria dos 28 objetos consumidores do SDK não encontrou outro caso.
 O GoW sem LTCG encerrou com código 0; o jogo com LTCG após essa correção
 não foi revalidado. Capturas ao vivo de dois runs síncronos também variaram; não são um oráculo de igualdade byte a byte.
 
-O mantenedor alcançou o primeiro navio antes do último ajuste VIF: 32–38
-vblank/s no início e 21–26 com mais inimigos. Perfil de 10 s: EE ocupa 91% de
-um núcleo, GS 28%; VIF1, microVU, timers e código EE gerado dominam. Só relatou
-lentidão; áudio e controles não foram aferidos separadamente e houve underruns
-SPU2. Próximo: repetir o navio na build atual, incluindo áudio, controles e
-persistência, sem alterar simulação ou efeitos. A nota GoW de 14/11 é histórica.
+New Game → Hero Normal → navio foi repetido sem intervenção do mantenedor.
+Na abertura da luta, com L1 mantido: controle 26,6–29,1; candidato 28,8–29,9
+vblank/s, sem builds desta tarefa ou amostrador nesses intervalos. São janelas
+curtas ao vivo, não replay determinístico nem prova de ganho percentual estável;
+carga externa não foi isolada. Perfis de 10 s: EE ocupa 91–92% de um núcleo,
+GS 37–38%. O patch 0133 elimina a montagem de lotes raster descartados pelo GS
+nativo (5,6% das amostras EE anteriores), preservando vértices, eventos,
+framebuffer preferido e troca de backend. Restam microVU (13,5%), VIF1 (7,9%),
+timers (5,4%) e código EE gerado. Ainda não há 60 estáveis no navio.
+
+0132 compartilha a entrada de teste existente entre HLE e padman IOP.
+`PS2N_TEST_PAD_INPUT` lê botões hexadecimais ativos em zero de um arquivo;
+sem a variável não há thread de leitura. Bloqueio de leitura de 600 ms recuperou
+o canal; remover o arquivo restaurou o controle físico. Combo de oito hits e
+Power Up → luta foram observados. A entrada AOT ausente `0x1b5930` foi aprendida
+na configuração desta revisão, corrigindo a tela preta ao abrir Power Up.
+Nove regressões focadas passaram, incluindo GPU real síncrona e em fila,
+VRAM, eventos/vértices, framebuffer, troca de backend e pacote pad. Áudio ouvido,
+controle físico e saves não foram certificados; houve underruns SPU2. Próximo:
+otimizar o gargalo EE medido e validar áudio/persistência. A nota de 14/11 é histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 

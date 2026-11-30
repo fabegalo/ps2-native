@@ -7,6 +7,9 @@
 #include "runtime/guest_executable_request.h"
 #include "Kernel/Stubs/SIF.h"
 #include "ps2_iop_transport.h"
+#include "ps2_iop_host.h"
+#include "Kernel/Stubs/Pad.h"
+#include "../src/host/pad_test_input.h"
 
 #include <iostream>
 #include <array>
@@ -116,6 +119,41 @@ void vif_stream_test() {
     split.processVIF1Data(reinterpret_cast<const uint8_t *>(&mark), 4u);
     require(split.readIORegister(0x10003C30u) == 0x1234u, "VIF reset retained a partial command");
     require(split.readIORegister(0x10003C60u) == 0u, "Completed VIF command retained NUM");
+}
+
+void native_pad_override_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    PS2IopHostAdapter host(*runtime);
+    struct Restore { ~Restore() { ps2_stubs::clearPadOverrideState(); } } restore;
+    ps2_stubs::setPadOverrideState(0xbfff, 0x11, 0x22, 0x33, 0x44);
+    std::array<uint8_t, 36> packet;
+    packet.fill(0xa5);
+    require(host.readPadState(0, 0, packet.data(), packet.size()), "Native IOP pad override disconnected");
+    require(packet[2] == 0xff && packet[3] == 0xbf && packet[4] == 0x33 && packet[5] == 0x44 &&
+        packet[6] == 0x11 && packet[7] == 0x22 && packet[14] == 0xff && packet[15] == 0 &&
+        packet[32] == 0xa5 && packet[35] == 0xa5, "Native IOP ignored pad override or changed its packet layout");
+    require(host.readPadState(1, 0, packet.data(), packet.size()), "Shared pad override differs between ports");
+    const auto before = packet;
+    require(!host.readPadState(0, 0, packet.data(), 31) && !host.readPadState(-1, 0, packet.data(), 36) &&
+        !host.readPadState(2, 0, packet.data(), 36) && !host.readPadState(0, 1, packet.data(), 36) &&
+        packet == before, "Invalid native pad read changed output");
+    ps2_stubs::clearPadOverrideState();
+    auto& context = runtime->cpu();
+    context.r[4] = context.r[5] = _mm_setzero_si128();
+    ps2_stubs::scePadGetState(nullptr, &context, runtime.get());
+    require(_mm_cvtsi128_si32(context.r[2]) == 0, "Unopened pad reported a connection");
+}
+
+void pad_test_input_test() {
+    for (const auto& [text, expected] : std::array<std::pair<const char*, uint16_t>, 3>{{
+            {"ffff", 0xffff}, {"bfff\n", 0xbfff}, {" 0x7fff ", 0x7fff}}}) {
+        std::istringstream input(text);
+        require(ps2native::testing::readPadButtons(input) == expected, "Pad test buttons differ");
+    }
+    for (const char* text : {"", "bad-input", "10000", "-1", "-ffffffff", "ffff trailing"}) {
+        std::istringstream input(text);
+        require(!ps2native::testing::readPadButtons(input), "Invalid pad test input accepted");
+    }
 }
 
 void ee_timer_clock_test() {
@@ -774,6 +812,8 @@ int main() {
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();
+        pad_test_input_test();
+        native_pad_override_test();
         ee_timer_clock_test();
         ipu_dma_progress_test();
         gif_fifo_progress_test();
