@@ -1,4 +1,20 @@
-# Próxima execução — Simpsons, Shadow of the Colossus & Super Bust-A-Move
+# Próxima execução — God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
+
+## Atual — God of War: desempenho do menu (30/11/2026)
+
+Windows x64 Release, RTX 4070, paraLLEl-GS Fidelity: menu original com Kratos
+estável em 42–44 vblank/s (alvo 60), contra cerca de 7 no início da medição.
+Os patches SDK 0119–0122 integram o microVU aprovado, preservam o renderizador
+selecionado e aceleram UNPACK/MMIO sem alterar os valores do guest. No host,
+compilação de shaders sob demanda e espera pela fence do scanout evitam
+precompilação concorrente e espera global do dispositivo. Oito capturas nos
+mesmos ticks (180–810) permaneceram idênticas entre as etapas GPU medidas.
+Build Release e dez regressões passaram, incluindo Vulkan real e os caminhos
+microVU/interpreter. Isso não certifica gameplay: a inspeção interativa falhou
+na ferramenta; New Game, partida e áudio ainda precisam de validação.
+Próximo: validar entrada em New Game e medir os gargalos restantes no jogo,
+preservando simulação, efeitos e sincronização. A nota GoW de 14/11 abaixo é
+histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 

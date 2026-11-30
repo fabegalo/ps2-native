@@ -1,0 +1,45 @@
+From: ps2-native
+Subject: [PATCH] vu1: let the host replace the VU1 engine behind pcsx2vu1::run
+
+ps2-native installs PCSX2's microVU JIT through setRunner on x86-64; without a runner the interpreter runs as before.
+
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+@@ -20,4 +20,10 @@ namespace pcsx2vu1
+     RunResult run(uint8_t *microMem, uint8_t *dataMem, int64_t startPc, uint32_t top, uint32_t itop,
+                   bool dBitEnabled, bool tBitEnabled, uint64_t maxCycles, const SubmitPath1 &submit,
+                   uint64_t codeGeneration); // changes whenever VU1 micro memory is written
++
++    using Runner = RunResult (*)(uint8_t *microMem, uint8_t *dataMem, int64_t startPc, uint32_t top, uint32_t itop,
++                                 bool dBitEnabled, bool tBitEnabled, uint64_t maxCycles, const SubmitPath1 &submit,
++                                 uint64_t codeGeneration);
++    // Hands every later run() to another VU1 engine (the host's microVU JIT), which then owns the VU1 registers.
++    void setRunner(Runner runner);
+ }
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+@@ -279,10 +279,22 @@ u32 Pcsx2GifUnitShim::TransferGSPacketData(GIF_TRANSFER_TYPE, u8 *mem, u32 size,
+ 
+ namespace pcsx2vu1
+ {
++    namespace
++    {
++        Runner s_runner = nullptr;
++    }
++
++    void setRunner(Runner runner)
++    {
++        s_runner = runner;
++    }
++
+     RunResult run(uint8_t *microMem, uint8_t *dataMem, int64_t startPc, uint32_t top, uint32_t itop,
+                   bool dBitEnabled, bool tBitEnabled, uint64_t maxCycles, const SubmitPath1 &submit,
+                   uint64_t codeGeneration)
+     {
++        if (s_runner)
++            return s_runner(microMem, dataMem, startPc, top, itop, dBitEnabled, tBitEnabled, maxCycles, submit, codeGeneration);
+         aot::report();
+         resetVu1Once();
+         VURegs &vu = vuRegs[1];

@@ -2,6 +2,7 @@
 // the synchronous CPU backend for the same call sequence.
 #include "gs_async_backend.h"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_frontend.h"
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -88,6 +89,18 @@ std::vector<uint8_t> seeded() {
 }
 
 int main() try {
+    // Session startup may configure the default CPU renderer, but must keep an attached backend across resets.
+    {
+        GS frontend;
+        auto vram = seeded();
+        frontend.init(vram.data(), static_cast<uint32_t>(vram.size()));
+        check(!frontend.hasSelectedRasterBackend(), "Default GS backend treated as host-selected");
+        frontend.setRasterBackend(std::make_unique<GSCpuBackend>());
+        frontend.reset();
+        check(frontend.hasSelectedRasterBackend(), "GS reset forgot the selected backend");
+        frontend.setRasterBackend(nullptr);
+        check(!frontend.hasSelectedRasterBackend(), "Default GS selection was not restored");
+    }
     auto syncVram = seeded();
     GSCpuBackend sync;
     sync.Initialize(syncVram.data(), static_cast<uint32_t>(syncVram.size()));

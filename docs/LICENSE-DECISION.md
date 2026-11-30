@@ -17,6 +17,8 @@ O patch `0078-recompiler-register-locals.patch` adapta a geração de código co
 
 O dispositivo gráfico opcional aprovado usa paraLLEl-GS `cc6184af7e0c03da603045ca371ffa5dae9b0655` (LGPL-3.0-or-later) e Granite `16e7395f6a4858c1783dbf6f521f90b9d5f82ac5` (MIT). Volk (MIT), Vulkan-Headers (Apache-2.0/MIT) e RapidJSON (MIT, com avisos próprios das dependências incluídas) têm revisões e árvores verificadas separadamente em `graphics_devices` de `deps.lock.json`. Os textos integrais e créditos permanecem nas fontes fixadas; eventual distribuição deve incluí-los e cumprir as obrigações de código correspondente da obra combinada GPL-3.0. O teste Vulkan local não constitui distribuição nem integração concluída ao jogo.
 
+**30/11/2026 — microVU:** a integração aprovada também compila o microVU e o emissor x86 diretamente da mesma árvore PCSX2 verificada acima, sob GPL-3.0-or-later. Os avisos e créditos permanecem nas fontes originais; a ligação em `src/host/pcsx2_microvu.cpp` segue esses termos. A obra combinada continua sob GPL-3.0, com as mesmas obrigações de fontes correspondentes e avisos. Não houve distribuição.
+
 ## Incorporação HLE do PS2Recomp — decisão de 07/11/2026
 
 O mantenedor autorizou incorporar o código e validou a adaptação do kernel HLE

@@ -1,0 +1,26 @@
+Use the already decoded VIF1 vector directly for unmasked UNPACK, preserving STMOD ROW feedback.
+
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -742,6 +742,20 @@
+                         decompressed[3] = decompressed[1];
+                     }
+ 
++                    // Decoded unmasked vectors replace all lanes; masks need no per-component dispatch.
++                    if (handledFormat && !maskEnable)
++                    {
++                        const bool canAdd = (vl != 3u || vn != 3u);
++                        const uint32_t mode = vif1_regs.mode & 3u;
++                        if (canAdd && (mode == 1u || mode == 2u))
++                            for (uint32_t field = 0u; field < 4u; ++field)
++                                decompressed[field] += vif1_regs.row[field];
++                        if (canAdd && (mode == 2u || mode == 3u))
++                            std::memcpy(vif1_regs.row, decompressed, sizeof(decompressed));
++                        std::memcpy(m_vu1Data + destOff, decompressed, sizeof(decompressed));
++                        continue;
++                    }
++
+                     // Unknown compressed format fallback: preserve legacy raw-copy behavior.
+                     if (!handledFormat && decoded && !maskEnable && (vif1_regs.mode == 0u || vif1_regs.mode == 3u))
+                     {

@@ -12,6 +12,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # Execution: PS2Recomp, unmodified (recompiler, analyzer, runtime, IOP).
 include(cmake/PS2Recomp.cmake)
 include(cmake/PCSX2Components.cmake)
+include(cmake/Pcsx2MicroVU.cmake)
 add_library(ps2n_pcsx2_audio STATIC src/host/pcsx2_audio.cpp)
 target_include_directories(ps2n_pcsx2_audio PUBLIC "${PROJECT_SOURCE_DIR}/src/host")
 target_link_libraries(ps2n_pcsx2_audio PRIVATE kzspu2 ps2_runtime SDL3::SDL3-static)
@@ -121,15 +122,25 @@ if(BUILD_TESTING)
     target_link_libraries(ps2n-sdk-gs-presentation-tests PRIVATE ps2_runtime)
     add_test(NAME sdk-gs-presentation COMMAND ps2n-sdk-gs-presentation-tests)
     add_executable(ps2n-sdk-gs-thread-tests tests/sdk_gs_thread_tests.cpp)
-    add_executable(ps2n-sdk-vu1-aot-tests tests/sdk_vu1_aot_tests.cpp
+    set(_vu1_bridge_sources
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VUflags.cpp"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp")
+    add_executable(ps2n-sdk-vu1-aot-tests tests/sdk_vu1_aot_tests.cpp ${_vu1_bridge_sources})
     target_include_directories(ps2n-sdk-vu1-aot-tests PRIVATE
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib")
     add_test(NAME sdk-vu1-aot COMMAND ps2n-sdk-vu1-aot-tests)
+    if(TARGET ps2n_pcsx2_microvu_impl)
+        add_executable(ps2n-microvu-tests tests/microvu_tests.cpp ${_vu1_bridge_sources})
+        target_include_directories(ps2n-microvu-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/host"
+            "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib")
+        target_link_libraries(ps2n-microvu-tests PRIVATE ps2n_pcsx2_microvu)
+        add_test(NAME microvu COMMAND ps2n-microvu-tests)
+        add_test(NAME microvu-interpreter COMMAND ps2n-microvu-tests --interpreter)
+        set_tests_properties(microvu microvu-interpreter PROPERTIES TIMEOUT 30)
+    endif()
     target_link_libraries(ps2n-sdk-gs-thread-tests PRIVATE ps2_runtime)
     target_include_directories(ps2n-sdk-gs-thread-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/gs")
     add_test(NAME sdk-gs-thread COMMAND ps2n-sdk-gs-thread-tests)

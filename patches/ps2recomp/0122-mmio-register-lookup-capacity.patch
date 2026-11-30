@@ -1,0 +1,15 @@
+Reduce MMIO hash-bucket collisions measured in the GIF FIFO timer update; register storage and timing stay unchanged.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -371,6 +371,9 @@
+ 
+         // Initialize I/O registers
+         m_ioRegisters.clear();
++        // Aligned MMIO addresses collided in the hot GIF_STAT lookup during EE timer updates.
++        m_ioRegisters.max_load_factor(0.25f);
++        m_ioRegisters.reserve(256);
+         // The ELF/HLE entry assumes a runnable DMAC; expose the same DMAE value to guest reads.
+         m_ioRegisters[0x1000E000u] = 1u;
+ 

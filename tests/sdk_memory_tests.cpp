@@ -118,6 +118,57 @@ void vif_stream_test() {
     require(split.readIORegister(0x10003C60u) == 0u, "Completed VIF command retained NUM");
 }
 
+void gif_fifo_progress_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "GIF FIFO register memory initialization");
+    for (unsigned reset = 0; reset < 2; ++reset) {
+        constexpr uint32_t status = 0x10003020u, occupancy = 0x1f000000u;
+        for (uint32_t i = 0; i < 1024; ++i) memory.m_ioRegisters[0x11000000u + i * 16] = i;
+        memory.m_ioRegisters[status] = 0xffffffffu;
+        memory.advanceEeTimers(0);
+        require(memory.m_ioRegisters.at(status) == 0xffffffffu, "GIF FIFO cleared without EE progress");
+        memory.advanceEeTimers(1);
+        require(memory.m_ioRegisters.at(status) == (0xffffffffu & ~occupancy),
+            "EE progress lost GIF FIFO clearing or changed unrelated status bits");
+        require(memory.initialize(), "GIF FIFO session reinitialization");
+        require(memory.readIORegister(status) == 0, "GIF FIFO retained a previous session's state");
+    }
+}
+
+void vif_unmasked_equivalence_test() {
+    PS2Memory direct, masked;
+    require(direct.initialize() && masked.initialize(), "VIF comparison memory initialization");
+    // An all-zero STMASK selects the same source lanes as an unmasked UNPACK.
+    // It exercises the general lane writer as an oracle for the vector store.
+    for (uint32_t format : {0u, 1u, 2u, 4u, 5u, 6u, 8u, 9u, 10u, 12u, 13u, 14u, 15u})
+        for (uint32_t mode = 0; mode < 4; ++mode)
+            for (uint32_t cycle : {0x0101u, 0x0204u, 0x0402u})
+                for (uint32_t address : {0u, 1022u})
+                    for (uint32_t sign : {0u, 0x4000u}) {
+                        direct.vif1_regs = masked.vif1_regs = {};
+                        std::memset(direct.getVU1Data(), 0xA5, PS2_VU1_DATA_SIZE);
+                        std::memset(masked.getVU1Data(), 0xA5, PS2_VU1_DATA_SIZE);
+                        const uint32_t cl = cycle & 255, wl = cycle >> 8;
+                        const uint32_t sources = cl >= wl ? 7u : (7u / wl) * cl + std::min(7u % wl, cl);
+                        const uint32_t vectorBytes = format == 15 ? 2u : ((format >> 2) + 1) * (4u >> (format & 3));
+                        std::vector<uint32_t> stream{0x01000000u | cycle, 0x05000000u | mode,
+                            0x30000000u, 11u, 0xffffffffu, 31u, 0x80000000u, 0x20000000u, 0u,
+                            ((0x60u | format) << 24) | (7u << 16) | sign | address};
+                        for (uint32_t i = 0; i < (sources * vectorBytes + 3) / 4; ++i)
+                            stream.push_back(0x80ff7100u + i * 0x01020304u);
+                        stream.push_back(0); // leave CODE/NUM identical after both commands
+                        direct.processVIF1Data(reinterpret_cast<const uint8_t*>(stream.data()),
+                            static_cast<uint32_t>(stream.size() * 4));
+                        stream[9] |= 0x10000000u; // enable the all-zero mask, preserving payload and STMOD
+                        masked.processVIF1Data(reinterpret_cast<const uint8_t*>(stream.data()),
+                            static_cast<uint32_t>(stream.size() * 4));
+                        require(!std::memcmp(direct.getVU1Data(), masked.getVU1Data(), PS2_VU1_DATA_SIZE),
+                            "Unmasked UNPACK differs from raw-lane mask selection");
+                        require(!std::memcmp(&direct.vif1_regs, &masked.vif1_regs, sizeof(VIFRegisters)),
+                            "Unmasked UNPACK changed ROW feedback or VIF registers");
+                    }
+}
+
 void vif_image_continuation_test() {
     for (uint32_t fragment : {1u, 4u, 64u}) {
         PS2Memory memory;
@@ -617,6 +668,8 @@ int main() {
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();
+        gif_fifo_progress_test();
+        vif_unmasked_equivalence_test();
         vif_image_continuation_test();
         mfifo_test(2u, false);
         mfifo_test(3u, false);

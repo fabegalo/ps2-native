@@ -38,6 +38,9 @@ void ps2n_register_iop_modules();
 void ps2n_register_ee_modules(EeScheduler& scheduler);
 void ps2n_register_vu1_blocks();
 #include "vu_pcsx2/pcsx2_vu1_aot.h"
+#ifdef PS2N_HAVE_MICROVU
+#include "pcsx2_microvu.h"
+#endif
 #include <vector>
 
 void ps2n_hw_watch(uint8_t* rdram, uint32_t guest, std::vector<std::pair<uintptr_t, uint32_t>> functions, PS2Runtime* runtime);
@@ -428,6 +431,9 @@ int run_game(int argc, char** argv) {
         audio.setFailureHandler(&runtime, [](void* owner) noexcept {
             static_cast<PS2Runtime*>(owner)->requestStop();
         });
+#ifdef PS2N_HAVE_MICROVU
+        ps2n_microvu_install();
+#endif
         if (!runtime.initialize(("ps2-native | " + elf.filename().string()).c_str())) {
             std::cerr << "PS2Recomp runtime initialization failed\n";
             return 1;

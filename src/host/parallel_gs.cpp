@@ -13,6 +13,7 @@
 #include "gs_command_backend.h"
 #include "gs_interface.hpp"
 #include "context.hpp"
+#include "fence.hpp"
 #include "thread_id.hpp"
 #include <mutex>
 #include <iostream>
@@ -68,6 +69,15 @@ public:
             throw std::runtime_error("paraLLEl-GS pipeline cache creation failed");
         ParallelGS::GSOptions options{};
         options.super_sampling = enhanced ? ParallelGS::SuperSampling::X4 : ParallelGS::SuperSampling::X1;
+        // Precompiling every variant saturated eight CPU cores throughout the GoW menu, even with a saved cache.
+        // Compile used pipelines on demand; the upstream override still enables bulk precompilation with "0".
+        if (!std::getenv("PGS_SKIP_COMPILATION_TASKS")) {
+#ifdef _WIN32
+            _putenv_s("PGS_SKIP_COMPILATION_TASKS", "1");
+#else
+            setenv("PGS_SKIP_COMPILATION_TASKS", "1", 0);
+#endif
+        }
         if (!gpu_.init(&device_, options)) throw std::runtime_error("paraLLEl-GS requirements unavailable");
         std::cout << "[ps2n-gpu] paraLLEl-GS Vulkan " << device_.get_gpu_properties().deviceName
                   << " mode=" << (enhanced ? "Enhanced" : "Fidelity") << '\n';
@@ -207,8 +217,10 @@ public:
                 {frame.width, frame.height, 1}, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
             cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-            device_.submit(cmd);
-            device_.wait_idle();
+            Vulkan::Fence completion;
+            device_.submit(cmd, &completion);
+            if (!completion) throw std::runtime_error("GS scanout submission fence missing");
+            completion->wait();
             const void* pixels = device_.map_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
             if (!pixels) throw std::runtime_error("GS scanout mapping failed");
             std::memcpy(frame.pixels.data(), pixels, frame.pixels.size());

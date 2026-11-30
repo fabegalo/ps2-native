@@ -1678,6 +1678,56 @@
           "ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp": "0d05bad4e46e34375f4917ba9eed2f45e114c725d4608e9f2a1d464caaf02617"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0119-vu1-bridge-runner-hook.patch",
+        "sha256": "46b9ab0bf918104dab9bf1be978ab7546a5b0e51de1d37db468ecbac3356c78a",
+        "base_files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "e57df202effe82ee41465bb0132554d41732fcb80cdbed837a6043122a350230",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp": "93ee95605e2e1fa2f173d16a769188e331dfc68ffe0df48f4c71c3112b1f70d9"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "449beef5d385872c5c5285a422dd6d84842c68de9e09bf5d61af55f52a62f7c3",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp": "d0882882d2f37b918ca0332bbfa4a62a73b7feebc1890b1c555bbb802405dd59"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0120-preserve-selected-gs-backend.patch",
+        "sha256": "7f9b27e2e3026fd913b5d4afe92fa3c8f0f80f2a41ad50672f906312e0f021f3",
+        "base_files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "eae9ee7ad4bf5e968a72a2cad4a7f57d73174f961888d0d5b52ddfce67425cfb",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "7b58da5aa5c504ce063f3f1a04660f98693f09d5219589c52a1dc6d4b48d2aab",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "2e9ad056fc6936c3ca3b7b271b464fb29693dcb7df36f7f79696d78e038c18eb"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "54b63b7edaf49c326b7e0023a08435376e3eb49ac953a2d63d6a4ea6957dcd09",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "fa61da69a8187bb31f6f90c799d5b9728732f8007cdf79d62d2c0b7bde0f13d5",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "1027357aa39059791d18bf8029ad89fad003ac5057462aac3a17d101c31458b7"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0121-vif1-unmasked-vector-store.patch",
+        "sha256": "99dcf2b37a636c314a02633b9a059240500b9e463a1851abc4de88e80d2040e0",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "e16fd4dba57065efc57ec41d7aa20f75702b4844d1946864dec0ac46effb8a6b"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "4fe51b9bf92ac0842924f156cc4b86d09f5effda8398c5c1d8899736d86a3768"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0122-mmio-register-lookup-capacity.patch",
+        "sha256": "1ca43402d3cd271e418a9108dd35b750abd380c8aec28705c1a67c5976af7193",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "40d8de11aa27066d60c44155895adc01ad0827d6508da13cc6a24b58cef8eb3b"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "d9c23b3b8dc7a4b8cb49a22eee4aab23867661935eb79c64538980983e4bc2d6"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

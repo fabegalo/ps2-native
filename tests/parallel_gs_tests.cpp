@@ -92,6 +92,7 @@ static void frontendCommands(Vulkan::Device& device) {
         else frontend.processGIFPacket(bytes, size);
         require(backend.packets == before + 1 && backend.registers == 0,
                 "raw packet was lost or decoded register commands were duplicated");
+        backend.cpu.Sync(GSSyncReason::DebugReadback);
         gpu.flush();
         require(std::memcmp(gpu.map_vram_read(0, vramSize), reference.data(), vramSize) == 0,
                 "original GIF GPU rendering differs from SDK CPU VRAM");

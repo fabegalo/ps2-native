@@ -1,0 +1,62 @@
+Preserve the host-selected GS backend when starting a session. The default CPU backend
+keeps its upstream async configuration; an attached device must not be replaced.
+
+diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+--- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+@@ -105,6 +105,7 @@
+     void init(uint8_t *vram, uint32_t vramSize, struct GSRegisters *privRegs = nullptr);
+     void reset();
+     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
++    bool hasSelectedRasterBackend() const;
+ 
+     void processGIFPacket(const uint8_t *data, uint32_t sizeBytes);
+     bool processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes);
+@@ -242,6 +243,7 @@
+     bool m_debugHistoryPaused = true;
+ 
+     std::unique_ptr<GSRasterBackend> m_backend;
++    bool m_backendSelected = false;
+ };
+ 
+ #endif
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -1681,8 +1681,15 @@
+     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
+ }
+ 
++bool GS::hasSelectedRasterBackend() const
++{
++    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++    return m_backendSelected;
++}
++
+ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
+ {
++    const bool selected = static_cast<bool>(backend);
+     backend = onGsThread(backend ? std::move(backend) : std::make_unique<GSCpuBackend>());
+ 
+     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+@@ -1707,6 +1714,7 @@
+ 
+     m_backend = std::move(backend);
+     m_backend->Initialize(m_localMemoryStorage, m_localMemorySize);
++    m_backendSelected = selected;
+ }
+ 
+ uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2610,7 +2610,8 @@
+     // drawing on the game thread.
+     {
+         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
+-        if (!asyncSetting || asyncSetting[0] != '0')
++        // Keep the host-selected GPU, tracing or dump backend through session startup.
++        if (!m_gs.hasSelectedRasterBackend() && (!asyncSetting || asyncSetting[0] != '0'))
+         {
+             auto backend = std::make_unique<GSCpuBackend>();
+             backend->SetAsync(true);
