@@ -1656,6 +1656,17 @@
           "ps2xIOP/tests/iop_import_tests.cpp": "0dc17f0fe48f1e5e718ff3a29f5eba4b0e93031ce74230aa3b275d5970e7d675"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0117-gs-finish-no-ee-wait.patch",
+        "sha256": "a6f28631d5798ec2443d8f4e3fad31e2ae24841bc95d584b08a017c157ed7f6f",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "11f1a52cb7ba84b9a8cfdd0a06cfd7602534ad5fcfa209158d45d75c1afc1c6b"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "7b58da5aa5c504ce063f3f1a04660f98693f09d5219589c52a1dc6d4b48d2aab"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

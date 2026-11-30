@@ -1,0 +1,18 @@
+Let GS FINISH order the raster queue without blocking the EE: every host readback already waits for
+the queue, and the synchronous wait cost God of War about 30% of its EE time.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -1525,8 +1525,10 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
+     {
+         if (m_backend)
+         {
++            // Every host readback (ReadVram, snapshots, Present) waits for the
++            // raster queue itself, so FINISH only has to order the batches.
++            // Blocking the EE here cost God of War ~30% of its EE time.
+             m_backend->Flush();
+-            m_backend->Sync(GSSyncReason::Finish);
+         }
+         if (m_privRegs)
+             requestInterruptOnCsrEvent(*m_privRegs, 0x2u);
