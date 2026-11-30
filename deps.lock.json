@@ -1667,6 +1667,17 @@
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "7b58da5aa5c504ce063f3f1a04660f98693f09d5219589c52a1dc6d4b48d2aab"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0118-gs-batch-unused-depth.patch",
+        "sha256": "40fe47aa24e24babf44cda6cf71ac7d69338a99097f836d96fb6aa37df22bcd8",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp": "943c8a600e232a39a890e113ccaa4774b72e7283f29130c2bee9e31236cc4766"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp": "0d05bad4e46e34375f4917ba9eed2f45e114c725d4608e9f2a1d464caaf02617"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

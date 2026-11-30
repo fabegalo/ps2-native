@@ -1,0 +1,96 @@
+Let 2D passes join raster batches: a primitive that neither tests nor writes depth has no depth pages,
+and a sprite samples only its UV box, not the whole declared texture. GoW's post-processing strips left
+ZBUF on their frame or declared 1024x1024 textures, so each one was drawn alone on the GS thread.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -986,6 +986,55 @@ namespace
+     // Each row also costs some setup besides its pixels.
+     constexpr uint64_t kRowCost = 8u;
+ 
++    // Texels a sprite can sample on one axis: DrawSprite interpolates between the two vertex coordinates,
++    // and filtering adds a tap each side. Only CLAMP and in-range REPEAT keep the reads there.
++    bool spriteTexelRange(float a, float b, uint32_t size, uint8_t wrap, bool linear, uint32_t &lo, uint32_t &hi)
++    {
++        if (!std::isfinite(a) || !std::isfinite(b) || size == 0u || wrap > 1u)
++            return false;
++        const double margin = linear ? 1.0 : 0.0;
++        double first = std::floor(std::min(a, b)) - margin;
++        double last = std::ceil(std::max(a, b)) + margin;
++        const double top = static_cast<double>(size - 1u);
++        if (wrap == 0u && (first < 0.0 || last > top))
++            return false;
++        first = std::clamp(first, 0.0, top);
++        last = std::clamp(last, 0.0, top);
++        lo = static_cast<uint32_t>(first);
++        hi = static_cast<uint32_t>(last);
++        return true;
++    }
++
++    // Full-screen passes declare 1024x1024 textures and read a strip of them, so the whole extent would
++    // make them overlap their own frame and draw alone.
++    bool spriteTexelBox(const GSPrimitiveBatch &batch, uint32_t &u0, uint32_t &v0, uint32_t &u1, uint32_t &v1)
++    {
++        const GSDrawState &state = batch.state;
++        if (state.prim.type != GS_PRIM_SPRITE || batch.vertexCount < 2u)
++            return false;
++        const GSVertex &a = batch.vertices[0];
++        const GSVertex &b = batch.vertices[1];
++        float ua, va, ub, vb;
++        if (state.prim.fst)
++        {
++            ua = static_cast<float>(a.u >> 4);
++            va = static_cast<float>(a.v >> 4);
++            ub = static_cast<float>(b.u >> 4);
++            vb = static_cast<float>(b.v >> 4);
++        }
++        else
++        {
++            const float qa = fabsQ(a.q), qb = fabsQ(b.q);
++            ua = a.s / qa * static_cast<float>(state.textureWidth);
++            va = a.t / qa * static_cast<float>(state.textureHeight);
++            ub = b.s / qb * static_cast<float>(state.textureWidth);
++            vb = b.t / qb * static_cast<float>(state.textureHeight);
++        }
++        const uint64_t clamp = state.context.clamp;
++        return spriteTexelRange(ua, ub, state.textureWidth, static_cast<uint8_t>(clamp & 0x3u), state.linearFilter, u0, u1) &&
++               spriteTexelRange(va, vb, state.textureHeight, static_cast<uint8_t>((clamp >> 2) & 0x3u), state.linearFilter, v0, v1);
++    }
++
+     void addRowWeights(std::array<uint64_t, 256> &weights, const PixelBounds &bounds)
+     {
+         if (bounds.empty())
+@@ -1071,14 +1120,20 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+     const uint32_t maxY = ctx.scissor.y1;
+     const uint32_t fbw = std::max<u32>(ctx.frame.fbw, 1u);
+     const PageSpan frame = pageSpan(GSInternal::framePageBaseToBlock(ctx.frame.fbp), fbw, ctx.frame.psm, 0u, 0u, maxX, maxY);
+-    const PageSpan depth = pageSpan(GSInternal::framePageBaseToBlock(ctx.zbuf.zbp), fbw, ctx.zbuf.psm, 0u, 0u, maxX, maxY);
++    // ZTST NEVER/ALWAYS never reads depth and ZMSK never writes it: such a primitive (the 2D passes that
++    // leave ZBUF pointing at their own target) does not touch the depth pages at all.
++    const bool usesDepth = ((ctx.test >> 17) & 3u) >= 2u || !ctx.zbuf.zmask;
++    const PageSpan depth = usesDepth ? pageSpan(GSInternal::framePageBaseToBlock(ctx.zbuf.zbp), fbw, ctx.zbuf.psm, 0u, 0u, maxX, maxY)
++                                     : PageSpan{};
+     PageSpan texture{};
+     if (state.prim.tme)
+     {
+         const auto &tex = ctx.tex0;
+         const uint32_t extentU = (ctx.clamp & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureWidth, 1u);
+         const uint32_t extentV = ((ctx.clamp >> 2) & 0x2u) != 0u ? 1024u : std::max<uint32_t>(state.textureHeight, 1u);
+-        texture = pageSpan(tex.tbp0, tex.tbw, tex.psm, 0u, 0u, extentU - 1u, extentV - 1u);
++        uint32_t u0 = 0u, v0 = 0u, u1 = extentU - 1u, v1 = extentV - 1u;
++        spriteTexelBox(batch, u0, v0, u1, v1);
++        texture = pageSpan(tex.tbp0, tex.tbw, tex.psm, u0, v0, u1, v1);
+     }
+     // T8H/T4HL/T4HH sample only the top byte of 32-bit words, which RGB24/Z24 writes leave alone, so
+     // such reads do not depend on the order of those writes.
+@@ -2772,7 +2827,8 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
+     for (int i = 0; i < n; ++i)
+     {
+         frameRaw[i] = readTarget(fpsm, m_vram + frameOff[i]);
+-        depthRaw[i] = readTarget(zpsm, m_vram + depthOff[i]);
++        // Only the depth tests read it, and an unused depth buffer may be another band's frame.
++        depthRaw[i] = pipe.ztestMethod >= 2u ? readTarget(zpsm, m_vram + depthOff[i]) : 0u;
+     }
+ 
+     // Blended colour for every pixel, as if it passes and blends; the ordered loop below decides which

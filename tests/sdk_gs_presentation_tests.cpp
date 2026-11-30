@@ -53,6 +53,8 @@ int main() try {
                 backend.TextureFlush();
                 backend.Submit(batch);
             }
+    // Batched sprites may still be queued or drawing on the raster workers.
+    backend.Sync(GSSyncReason::DebugReadback);
     uint64_t drawHash = 14695981039346656037ull;
     for (auto byte : vram) { drawHash ^= byte; drawHash *= 1099511628211ull; }
 #if defined(_MSC_VER) && defined(_M_X64)
