@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 extern void vu1Exec(VURegs*);
+extern bool ps2n_other_vu1_pair(VURegs*, u64);
 
 namespace {
 alignas(16) std::array<u8, 0x4000> micro{}, memory{};
@@ -55,7 +56,8 @@ void invalidation() {
 }
 
 template <u32 Upper, u32 Lower = nop>
-void compare(u64 end = ~0ull) {
+void compare(u64 end = ~0ull,
+             bool (*execute)(VURegs*, u64) = &pcsx2vu1_aot_ops::pair<0, Upper, Lower>) {
     VU1.VI[REG_TPC].UL = 0;
     const u32 words[]{Lower, Upper};
     std::memcpy(micro.data(), words, sizeof words);
@@ -72,7 +74,7 @@ void compare(u64 end = ~0ull) {
     std::memcpy(vuRegs, before.data(), sizeof vuRegs);
     memory = dataBefore;
     vif1Regs = vifBefore;
-    const bool actual = pcsx2vu1_aot_ops::pair<0, Upper, Lower>(&VU1, end);
+    const bool actual = execute(&VU1, end);
     if (std::memcmp(vuRegs, expected.data(), sizeof vuRegs) || memory != dataExpected ||
         std::memcmp(&vif1Regs, &vifExpected, sizeof vif1Regs) || actual != continues) {
         const auto* a = reinterpret_cast<const unsigned char*>(vuRegs);
@@ -127,6 +129,7 @@ int main() {
             compare<0x000002ffu>();
             compare<0x000002ffu>(VU1.cycle + 1); // exact budget boundary
         }
+        compare<0x01e208e8u>(~0ull, &ps2n_other_vu1_pair); // Separate generated translation unit.
         compare<0x400002ffu>(); // E and its delay flush
         compare<0x000002ffu>();
         invalidation();

@@ -1,31 +1,40 @@
 # Próxima execução — God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
 
-## Atual — God of War: menu próximo de 60, CPU limita o navio (30/11/2026)
+## Atual — God of War: menu próximo de 60, navio limitado pela CPU (30/11/2026)
 
-Windows x64 Release, RTX 4070, paraLLEl-GS Fidelity: trecho aquecido do menu
-em 59,1–59,7 vblank/s, com queda a 57,2; início em 45,3. O alvo continua sendo
-60 estáveis. Tracing pesado e amostrador estavam desligados; carga externa
-não foi isolada, a pedido do mantenedor. A tabela MMIO maior não demonstrou
-ganho consistente e foi descartada, assim como a redução de submissões Vulkan.
+Windows x64 Release sem LTCG, RTX 4070, paraLLEl-GS Fidelity, microVU: menu aquecido em
+59,5–59,6 vblank/s. Com os mesmos flags e estado, o desempacotamento VIF1 novo
+reduziu a thread mais ocupada de 86% para 80% de um núcleo. Tracing pesado,
+amostrador e builds desta tarefa estavam desligados na comparação; carga
+externa não foi isolada, a pedido do mantenedor. O alvo continua sendo 60 estáveis.
 
-O alfa interno do GS já não vira transparência na janela: o mantenedor
-confirmou o fim das listras na introdução. Scanouts compactos e maiores que
-640×512 são copiados integralmente. A fila GS aprovada em 13/11 agora atende
-também aos comandos nativos, com cópia dos pacotes, ordenação, erros explícitos,
-contexto FP do chamador e campo do vblank capturado. Notificações raster vazias
-do Vulkan não são enfileiradas; cada desenho continua no pacote original.
-Os patches SDK 0124–0129 também reduzem divisões UNPACK e consultas MMIO,
-preservando destinos, ROW, DMA e latência IPU nas regressões.
+O mantenedor confirmou o fim das listras na introdução após a correção do alfa
+da janela; scanouts compactos e maiores que 640×512 são copiados integralmente.
+A fila GS aprovada em 13/11 também atende aos comandos nativos, com cópia dos
+pacotes, ordenação, erros explícitos, FP do chamador e campo de vblank capturado.
+Notificações raster vazias não são enfileiradas; os desenhos seguem nos pacotes
+originais. Os patches SDK 0124–0129 reduzem divisões UNPACK e consultas MMIO;
+0130 dá linkage privado aos auxiliares VU gerados; 0131 decodifica formatos VIF
+compactos sem passagem escalar pela pilha, com SSE2 opcional e fallback escalar.
+As regressões verificam os 624 casos VIF de sinal/máscara/ROW, ciclos e wrap,
+frequências e bordas de IRQ dos timers e VRAM/FIFO/scanout Vulkan reais.
 
-Controles Vulkan reais síncronos/assíncronos verificam VRAM completa, FIFO,
-uploads, alfa, campos e FP. Capturas ao vivo de dois runs síncronos também
-variaram; não são um oráculo de igualdade byte a byte. O mantenedor alcançou
-o primeiro navio na versão atual: 32–38 vblank/s no início e 21–26 com mais
-inimigos. Perfil de 10 s: EE ocupa 91% de um núcleo; VIF1, microVU, timers e
-código EE gerado dominam, enquanto a thread GS ocupa 28%. O mantenedor só notou lentidão; áudio e controles
-não foram aferidos separadamente e houve underruns SPU2 nesta sessão lenta. Próximo:
-medir otimização global de Release (desligada no build de iteração), mantendo
-simulação, efeitos e os mesmos controles. A nota GoW de 14/11 é histórica.
+LTCG não demonstrou ganho no menu e os flags de iteração foram restaurados.
+Uma tentativa de simplificar os clocks dos timers usou mais CPU (91% contra
+86% no controle atualizado) e foi descartada, assim como a tabela MMIO maior
+e a redução de submissões Vulkan. Um objeto do gravador de GS de 14/11 tinha
+zero dependências de headers e um destrutor antigo; foi invalidado e recompilado.
+O teste agora inclui esse gravador e rejeitou a duplicata antes da correção;
+a auditoria dos 28 objetos consumidores do SDK não encontrou outro caso.
+O GoW sem LTCG encerrou com código 0; o jogo com LTCG após essa correção
+não foi revalidado. Capturas ao vivo de dois runs síncronos também variaram; não são um oráculo de igualdade byte a byte.
+
+O mantenedor alcançou o primeiro navio antes do último ajuste VIF: 32–38
+vblank/s no início e 21–26 com mais inimigos. Perfil de 10 s: EE ocupa 91% de
+um núcleo, GS 28%; VIF1, microVU, timers e código EE gerado dominam. Só relatou
+lentidão; áudio e controles não foram aferidos separadamente e houve underruns
+SPU2. Próximo: repetir o navio na build atual, incluindo áudio, controles e
+persistência, sem alterar simulação ou efeitos. A nota GoW de 14/11 é histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 

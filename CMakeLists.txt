@@ -127,7 +127,8 @@ if(BUILD_TESTING)
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VUflags.cpp"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp")
-    add_executable(ps2n-sdk-vu1-aot-tests tests/sdk_vu1_aot_tests.cpp ${_vu1_bridge_sources})
+    add_executable(ps2n-sdk-vu1-aot-tests tests/sdk_vu1_aot_tests.cpp
+        tests/sdk_vu1_aot_linkage.cpp ${_vu1_bridge_sources})
     target_include_directories(ps2n-sdk-vu1-aot-tests PRIVATE
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2"
         "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib")

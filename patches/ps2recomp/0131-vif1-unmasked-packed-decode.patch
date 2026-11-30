@@ -1,0 +1,80 @@
+Decode unmasked packed VIF1 formats directly in SSE2 registers where available; preserve the scalar path, lane replication, bounded V3 reads, ROW feedback and cycles.
+
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -1,6 +1,9 @@
+ // Based on Blackline Interactive implementation
+ #include "runtime/ps2_memory.h"
+ #include <cstring>
++#if defined(_M_X64) || defined(__SSE2__)
++#include <emmintrin.h>
++#endif
+ 
+ enum VIFCmd : uint8_t
+ {
+@@ -599,9 +602,6 @@
+                         continue;
+                     }
+ 
+-                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
+-                    std::memcpy(lanes, m_vu1Data + destOff, sizeof(lanes));
+-                    uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
+                     bool decoded = false;
+ 
+                     // Fill cycles (CL < WL) unpack the next source vector without consuming it, like PCSX2's
+@@ -614,6 +614,54 @@
+                             ++srcIndex;
+                         decoded = true;
+                     }
++
++#if defined(_M_X64) || defined(__SSE2__)
++                    // Packed unmasked formats define every lane; decode in registers without scalar stack round trips.
++                    if (srcVec && !maskEnable &&
++                        ((vl == 1u && (vn == 1u || vn == 3u)) || (vl == 2u && (vn == 2u || vn == 3u))))
++                    {
++                        __m128i packed;
++                        if (vl == 1u && vn == 3u)
++                        {
++                            int64_t raw;
++                            std::memcpy(&raw, srcVec, 8);
++                            packed = _mm_cvtsi64_si128(raw);
++                        }
++                        else
++                        {
++                            int32_t raw = 0;
++                            if (vl == 2u && vn == 2u && static_cast<size_t>(data + sizeBytes - srcVec) < 4u)
++                                std::memcpy(&raw, srcVec, 3); // Last V3 W remains zero when no next element exists.
++                            else
++                                std::memcpy(&raw, srcVec, 4);
++                            packed = _mm_cvtsi32_si128(raw);
++                        }
++                        const __m128i zero = _mm_setzero_si128();
++                        __m128i unpacked;
++                        if (vl == 1u)
++                            unpacked = zeroExtend ? _mm_unpacklo_epi16(packed, zero)
++                                : _mm_srai_epi32(_mm_unpacklo_epi16(packed, packed), 16);
++                        else if (zeroExtend)
++                            unpacked = _mm_unpacklo_epi16(_mm_unpacklo_epi8(packed, zero), zero);
++                        else
++                        {
++                            const __m128i words = _mm_srai_epi16(_mm_unpacklo_epi8(packed, packed), 8);
++                            unpacked = _mm_srai_epi32(_mm_unpacklo_epi16(words, words), 16);
++                        }
++                        if (vn == 1u) unpacked = _mm_shuffle_epi32(unpacked, _MM_SHUFFLE(1, 0, 1, 0));
++                        const uint32_t mode = vif1_regs.mode & 3u;
++                        if (mode == 1u || mode == 2u)
++                            unpacked = _mm_add_epi32(unpacked, _mm_loadu_si128(reinterpret_cast<const __m128i*>(vif1_regs.row)));
++                        if (mode == 2u || mode == 3u)
++                            _mm_storeu_si128(reinterpret_cast<__m128i*>(vif1_regs.row), unpacked);
++                        _mm_storeu_si128(reinterpret_cast<__m128i*>(m_vu1Data + destOff), unpacked);
++                        continue;
++                    }
++#endif
++
++                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
++                    std::memcpy(lanes, m_vu1Data + destOff, sizeof(lanes));
++                    uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
+ 
+                     auto extend16 = [&](uint16_t raw) -> uint32_t
+                     {

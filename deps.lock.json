@@ -1817,6 +1817,28 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "dfc622ab4c98f9c1c6753691019ec040e64c3d1d8c0e36ce4dbc1f1925e64f94"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0130-vu1-aot-private-opcode-linkage.patch",
+        "sha256": "260ad70e2abee9ae32c0bafb5d44a25a5f9cd23cfa666c11faf7508e10da2d7e",
+        "base_files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h": "7ef9e97a79b7d8e8a2b11cae47fdaf8db136c5dbbf74e42c2d1da4a35d7f9208"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h": "ef0a1b0e595c8bd47d50f668f23e278493de9ed8409492f0b219d0d95cc47edb"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0131-vif1-unmasked-packed-decode.patch",
+        "sha256": "e3cf78bf24609d4cebbb7c8eb8567661648aff57329988ed60889ef61beacf41",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "5961e4d97fc1ce9a650e847286ae43e61b95fe0441ed03ef6d8c3d6171280a91"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "d13fd487533940b709f08abe3cd216aadaecdf60604fd9a2ae3baae4197fa77c"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

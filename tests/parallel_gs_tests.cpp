@@ -5,6 +5,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "gs_command_backend.h"
 #include "parallel_gs.h"
+#include "pcsx2_gs_dump.h"
 #include "runtime/ps2_memory.h"
 #include <algorithm>
 #include <cfenv>
@@ -77,6 +78,13 @@ static void frontendCommands(Vulkan::Device& device) {
     std::memset(gpu.map_vram_write(0, vramSize), 0, vramSize);
     gpu.end_vram_write(0, vramSize);
     std::vector<uint8_t> reference(vramSize);
+    {
+        // Pull the diagnostic archive member too: it embeds the same SDK CPU backend.
+        GSRegisters registers{};
+        auto recorder = ps2n_pcsx2_gs_dump(registers, "unused.gs", ~uint64_t(0), 1);
+        recorder->Initialize(reference.data(), vramSize);
+        recorder->Reset();
+    }
     GS frontend;
     frontend.init(reference.data(), vramSize);
     auto owned = std::make_unique<ComparedDevice>(gpu);

@@ -118,6 +118,54 @@ void vif_stream_test() {
     require(split.readIORegister(0x10003C60u) == 0u, "Completed VIF command retained NUM");
 }
 
+void ee_timer_clock_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "EE timer memory initialization");
+    constexpr uint64_t eeHz = 294912000u;
+    constexpr uint64_t frequencies[]{147456000u, 9216000u, 576000u, 15734u};
+    constexpr uint64_t chunks[]{0, 1, 1, 1, 31, 32, 33, 511, 512, 513,
+        eeHz - 1, eeHz, eeHz + 1, 0xffffffffffffffffull, 1, 0x8000000000000000ull, 1};
+    // Exact accumulated clock ratios, computed with integers wider than the input cycle chunks.
+    constexpr uint32_t expected[][17]{
+        {0x1234, 0x1234, 0x1235, 0x1235, 0x1245, 0x1255, 0x1265, 0x1365, 0x1465, 0x1565, 0x1565, 0x1565, 0x1565, 0x1565, 0x1565, 0x1565, 0x1566},
+        {0x1234, 0x1234, 0x1234, 0x1234, 0x1235, 0x1236, 0x1237, 0x1247, 0x1257, 0x1267, 0xb267, 0x5267, 0xf267, 0xf267, 0xf267, 0xf267, 0xf267},
+        {0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1235, 0x1236, 0x1237, 0xdc37, 0xa637, 0x7037, 0x7037, 0x7037, 0x7037, 0x7037},
+        {0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x1234, 0x4faa, 0x8d20, 0xca96, 0xf60c, 0xf60c, 0x8bc7, 0x8bc7},
+    };
+    static_assert(std::size(expected[0]) == std::size(chunks));
+    for (uint32_t timer = 0; timer < 4; ++timer)
+        for (uint32_t clock = 0; clock < 4; ++clock) {
+            const uint32_t base = 0x10000000u + timer * 0x800u;
+            memory.resetEeTimers();
+            memory.writeIORegister(base, 0x1234);
+            memory.writeIORegister(base + 0x10, 0x80u | clock);
+            for (size_t i = 0; i < std::size(chunks); ++i) {
+                require(memory.advanceEeTimers(chunks[i]) == 0 && memory.readIORegister(base) == expected[clock][i],
+                    "EE timer frequency, fractional carry or long cycle chunk differs");
+            }
+            for (bool zeroReturn : {false, true}) {
+                memory.resetEeTimers();
+                memory.writeIORegister(base + 0x20, 2);
+                memory.writeIORegister(base + 0x10, 0x180u | clock | (zeroReturn ? 0x40u : 0u));
+                const uint64_t untilCompare = (2 * eeHz + frequencies[clock] - 1) / frequencies[clock];
+                require(memory.advanceEeTimers(untilCompare - 1) == 0 && memory.readIORegister(base) == 1,
+                    "EE timer compare fired before its clock edge");
+                require(memory.advanceEeTimers(1) == (1u << timer) &&
+                    memory.readIORegister(base) == (zeroReturn ? 0u : 2u) &&
+                    (memory.readIORegister(base + 0x10) & 0x400u), "EE timer compare edge or zero return differs");
+                require(memory.advanceEeTimers(1) == 0, "EE timer repeated a latched compare interrupt");
+            }
+            memory.resetEeTimers();
+            memory.writeIORegister(base, 0xffff);
+            memory.writeIORegister(base + 0x10, 0x280u | clock);
+            const uint64_t untilOverflow = (eeHz + frequencies[clock] - 1) / frequencies[clock];
+            require(memory.advanceEeTimers(untilOverflow - 1) == 0 && memory.readIORegister(base) == 0xffff,
+                "EE timer overflow fired before its clock edge");
+            require(memory.advanceEeTimers(1) == (1u << timer) && memory.readIORegister(base) == 0 &&
+                (memory.readIORegister(base + 0x10) & 0x800u), "EE timer overflow edge differs");
+        }
+}
+
 void ipu_dma_progress_test() {
     PS2Memory memory;
     require(memory.initialize(), "IPU DMA memory initialization");
@@ -726,6 +774,7 @@ int main() {
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();
+        ee_timer_clock_test();
         ipu_dma_progress_test();
         gif_fifo_progress_test();
         vif_cycle_address_test();

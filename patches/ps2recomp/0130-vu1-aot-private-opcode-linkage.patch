@@ -1,0 +1,19 @@
+Give generated VU1 opcode helpers internal linkage, preserving the shared VU state and allowing multiple blocks with Release LTCG.
+
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+@@ -38,6 +38,8 @@
+ #define _vuXGKICKTransfer aot_vuXGKICKTransfer
+ #define _vuFlushAll aot_vuFlushAll
+ 
++// Each generated translation unit owns its opcode helpers. VURegs remains shared.
++namespace {
+ namespace pcsx2vu1_aot_ops
+ {
+     // What the headers declare for the originals, for uses ahead of the definitions.
+@@ -315,3 +317,4 @@
+         return VU->VI[REG_TPC].UL == Pc + 8u && (VU0.VI[REG_VPU_STAT].UL & 0x100u) != 0u && VU->cycle < budgetEnd;
+     }
+ }
++}
