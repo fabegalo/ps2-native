@@ -6,6 +6,11 @@
 #include "gs_command_backend.h"
 #include "parallel_gs.h"
 #include "runtime/ps2_memory.h"
+#include <algorithm>
+#include <cfenv>
+#if defined(_M_X64) || defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -26,8 +31,16 @@ public:
     GSCpuBackend cpu;
     unsigned packets = 0, registers = 0, draws = 0;
     bool failPacket = false;
+    int packetRounding = FE_TONEAREST;
+#if defined(_M_X64) || defined(__SSE__)
+    unsigned packetFpcr = 0;
+#endif
     void submitGsPacket(const uint8_t* data, uint32_t size) override {
         if (failPacket) throw std::runtime_error("injected packet failure");
+        packetRounding = std::fegetround();
+#if defined(_M_X64) || defined(__SSE__)
+        packetFpcr = _mm_getcsr();
+#endif
         ++packets;
         gpu.gif_transfer(0, data, size);
     }
@@ -88,8 +101,29 @@ static void frontendCommands(Vulkan::Device& device) {
     const auto size = static_cast<uint32_t>(packet.size() * sizeof(uint64_t));
     for (bool packed : {false, true}) {
         const auto before = backend.packets;
+        const int rounding = std::fegetround();
+#if defined(_M_X64) || defined(__SSE__)
+        const unsigned fpcr = _mm_getcsr();
+#endif
+        std::fesetround(FE_TOWARDZERO); // XGKICK originates inside the VU floating-point environment.
+#if defined(_M_X64) || defined(__SSE__)
+        _mm_setcsr(_mm_getcsr() | 0x8040u); // FTZ/DAZ as used by microVU
+        const unsigned expectedFpcr = _mm_getcsr() & 0xffc0u;
+#endif
         if (packed) require(frontend.processNativePackedGIFPacket(bytes, size), "valid packed packet rejected");
         else frontend.processGIFPacket(bytes, size);
+        std::fesetround(rounding);
+#if defined(_M_X64) || defined(__SSE__)
+        _mm_setcsr(fpcr);
+#endif
+        const auto originalPacket = packet;
+        std::fill(packet.begin(), packet.end(), 0); // queued packets must own their bytes
+        frontend.refreshDisplaySnapshot();
+        require(backend.packetRounding == FE_TOWARDZERO, "GS queue lost caller rounding mode");
+#if defined(_M_X64) || defined(__SSE__)
+        require((backend.packetFpcr & 0xffc0u) == expectedFpcr, "GS queue lost caller SIMD FP control");
+#endif
+        std::copy(originalPacket.begin(), originalPacket.end(), packet.begin());
         require(backend.packets == before + 1 && backend.registers == 0,
                 "raw packet was lost or decoded register commands were duplicated");
         backend.cpu.Sync(GSSyncReason::DebugReadback);
@@ -100,14 +134,22 @@ static void frontendCommands(Vulkan::Device& device) {
     require(backend.draws == 2, "CPU mirror lost vertex kicks");
     require(!frontend.processNativePackedGIFPacket(bytes, size - 16), "truncated packet accepted");
     require(backend.packets == 2, "rejected packed packet reached GPU");
-    backend.failPacket = true;
-    bool caught = false;
-    try { frontend.processGIFPacket(bytes, size); }
-    catch (const std::runtime_error&) { caught = true; }
-    require(caught && !backend.mirroringGsPacket(), "packet failure left mirror suppression active");
-    backend.failPacket = false;
+    {
+        std::vector<uint8_t> failedVram(vramSize);
+        GS failed;
+        failed.init(failedVram.data(), vramSize);
+        auto device = std::make_unique<ComparedDevice>(gpu);
+        auto* failing = device.get();
+        failing->failPacket = true;
+        failed.setRasterBackend(std::move(device));
+        bool caught = false;
+        try { failed.processGIFPacket(bytes, size); failed.refreshDisplaySnapshot(); }
+        catch (const std::runtime_error&) { caught = true; }
+        require(caught && !failing->mirroringGsPacket(), "queued packet failure lost its error or mirror cleanup");
+    }
     // Direct HLE register writes must still reach the device after both paths.
     frontend.writeRegister(GS_REG_RGBAQ, 0x3f800000ff112233ull);
+    frontend.refreshDisplaySnapshot();
     require(backend.registers == 1, "direct register command was suppressed");
     unsigned fidelityWidth = 0, fidelityHeight = 0;
     // A corrupt cache must be replaced, not trusted; each backend saves its pipelines on shutdown.
@@ -198,13 +240,33 @@ static void frontendCommands(Vulkan::Device& device) {
         std::thread reader([&] { threadedPixel = host.ReadVram(0, 0x300, 1, 3, 0); });
         reader.join();
         require(threadedPixel == upload[3], "serialized Vulkan access from another host thread failed");
+        if (!enhanced) {
+            std::vector<uint32_t> fields(64 * 32);
+            for (unsigned y = 0; y < 32; ++y)
+                std::fill_n(fields.data() + y * 64, 64, y & 1 ? 0xffc0b0a0u : 0xff102030u);
+            host.uploadImageNative(1ull << 48, 0, 64ull | (32ull << 32), 0,
+                reinterpret_cast<const uint8_t*>(fields.data()), static_cast<uint32_t>(fields.size() * 4));
+            host.refreshDisplaySnapshot();
+            GSPresentationRequest latched{};
+            latched.pmode = registers.pmode;
+            latched.dispfb1 = registers.dispfb1;
+            latched.display1 = registers.display1;
+            latched.smode2 = 1;
+            latched.vsyncTick = 6;
+            registers.csr.fetch_and(~0x2000ull);
+            const auto field = scanoutBackend->Present(latched);
+            registers.csr.fetch_or(0x2000ull); // guest advanced after this presentation request
+            const auto later = scanoutBackend->Present(latched);
+            require(field && later && field.pixels == later.pixels,
+                    "latched scanout used a later CSR field instead of its vblank");
+        }
         std::cout << "PASS production host scanout " << width << 'x' << height
                   << ", VRAM, FIFO, recycled contexts, enhanced=" << enhanced << std::endl;
     }
     require(std::filesystem::file_size(pipelineCache) > corruptSize, "paraLLEl-GS pipeline cache was not saved");
     std::filesystem::remove(pipelineCache);
     device.wait_idle();
-    std::cout << "PASS original GIF/packed command boundary, full CPU/GPU VRAM, rejection and recovery" << std::endl;
+    std::cout << "PASS original GIF/packed command boundary, full CPU/GPU VRAM, rejection and queued errors" << std::endl;
 }
 
 static void drawAndRead(Vulkan::Device& device, ParallelGS::SuperSampling sampling) {

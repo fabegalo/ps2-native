@@ -137,6 +137,7 @@ public:
         directHwreg_ = address == GS_REG_HWREG;
     }
     // These notifications mirror commands already delivered above, including direct writes.
+    bool needsRasterNotifications() const override { return false; }
     void Submit(const GSPrimitiveBatch&) override {}
     void LoadClut(const GSTex0Reg&, const GSTexClutReg&) override {}
     void TextureFlush() override {}
@@ -191,7 +192,8 @@ public:
         p.qwords_hi[8] = registers_.busdir;
         p.qwords_hi[16] = registers_.siglblid;
         ParallelGS::VSyncInfo info{};
-        info.phase = (p.qwords_hi[0] >> 13) & 1;
+        // CSR may already describe a later field after the GS queue drains.
+        info.phase = static_cast<uint32_t>(request.vsyncTick & 1u);
         info.dst_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         info.dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
         info.dst_access = VK_ACCESS_2_TRANSFER_READ_BIT;

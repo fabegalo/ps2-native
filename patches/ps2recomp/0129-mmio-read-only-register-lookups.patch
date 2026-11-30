@@ -1,0 +1,33 @@
+Use read-only register lookups for inactive fromIPU DMA and avoid duplicate GIF status lookups; keep output latency, empty-DMA completion and FIFO status timing.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2040,8 +2040,8 @@
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    uint32_t &chcr = m_ioRegisters[kFromIpu];
+-    if ((chcr & 0x100u) == 0u)
++    const auto channel = m_ioRegisters.find(kFromIpu);
++    if (channel == m_ioRegisters.end() || (channel->second & 0x100u) == 0u)
+         return;
+     uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+     uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
+@@ -2863,9 +2863,13 @@
+ 
+     if (address == 0x10003020u) // GIF_STAT
+     {
+-        uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
+-        const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
+-        const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
++        const auto stored = [this](uint32_t reg) {
++            const auto entry = m_ioRegisters.find(reg);
++            return entry == m_ioRegisters.end() ? 0u : entry->second;
++        };
++        uint32_t stat = stored(address);
++        const uint32_t mode = stored(0x10003010u);
++        const uint32_t ctrl = stored(0x10003000u);
+ 
+         // M3R and IMT mirror GIF_MODE, PSE mirrors GIF_CTRL, and M3P is the
+         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.

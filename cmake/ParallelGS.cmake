@@ -34,6 +34,11 @@ function(ps2n_add_parallel_gs)
         target_include_directories(ps2n-parallel-gs-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/gs")
         add_test(NAME parallel-gs-device COMMAND ps2n-parallel-gs-tests)
         set_tests_properties(parallel-gs-device PROPERTIES TIMEOUT 60 LABELS "gpu")
+        add_test(NAME parallel-gs-device-synchronous COMMAND ps2n-parallel-gs-tests)
+        set_tests_properties(parallel-gs-device-synchronous PROPERTIES TIMEOUT 60 LABELS "gpu"
+            ENVIRONMENT "PS2N_GS_SYNC=1")
+        set_tests_properties(parallel-gs-device parallel-gs-device-synchronous PROPERTIES
+            RESOURCE_LOCK "parallel-gs-pipeline-cache")
     endif()
 endfunction()
 ps2n_add_parallel_gs()

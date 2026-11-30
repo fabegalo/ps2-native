@@ -1,0 +1,125 @@
+Run original GS command devices on the existing bounded GS queue, preserving packet ownership, order and image mirror state.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+@@ -14,11 +14,12 @@
+ // a result are queued in submission order; every call that returns or exposes
+ // GS state first waits until all earlier commands have executed. The inner
+ // backend therefore sees the same call sequence as the synchronous path.
+-class GSAsyncBackend final : public GSRasterBackend
++class GSAsyncBackend : public GSRasterBackend
+ {
+ public:
+     explicit GSAsyncBackend(std::unique_ptr<GSRasterBackend> inner);
+     ~GSAsyncBackend() override;
++    static std::unique_ptr<GSRasterBackend> wrap(std::unique_ptr<GSRasterBackend> inner);
+     GSAsyncBackend(const GSAsyncBackend &) = delete;
+     GSAsyncBackend &operator=(const GSAsyncBackend &) = delete;
+ 
+@@ -46,11 +47,13 @@
+         size_t bytes;
+     };
+ 
++protected:
+     void post(std::function<void()> run, size_t bytes);
+     void drain() const;
++    std::unique_ptr<GSRasterBackend> m_inner;
++
++private:
+     void worker();
+-
+-    std::unique_ptr<GSRasterBackend> m_inner;
+     mutable std::mutex m_mutex;
+     mutable std::condition_variable m_pending;
+     mutable std::condition_variable m_completedChanged;
+diff --git a/ps2xRuntime/src/lib/gs/gs_command_backend.h b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+--- a/ps2xRuntime/src/lib/gs/gs_command_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+@@ -21,6 +21,11 @@
+ class GSCommandPacketScope
+ {
+ public:
++    // Mirror notifications for an already-submitted packet on the GS worker.
++    explicit GSCommandPacketScope(GSRasterBackend* raster)
++        : m_commands(dynamic_cast<GSCommandBackend*>(raster)) {
++        if (m_commands) ++m_commands->m_mirrorDepth;
++    }
+     GSCommandPacketScope(GSRasterBackend* raster, const uint8_t* data, uint32_t size)
+         : m_commands(dynamic_cast<GSCommandBackend*>(raster)) {
+         if (m_commands) {
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -1,4 +1,5 @@
+ #include "gs_async_backend.h"
++#include "gs_command_backend.h"
+ #include <utility>
+ #include <vector>
+ 
+@@ -178,3 +179,50 @@
+     drain();
+     return m_inner->GetTransferSnapshot();
+ }
++
++namespace
++{
++    class GSAsyncCommandBackend final : public GSAsyncBackend, public GSCommandBackend
++    {
++    public:
++        explicit GSAsyncCommandBackend(std::unique_ptr<GSRasterBackend> inner)
++            : GSAsyncBackend(std::move(inner)), m_commands(dynamic_cast<GSCommandBackend*>(m_inner.get())) {}
++
++        void submitGsPacket(const uint8_t* data, uint32_t size) override
++        {
++            if (!size) return;
++            std::vector<uint8_t> bytes(data, data + size);
++            post([commands = m_commands, bytes = std::move(bytes)] {
++                commands->submitGsPacket(bytes.data(), static_cast<uint32_t>(bytes.size()));
++            }, size);
++        }
++        void writeGsRegister(uint8_t address, uint64_t value) override
++        {
++            post([commands = m_commands, address, value] { commands->writeGsRegister(address, value); }, 0u);
++        }
++        void UploadImage(const uint8_t* data, uint32_t size) override
++        {
++            if (!size) return;
++            std::vector<uint8_t> bytes(data, data + size);
++            const bool mirrored = mirroringGsPacket();
++            post([inner = m_inner.get(), mirrored, bytes = std::move(bytes)] {
++                if (mirrored)
++                {
++                    GSCommandPacketScope scope(inner);
++                    inner->UploadImage(bytes.data(), static_cast<uint32_t>(bytes.size()));
++                }
++                else
++                    inner->UploadImage(bytes.data(), static_cast<uint32_t>(bytes.size()));
++            }, size);
++        }
++    private:
++        GSCommandBackend* m_commands;
++    };
++}
++
++std::unique_ptr<GSRasterBackend> GSAsyncBackend::wrap(std::unique_ptr<GSRasterBackend> inner)
++{
++    if (dynamic_cast<GSCommandBackend*>(inner.get()))
++        return std::make_unique<GSAsyncCommandBackend>(std::move(inner));
++    return std::make_unique<GSAsyncBackend>(std::move(inner));
++}
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -116,9 +116,9 @@
+     std::unique_ptr<GSRasterBackend> onGsThread(std::unique_ptr<GSRasterBackend> backend)
+     {
+         static const bool synchronous = std::getenv("PS2N_GS_SYNC") != nullptr;
+-        if (synchronous || dynamic_cast<GSCommandBackend *>(backend.get()))
++        if (synchronous)
+             return backend;
+-        return std::make_unique<GSAsyncBackend>(std::move(backend));
++        return GSAsyncBackend::wrap(std::move(backend));
+     }
+ }
+ 

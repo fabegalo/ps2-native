@@ -118,6 +118,36 @@ void vif_stream_test() {
     require(split.readIORegister(0x10003C60u) == 0u, "Completed VIF command retained NUM");
 }
 
+void ipu_dma_progress_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "IPU DMA memory initialization");
+    constexpr uint32_t channel = 0x1000B000u, target = 0x4000u;
+    memory.writeIORegister(channel + 0x20, 0);
+    memory.writeIORegister(channel, 0x100);
+    memory.advanceEeTimers(1);
+    require((memory.m_ioRegisters.at(channel) & 0x100u) == 0 &&
+            (memory.m_ioRegisters.at(0x1000E010u) & 8u), "Zero-QWC IPU DMA lost completion");
+    memory.writeIORegister(channel + 0x10, target);
+    memory.writeIORegister(channel + 0x20, 1);
+    memory.writeIORegister(channel, 0x100);
+    std::vector<uint8_t> input(384, 128);
+    std::fill_n(input.data(), 256, 16); // one black Y/Cb/Cr macroblock
+    memory.ipu().feedDmaInput(input.data(), input.size());
+    memory.ipu().writeRegister(Ps2Ipu::kRegCmd, 0x70000001u); // CSC, one macroblock
+    for (uint32_t i = 0; i < 1024; ++i) memory.m_ioRegisters[0x11000000u + i * 16] = i;
+    memory.advanceEeTimers(Ps2Ipu::kEeCyclesPerMacroblock - 1);
+    require((memory.m_ioRegisters.at(channel) & 0x100u) != 0 &&
+            memory.m_ioRegisters.at(channel + 0x20) == 1, "IPU DMA drained before output latency");
+    memory.advanceEeTimers(1);
+    const uint32_t expected[4]{0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u};
+    require(!std::memcmp(memory.getRDRAM() + target, expected, sizeof expected), "IPU DMA output differs");
+    require((memory.m_ioRegisters.at(channel) & 0x100u) == 0 &&
+            memory.m_ioRegisters.at(channel + 0x10) == target + 16 &&
+            memory.m_ioRegisters.at(channel + 0x20) == 0, "IPU DMA completion registers differ");
+    memory.advanceEeTimers(1000);
+    require(memory.m_ioRegisters.at(channel + 0x10) == target + 16, "Inactive IPU DMA transferred more data");
+}
+
 void gif_fifo_progress_test() {
     PS2Memory memory;
     require(memory.initialize(), "GIF FIFO register memory initialization");
@@ -133,6 +163,34 @@ void gif_fifo_progress_test() {
         require(memory.initialize(), "GIF FIFO session reinitialization");
         require(memory.readIORegister(status) == 0, "GIF FIFO retained a previous session's state");
     }
+}
+
+void vif_cycle_address_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "VIF cycle memory initialization");
+    for (uint32_t cl : {1u, 2u, 3u, 4u, 255u})
+        for (uint32_t wl : {1u, 2u, 3u, 4u, 255u})
+            for (uint32_t count : {7u, 256u})
+                for (uint32_t origin : {0u, 1022u}) {
+                    memory.vif1_regs = {};
+                    std::memset(memory.getVU1Data(), 0xA5, PS2_VU1_DATA_SIZE);
+                    std::vector<uint32_t> expected(PS2_VU1_DATA_SIZE / 4, 0xA5A5A5A5u);
+                    const uint32_t sources = cl >= wl ? count : count / wl * cl + std::min(count % wl, cl);
+                    std::vector<uint32_t> stream{0x01000000u | (wl << 8) | cl,
+                        0x6c000000u | ((count & 255u) << 16) | origin};
+                    for (uint32_t i = 0; i < sources * 4; ++i) stream.push_back(0x1000u + i);
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const uint32_t cycle = i % wl;
+                        const uint32_t dest = (origin + (cl >= wl ? i / wl * cl + cycle : i)) & 1023u;
+                        const uint32_t source = cl >= wl ? i : i / wl * cl + std::min(cycle, cl);
+                        for (uint32_t lane = 0; lane < 4; ++lane)
+                            expected[dest * 4 + lane] = source < sources ? 0x1000u + source * 4 + lane : 0u;
+                    }
+                    memory.processVIF1Data(reinterpret_cast<const uint8_t*>(stream.data()),
+                        static_cast<uint32_t>(stream.size() * 4));
+                    require(!std::memcmp(memory.getVU1Data(), expected.data(), PS2_VU1_DATA_SIZE),
+                        "VIF cycle address, fill source or VU wrap differs");
+                }
 }
 
 void vif_unmasked_equivalence_test() {
@@ -668,7 +726,9 @@ int main() {
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();
+        ipu_dma_progress_test();
         gif_fifo_progress_test();
+        vif_cycle_address_test();
         vif_unmasked_equivalence_test();
         vif_image_continuation_test();
         mfifo_test(2u, false);

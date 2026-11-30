@@ -1,20 +1,31 @@
 # Próxima execução — God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
 
-## Atual — God of War: desempenho do menu (30/11/2026)
+## Atual — God of War: menu próximo de 60, CPU limita o navio (30/11/2026)
 
-Windows x64 Release, RTX 4070, paraLLEl-GS Fidelity: menu original com Kratos
-estável em 42–44 vblank/s (alvo 60), contra cerca de 7 no início da medição.
-Os patches SDK 0119–0122 integram o microVU aprovado, preservam o renderizador
-selecionado e aceleram UNPACK/MMIO sem alterar os valores do guest. No host,
-compilação de shaders sob demanda e espera pela fence do scanout evitam
-precompilação concorrente e espera global do dispositivo. Oito capturas nos
-mesmos ticks (180–810) permaneceram idênticas entre as etapas GPU medidas.
-Build Release e dez regressões passaram, incluindo Vulkan real e os caminhos
-microVU/interpreter. Isso não certifica gameplay: a inspeção interativa falhou
-na ferramenta; New Game, partida e áudio ainda precisam de validação.
-Próximo: validar entrada em New Game e medir os gargalos restantes no jogo,
-preservando simulação, efeitos e sincronização. A nota GoW de 14/11 abaixo é
-histórica.
+Windows x64 Release, RTX 4070, paraLLEl-GS Fidelity: trecho aquecido do menu
+em 59,1–59,7 vblank/s, com queda a 57,2; início em 45,3. O alvo continua sendo
+60 estáveis. Tracing pesado e amostrador estavam desligados; carga externa
+não foi isolada, a pedido do mantenedor. A tabela MMIO maior não demonstrou
+ganho consistente e foi descartada, assim como a redução de submissões Vulkan.
+
+O alfa interno do GS já não vira transparência na janela: o mantenedor
+confirmou o fim das listras na introdução. Scanouts compactos e maiores que
+640×512 são copiados integralmente. A fila GS aprovada em 13/11 agora atende
+também aos comandos nativos, com cópia dos pacotes, ordenação, erros explícitos,
+contexto FP do chamador e campo do vblank capturado. Notificações raster vazias
+do Vulkan não são enfileiradas; cada desenho continua no pacote original.
+Os patches SDK 0124–0129 também reduzem divisões UNPACK e consultas MMIO,
+preservando destinos, ROW, DMA e latência IPU nas regressões.
+
+Controles Vulkan reais síncronos/assíncronos verificam VRAM completa, FIFO,
+uploads, alfa, campos e FP. Capturas ao vivo de dois runs síncronos também
+variaram; não são um oráculo de igualdade byte a byte. O mantenedor alcançou
+o primeiro navio na versão atual: 32–38 vblank/s no início e 21–26 com mais
+inimigos. Perfil de 10 s: EE ocupa 91% de um núcleo; VIF1, microVU, timers e
+código EE gerado dominam, enquanto a thread GS ocupa 28%. O mantenedor só notou lentidão; áudio e controles
+não foram aferidos separadamente e houve underruns SPU2 nesta sessão lenta. Próximo:
+medir otimização global de Release (desligada no build de iteração), mantendo
+simulação, efeitos e os mesmos controles. A nota GoW de 14/11 é histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 

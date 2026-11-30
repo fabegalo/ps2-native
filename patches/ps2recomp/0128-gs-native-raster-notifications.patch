@@ -1,0 +1,49 @@
+Avoid queued decoded-raster notifications for native command devices that explicitly do not use them; preserve original GS packets and all transfer and readback operations.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_command_backend.h b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+--- a/ps2xRuntime/src/lib/gs/gs_command_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+@@ -7,6 +7,8 @@
+ {
+ public:
+     virtual ~GSCommandBackend() = default;
++    // Recorders and CPU reference devices still need decoded raster notifications.
++    virtual bool needsRasterNotifications() const { return true; }
+     virtual void submitGsPacket(const uint8_t* data, uint32_t size) = 0;
+     virtual void writeGsRegister(uint8_t address, uint64_t value) = 0;
+     void notifyGsRegister(uint8_t address, uint64_t value) {
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -209,7 +209,22 @@
+     {
+     public:
+         explicit GSAsyncCommandBackend(std::unique_ptr<GSRasterBackend> inner)
+-            : GSAsyncBackend(std::move(inner)), m_commands(dynamic_cast<GSCommandBackend*>(m_inner.get())) {}
++            : GSAsyncBackend(std::move(inner)), m_commands(dynamic_cast<GSCommandBackend*>(m_inner.get())),
++              m_rasterNotifications(m_commands->needsRasterNotifications()) {}
++
++        bool needsRasterNotifications() const override { return m_rasterNotifications; }
++        void Submit(const GSPrimitiveBatch& batch) override
++        {
++            if (m_rasterNotifications) GSAsyncBackend::Submit(batch);
++        }
++        void LoadClut(const GSTex0Reg& tex0, const GSTexClutReg& clut) override
++        {
++            if (m_rasterNotifications) GSAsyncBackend::LoadClut(tex0, clut);
++        }
++        void TextureFlush() override
++        {
++            if (m_rasterNotifications) GSAsyncBackend::TextureFlush();
++        }
+ 
+         void submitGsPacket(const uint8_t* data, uint32_t size) override
+         {
+@@ -240,6 +255,7 @@
+         }
+     private:
+         GSCommandBackend* m_commands;
++        const bool m_rasterNotifications;
+     };
+ }
+ 

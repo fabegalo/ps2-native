@@ -1,0 +1,78 @@
+Preserve the caller floating-point environment while decoding original GS commands on the worker, including VU XGKICK rounding and denormal control.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -1,5 +1,7 @@
+ #include "gs_async_backend.h"
+ #include "gs_command_backend.h"
++#include <cfenv>
++#include <stdexcept>
+ #include <utility>
+ #include <vector>
+ 
+@@ -182,6 +184,22 @@
+ 
+ namespace
+ {
++    struct GSCommandFpScope
++    {
++        std::fenv_t previous{};
++        explicit GSCommandFpScope(const std::fenv_t& caller)
++        {
++            if (std::fegetenv(&previous) != 0)
++                throw std::runtime_error("Cannot save GS worker floating-point environment");
++            if (std::fesetenv(&caller) != 0)
++            {
++                std::fesetenv(&previous);
++                throw std::runtime_error("Cannot restore GS caller floating-point environment");
++            }
++        }
++        ~GSCommandFpScope() { std::fesetenv(&previous); }
++    };
++
+     class GSAsyncCommandBackend final : public GSAsyncBackend, public GSCommandBackend
+     {
+     public:
+@@ -192,20 +210,20 @@
+         {
+             if (!size) return;
+             std::vector<uint8_t> bytes(data, data + size);
+-            post([commands = m_commands, bytes = std::move(bytes)] {
++            postCommand([commands = m_commands, bytes = std::move(bytes)] {
+                 commands->submitGsPacket(bytes.data(), static_cast<uint32_t>(bytes.size()));
+             }, size);
+         }
+         void writeGsRegister(uint8_t address, uint64_t value) override
+         {
+-            post([commands = m_commands, address, value] { commands->writeGsRegister(address, value); }, 0u);
++            postCommand([commands = m_commands, address, value] { commands->writeGsRegister(address, value); }, 0u);
+         }
+         void UploadImage(const uint8_t* data, uint32_t size) override
+         {
+             if (!size) return;
+             std::vector<uint8_t> bytes(data, data + size);
+             const bool mirrored = mirroringGsPacket();
+-            post([inner = m_inner.get(), mirrored, bytes = std::move(bytes)] {
++            postCommand([inner = m_inner.get(), mirrored, bytes = std::move(bytes)] {
+                 if (mirrored)
+                 {
+                     GSCommandPacketScope scope(inner);
+@@ -216,6 +234,17 @@
+             }, size);
+         }
+     private:
++        template<class F> void postCommand(F run, size_t bytes)
++        {
++            // XGKICK calls the GS from inside the VU FP environment; deferred decoding must keep it.
++            std::fenv_t caller{};
++            if (std::fegetenv(&caller) != 0)
++                throw std::runtime_error("Cannot capture GS caller floating-point environment");
++            post([caller, run = std::move(run)] {
++                GSCommandFpScope scope(caller);
++                run();
++            }, bytes);
++        }
+         GSCommandBackend* m_commands;
+     };
+ }
