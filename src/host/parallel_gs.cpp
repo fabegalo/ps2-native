@@ -225,6 +225,9 @@ public:
             if (!pixels) throw std::runtime_error("GS scanout mapping failed");
             std::memcpy(frame.pixels.data(), pixels, frame.pixels.size());
             device_.unmap_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
+            // CRT output is opaque; GS framebuffer alpha must not become window transparency.
+            for (size_t i = 3; i < frame.pixels.size(); i += 4)
+                frame.pixels[i] = 255;
         }
         scanout.image.reset();
         device_.next_frame_context();

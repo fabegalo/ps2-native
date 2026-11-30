@@ -126,7 +126,9 @@ static void frontendCommands(Vulkan::Device& device) {
         std::vector<uint8_t> vram(vramSize);
         GS host;
         host.init(vram.data(), vramSize, &registers);
-        host.setRasterBackend(ps2n_parallel_gs(registers, enhanced, pipelineCache));
+        auto production = ps2n_parallel_gs(registers, enhanced, pipelineCache);
+        auto* scanoutBackend = production.get();
+        host.setRasterBackend(std::move(production));
         host.processGIFPacket(bytes, size);
         host.refreshDisplaySnapshot();
         uint32_t mappedSize = 0;
@@ -138,12 +140,22 @@ static void frontendCommands(Vulkan::Device& device) {
         std::vector<uint8_t> pixels;
         for (unsigned frame = 0; frame < 6; ++frame) {
             registers.vsyncTick = frame;
+            GSPresentationRequest request{};
+            request.pmode = registers.pmode;
+            request.dispfb1 = registers.dispfb1;
+            request.display1 = registers.display1;
+            request.vsyncTick = frame;
+            const auto expected = scanoutBackend->Present(request);
             host.latchHostPresentationFrame();
             require(host.copyLatchedHostPresentationFrame(pixels, width, height), "production scanout missing");
             require(pixels.size() == size_t(width) * height * 4, "scanout byte count mismatch");
+            require(width == expected.width && height == expected.height && pixels == expected.pixels,
+                    "window upload changed GPU scanout rows");
             size_t lit = 0;
-            for (size_t i = 0; i < pixels.size(); i += 4)
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                require(pixels[i + 3] == 255, "GS framebuffer alpha leaked into window transparency");
                 lit += pixels[i] == 0x12 && pixels[i + 1] == 0x34 && pixels[i + 2] == 0x56;
+            }
             require(lit > 0, "real scanout lost the sprite");
         }
         if (!enhanced) { fidelityWidth = width; fidelityHeight = height; }

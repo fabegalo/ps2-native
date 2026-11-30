@@ -1,0 +1,98 @@
+Preserve packed GPU scanout rows and upload complete frames at the backend dimensions; retain padded CPU frames.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -627,12 +627,16 @@
+     outPixels.resize(packedRowBytes * static_cast<size_t>(outHeight));
+     if (outWidth != 0u && outHeight != 0u)
+     {
+-        const size_t sourceRowBytes = static_cast<size_t>(kHostFrameWidth) * 4u;
++        // CPU frames retain a 640x512 allocation; GPU frames contain tightly packed rows.
++        const bool paddedCpuFrame = outWidth <= kHostFrameWidth && outHeight <= 512u &&
++            m_hostPresentationFrame.size() == static_cast<size_t>(kHostFrameWidth) * 512u * 4u;
++        const size_t sourceRowBytes = paddedCpuFrame ? static_cast<size_t>(kHostFrameWidth) * 4u : packedRowBytes;
+         for (uint32_t y = 0; y < outHeight; ++y)
+         {
+             const size_t srcOffset = static_cast<size_t>(y) * sourceRowBytes;
+             const size_t dstOffset = static_cast<size_t>(y) * packedRowBytes;
+-            if (srcOffset + packedRowBytes > m_hostPresentationFrame.size() ||
++            if ((!paddedCpuFrame && m_hostPresentationFrame.size() != packedRowBytes * outHeight) ||
++                srcOffset + packedRowBytes > m_hostPresentationFrame.size() ||
+                 dstOffset + packedRowBytes > outPixels.size())
+             {
+                 outPixels.clear();
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -404,7 +404,6 @@
+     static uint32_t s_lastHeight = 0u;
+     static bool s_hasUploadedFrame = false;
+     static std::vector<uint8_t> s_scratch;
+-    static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
+ 
+     const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
+     // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
+@@ -482,11 +481,11 @@
+                                                    &sourceFbp,
+                                                    &usedPreferredDisplaySource))
+     {
+-        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);
++        Image blank = GenImageColor(tex.width, tex.height, MAGENTA);
+         UpdateTexture(tex, blank.data);
+         UnloadImage(blank);
+-        outWidth = FB_WIDTH;
+-        outHeight = DEFAULT_DISPLAY_HEIGHT;
++        outWidth = static_cast<uint32_t>(tex.width);
++        outHeight = static_cast<uint32_t>(tex.height);
+         s_lastWidth = outWidth;
+         s_lastHeight = outHeight;
+         s_hasUploadedFrame = true;
+@@ -545,28 +544,25 @@
+     s_lastWidth = width;
+     s_lastHeight = height;
+ 
+-    std::fill(s_uploadBuffer.begin(), s_uploadBuffer.end(), 0u);
+-    if (!s_scratch.empty() && width != 0u && height != 0u)
+-    {
+-        const uint32_t copyWidth = std::min<uint32_t>(width, FB_WIDTH);
+-        const uint32_t copyHeight = std::min<uint32_t>(height, FB_HEIGHT);
+-        const size_t srcRowBytes = static_cast<size_t>(width) * 4u;
+-        const size_t dstRowBytes = static_cast<size_t>(FB_WIDTH) * 4u;
+-        const size_t copyRowBytes = static_cast<size_t>(copyWidth) * 4u;
+-        for (uint32_t y = 0; y < copyHeight; ++y)
+-        {
+-            const size_t srcOffset = static_cast<size_t>(y) * srcRowBytes;
+-            const size_t dstOffset = static_cast<size_t>(y) * dstRowBytes;
+-            if (srcOffset + copyRowBytes > s_scratch.size() ||
+-                dstOffset + copyRowBytes > s_uploadBuffer.size())
+-            {
+-                break;
+-            }
+-            std::memcpy(s_uploadBuffer.data() + dstOffset, s_scratch.data() + srcOffset, copyRowBytes);
+-        }
+-    }
+-
+-    UpdateTexture(tex, s_uploadBuffer.data());
++    // The backend's complete scanout may exceed the original 640x512 host allocation.
++    if (tex.width != static_cast<int>(width) || tex.height != static_cast<int>(height))
++    {
++        Image image{};
++        image.data = s_scratch.data();
++        image.width = static_cast<int>(width);
++        image.height = static_cast<int>(height);
++        image.mipmaps = 1;
++        image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
++        Texture2D replacement = LoadTextureFromImage(image);
++        if (replacement.id == 0u)
++            throw std::runtime_error("GS presentation texture allocation failed");
++        UnloadTexture(tex);
++        tex = replacement;
++    }
++    else
++    {
++        UpdateTexture(tex, s_scratch.data());
++    }
+     outWidth = width;
+     outHeight = height;
+     s_hasUploadedFrame = true;

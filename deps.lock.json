@@ -1728,6 +1728,19 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "d9c23b3b8dc7a4b8cb49a22eee4aab23867661935eb79c64538980983e4bc2d6"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0123-gs-presentation-row-layout.patch",
+        "sha256": "a40850070be23d2172729308dcfdbaf4babe03de33a961257c57eb1fc7a2c712",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "fa61da69a8187bb31f6f90c799d5b9728732f8007cdf79d62d2c0b7bde0f13d5",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "1027357aa39059791d18bf8029ad89fad003ac5057462aac3a17d101c31458b7"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "d626ee7c3644740775db6949207f3814f7f867ec59deb35276637f25e05581ca",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "f0f9b6806f0dad22dc0f5de10d1fbb5a25097f1d91562c9f34e50d1c494e4394"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

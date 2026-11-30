@@ -1,4 +1,6 @@
 #include "runtime/gs/gs_cpu_backend.h"
+#include "runtime/gs/gs_frontend.h"
+#include "runtime/ps2_memory.h"
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -16,6 +18,30 @@ int main() try {
     for (auto& byte : vram) { seed = seed * 1664525u + 1013904223u; byte = seed >> 24; }
     GSCpuBackend backend;
     backend.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+    // The CPU scanout retains its legacy 640x512 allocation even for smaller display areas.
+    GSRegisters registers{};
+    registers.pmode = 1;
+    registers.dispfb1 = 1u | (10u << 9);
+    GS frontend;
+    frontend.init(vram.data(), static_cast<uint32_t>(vram.size()), &registers);
+    for (uint32_t width : {320u, 640u}) {
+        registers.display1 = (uint64_t(width - 1) << 32) | (uint64_t(223) << 44);
+        GSPresentationRequest request{};
+        request.pmode = registers.pmode;
+        request.dispfb1 = registers.dispfb1;
+        request.display1 = registers.display1;
+        const auto expected = backend.Present(request);
+        frontend.latchHostPresentationFrame();
+        std::vector<uint8_t> packed;
+        uint32_t actualWidth = 0, actualHeight = 0;
+        if (!frontend.copyLatchedHostPresentationFrame(packed, actualWidth, actualHeight) ||
+            actualWidth != expected.width || actualHeight != expected.height)
+            throw std::runtime_error("CPU presentation dimensions changed");
+        for (uint32_t y = 0; y < actualHeight; ++y)
+            if (std::memcmp(packed.data() + size_t(y) * actualWidth * 4,
+                            expected.pixels.data() + size_t(y) * 640 * 4, size_t(actualWidth) * 4))
+                throw std::runtime_error("Window upload changed padded CPU scanout rows");
+    }
     const auto drawStart = std::chrono::steady_clock::now();
     for (unsigned texture : {0u, 19u, 20u})
         for (bool filtered : {false, true})
