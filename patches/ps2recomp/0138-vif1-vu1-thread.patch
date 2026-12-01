@@ -1,0 +1,637 @@
+Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU: VIF1 DMA transfers run on a worker; their GIF output is replayed on the EE thread in order and the VIF1 DMA completes once the worker is idle.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -5,6 +5,14 @@
+ #include "runtime/gs/gs_frontend.h"
+ #include "ps2_log.h"
+ #include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdlib>
++#include <deque>
++#include <functional>
++#include <iostream>
++#include <mutex>
++#include <thread>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -319,6 +327,304 @@ namespace
+ 
+ }
+ 
++namespace
++{
++    struct Vif1Worker
++    {
++        struct Event
++        {
++            enum class Kind : uint8_t { Gif, Path3Flush, Call } kind = Kind::Gif;
++            GifPathId path = GifPathId::Path1;
++            bool drain = true;
++            bool directHl = false;
++            uint32_t offset = 0;
++            uint32_t size = 0;
++            std::function<void()> call;
++        };
++
++        PS2Memory *owner = nullptr;
++        std::thread thread;
++        std::mutex mutex;
++        std::condition_variable workCv;
++        std::condition_variable idleCv;
++        std::deque<std::vector<uint8_t>> jobs;
++        std::vector<std::vector<uint8_t>> freeBuffers;
++        bool stop = false;
++        unsigned mxcsr = 0;
++        std::atomic<bool> busy{false};
++        // EE thread only.
++        bool completionPending = false;
++        // Written by the worker while busy; read by the EE thread once it is idle.
++        std::vector<Event> events;
++        std::vector<uint8_t> bytes;
++    };
++
++    Vif1Worker *g_vif1Worker = nullptr;
++    thread_local Vif1Worker *t_vif1Worker = nullptr;
++    std::mutex g_vif1NotifyMutex;
++    const PS2Memory *g_vif1NotifyOwner = nullptr;
++    std::function<void()> g_vif1Notify;
++
++    bool vif1WorkerEnabled()
++    {
++        static const bool enabled = []
++        {
++            const char *value = std::getenv("PS2N_VU1_THREAD");
++            return value && value[0] == '1';
++        }();
++        return enabled;
++    }
++
++    void vif1WorkerLoop(Vif1Worker *worker)
++    {
++        t_vif1Worker = worker;
++        unsigned mxcsr = _mm_getcsr();
++        for (;;)
++        {
++            std::vector<uint8_t> job;
++            {
++                std::unique_lock lock(worker->mutex);
++                worker->workCv.wait(lock, [worker] { return worker->stop || !worker->jobs.empty(); });
++                if (worker->jobs.empty())
++                    return;
++                job = std::move(worker->jobs.front());
++                worker->jobs.pop_front();
++                if (mxcsr != worker->mxcsr)
++                    _mm_setcsr(mxcsr = worker->mxcsr); // VU1 rounding/denormal modes follow the EE thread
++            }
++            try
++            {
++                worker->owner->processVIF1Data(job.data(), static_cast<uint32_t>(job.size()));
++            }
++            catch (const std::exception &error)
++            {
++                std::cerr << "[vu1-thread] VIF1 transfer failed: " << error.what() << std::endl;
++            }
++            bool idle = false;
++            {
++                std::lock_guard lock(worker->mutex);
++                job.clear();
++                if (worker->freeBuffers.size() < 8u)
++                    worker->freeBuffers.push_back(std::move(job));
++                idle = worker->jobs.empty();
++                if (idle)
++                    worker->busy.store(false, std::memory_order_release);
++            }
++            if (idle)
++            {
++                worker->idleCv.notify_all();
++                std::function<void()> notify;
++                {
++                    std::lock_guard lock(g_vif1NotifyMutex);
++                    if (g_vif1NotifyOwner == worker->owner)
++                        notify = g_vif1Notify;
++                }
++                if (notify)
++                    notify();
++            }
++        }
++    }
++
++    Vif1Worker *vif1WorkerFor(const PS2Memory &memory)
++    {
++        Vif1Worker *worker = g_vif1Worker;
++        return worker && worker->owner == &memory && !t_vif1Worker ? worker : nullptr;
++    }
++
++    // Hands the VIF1 transfers to the worker. False when this memory has no worker (it runs them inline).
++    template <typename Transfers>
++    bool postVif1Transfers(PS2Memory &memory, Transfers &transfers)
++    {
++        if (!vif1WorkerEnabled() || t_vif1Worker)
++            return false;
++        if (!g_vif1Worker)
++        {
++            g_vif1Worker = new Vif1Worker();
++            g_vif1Worker->owner = &memory;
++            g_vif1Worker->thread = std::thread(vif1WorkerLoop, g_vif1Worker);
++        }
++        Vif1Worker *worker = g_vif1Worker;
++        if (worker->owner != &memory)
++            return false;
++
++        std::unique_lock lock(worker->mutex);
++        for (auto &transfer : transfers)
++        {
++            std::vector<uint8_t> job;
++            if (!transfer.chainData.empty())
++                job = std::move(transfer.chainData);
++            else if (transfer.qwc > 0)
++            {
++                if (!worker->freeBuffers.empty())
++                {
++                    job = std::move(worker->freeBuffers.back());
++                    worker->freeBuffers.pop_back();
++                }
++                uint32_t srcPhys = 0;
++                try
++                {
++                    srcPhys = memory.translateAddress(transfer.srcAddr);
++                }
++                catch (const std::exception &)
++                {
++                    continue;
++                }
++                const uint8_t *base = transfer.fromScratchpad ? memory.getScratchpad() : memory.getRDRAM();
++                const uint32_t limit = transfer.fromScratchpad ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
++                uint64_t bytesLeft = static_cast<uint64_t>(transfer.qwc) * 16ull;
++                while (bytesLeft > 0u)
++                {
++                    if (srcPhys >= limit)
++                        srcPhys = 0;
++                    const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>(bytesLeft, limit - srcPhys));
++                    job.insert(job.end(), base + srcPhys, base + srcPhys + chunk);
++                    bytesLeft -= chunk;
++                    srcPhys += chunk;
++                }
++            }
++            if (!job.empty())
++                worker->jobs.push_back(std::move(job));
++        }
++        worker->mxcsr = _mm_getcsr();
++        worker->busy.store(true, std::memory_order_relaxed);
++        worker->completionPending = true;
++        lock.unlock();
++        worker->workCv.notify_one();
++        return true;
++    }
++
++    void completeVif1Dma(PS2Memory &memory)
++    {
++        static constexpr uint32_t kVif1Channel = 0x10009000u;
++        static constexpr uint32_t kDStat = 0x1000E010u;
++        uint32_t dstat = memory.m_ioRegisters.count(kDStat) ? memory.m_ioRegisters[kDStat] : 0u;
++        dstat |= 1u << 1u;
++        const uint32_t status = dstat & kDmacInterruptMask;
++        const uint32_t mask = (dstat >> 16) & kDmacInterruptMask;
++        if ((status & mask) != 0u)
++            dstat |= 1u << 31;
++        else
++            dstat &= ~(1u << 31);
++        memory.m_ioRegisters[kDStat] = dstat;
++        memory.queueCompletedDmacCause(1u);
++        memory.m_ioRegisters[kVif1Channel] &= ~0x100u;
++        memory.m_ioRegisters[kVif1Channel + 0x20u] = 0u;
++    }
++
++    // EE thread, worker idle: replays the worker's output in order, then completes the DMA.
++    void applyVif1Worker(Vif1Worker &worker, PS2Memory &memory)
++    {
++        if (!worker.completionPending)
++            return;
++        worker.completionPending = false;
++        std::vector<Vif1Worker::Event> events;
++        std::vector<uint8_t> bytes;
++        events.swap(worker.events);
++        bytes.swap(worker.bytes);
++        for (Vif1Worker::Event &event : events)
++        {
++            switch (event.kind)
++            {
++            case Vif1Worker::Event::Kind::Gif:
++                memory.submitGifPacket(event.path, bytes.data() + event.offset, event.size, event.drain, event.directHl);
++                break;
++            case Vif1Worker::Event::Kind::Path3Flush:
++            {
++                // Recorded when MSKPATH3 unmasked PATH3; a later MSKPATH3 may have masked it again.
++                const bool masked = memory.m_path3Masked;
++                memory.m_path3Masked = false;
++                memory.flushMaskedPath3Packets();
++                memory.m_path3Masked = masked;
++                break;
++            }
++            case Vif1Worker::Event::Kind::Call:
++                event.call();
++                break;
++            }
++        }
++        if (memory.m_gifArbiter)
++            memory.m_gifArbiter->drain();
++        completeVif1Dma(memory);
++        // Keep the capacity for the next transfer.
++        events.clear();
++        bytes.clear();
++        worker.events.swap(events);
++        worker.bytes.swap(bytes);
++    }
++
++    void stopVif1Worker(const PS2Memory &memory)
++    {
++        Vif1Worker *worker = g_vif1Worker;
++        if (!worker || worker->owner != &memory)
++            return;
++        {
++            std::lock_guard lock(worker->mutex);
++            worker->stop = true;
++        }
++        worker->workCv.notify_one();
++        if (worker->thread.joinable())
++            worker->thread.join();
++        g_vif1Worker = nullptr;
++        delete worker;
++    }
++}
++
++namespace ps2vif1worker
++{
++    bool onWorkerThread()
++    {
++        return t_vif1Worker != nullptr;
++    }
++
++    void sync(PS2Memory &memory)
++    {
++        Vif1Worker *worker = vif1WorkerFor(memory);
++        if (!worker || !worker->completionPending)
++            return;
++        if (worker->busy.load(std::memory_order_acquire))
++        {
++            const auto spinUntil = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
++            while (worker->busy.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < spinUntil)
++                _mm_pause();
++            if (worker->busy.load(std::memory_order_acquire))
++            {
++                std::unique_lock lock(worker->mutex);
++                worker->idleCv.wait(lock, [worker] { return !worker->busy.load(std::memory_order_acquire); });
++            }
++        }
++        applyVif1Worker(*worker, memory);
++    }
++
++    bool poll(PS2Memory &memory)
++    {
++        Vif1Worker *worker = vif1WorkerFor(memory);
++        if (!worker || !worker->completionPending || worker->busy.load(std::memory_order_acquire))
++            return false;
++        applyVif1Worker(*worker, memory);
++        return true;
++    }
++
++    void runOnEe(std::function<void()> fn)
++    {
++        if (Vif1Worker *worker = t_vif1Worker)
++        {
++            Vif1Worker::Event event;
++            event.kind = Vif1Worker::Event::Kind::Call;
++            event.call = std::move(fn);
++            worker->events.push_back(std::move(event));
++            return;
++        }
++        fn();
++    }
++
++    void setIdleNotify(PS2Memory &memory, std::function<void()> notify)
++    {
++        std::lock_guard lock(g_vif1NotifyMutex);
++        g_vif1NotifyOwner = &memory;
++        g_vif1Notify = std::move(notify);
++    }
++}
++
+ // Helpers for GS VRAM addressing (PSMCT32 path).
+ static inline uint32_t gs_vram_offset(uint32_t basePage, uint32_t x, uint32_t y, uint32_t fbw)
+ {
+@@ -338,6 +644,7 @@ PS2Memory::PS2Memory()
+ 
+ PS2Memory::~PS2Memory()
+ {
++    stopVif1Worker(*this);
+     g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     transferState(true);
+     if (m_rdram)
+@@ -389,6 +696,7 @@ PS2Memory::~PS2Memory()
+ 
+ bool PS2Memory::initialize(size_t ramSize)
+ {
++    ps2vif1worker::sync(*this);
+     auto cleanup = [this]()
+     {
+         delete[] m_rdram;
+@@ -699,6 +1007,8 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
+     {
+         return ptr;
+     }
++    if (physAddr >= PS2_VU1_CODE_BASE && g_vif1Worker)
++        ps2vif1worker::sync(const_cast<PS2Memory &>(*this));
+     if (const uint8_t *ptr = mapRange(PS2_VU1_CODE_BASE, PS2_VU1_CODE_SIZE, m_vu1Code))
+     {
+         return ptr;
+@@ -889,6 +1199,8 @@ uint32_t PS2Memory::read32(uint32_t address)
+         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
+         if (regOff == kGsCsrRegOffset)
+         {
++            if (g_vif1Worker)
++                ps2vif1worker::poll(*this); // FINISH/SIGNAL from finished VIF1 output
+             uint64_t val = gs_regs.csr.load();
+             return (uint32_t)(val >> (off * 8));
+         }
+@@ -936,6 +1248,8 @@ uint64_t PS2Memory::read64(uint32_t address)
+         const uint32_t regOff = (address - PS2_GS_PRIV_REG_BASE) & ~0x7u;
+         if (regOff == kGsCsrRegOffset)
+         {
++            if (g_vif1Worker)
++                ps2vif1worker::poll(*this);
+             return gs_regs.csr.load();
+         }
+         uint64_t *reg = gsRegPtr(gs_regs, address);
+@@ -1238,6 +1552,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+     {
+         alignas(16) uint8_t fifoData[16];
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
++        ps2vif1worker::sync(*this);
+         processVIF1Data(fifoData, sizeof(fifoData));
+         return;
+     }
+@@ -1288,6 +1603,10 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+ 
+ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
++    if (g_vif1Worker &&
++        ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
++         ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u))))
++        ps2vif1worker::sync(*this); // GIF/VIF1 registers, and DMA that feeds VIF1 or PATH3
+     if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
+         const auto reg = (address - 0x1000f200u) / 16u + 1u;
+         if (reg == 2u) return true; // SMCOM is written by the IOP.
+@@ -2202,6 +2521,8 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+ void PS2Memory::processPendingTransfers()
+ {
+     const bool hadGif = !m_pendingGifTransfers.empty();
++    if (hadGif || !m_pendingVif1Transfers.empty())
++        ps2vif1worker::sync(*this); // PATH3 after earlier VIF1 output; one VIF1 transfer at a time
+     uint32_t observedGifQwc = 0u;
+     for (const auto &transfer : m_pendingGifTransfers)
+     {
+@@ -2341,8 +2662,12 @@ void PS2Memory::processPendingTransfers()
+     recycleChainBuffers(m_pendingVif0Transfers);
+ 
+     const bool hadVif1 = !m_pendingVif1Transfers.empty();
++    const bool vif1Deferred = hadVif1 && m_stalledDrainChannel != 0x10009000u &&
++                              postVif1Transfers(*this, m_pendingVif1Transfers);
+     for (auto &p : m_pendingVif1Transfers)
+     {
++        if (vif1Deferred)
++            break;
+         if (!p.chainData.empty())
+         {
+             processVIF1Data(p.chainData.data(), static_cast<uint32_t>(p.chainData.size()));
+@@ -2435,7 +2760,7 @@ void PS2Memory::processPendingTransfers()
+         m_ioRegisters[VIF0_CHANNEL + 0x00] &= ~0x100u;
+         m_ioRegisters[VIF0_CHANNEL + 0x20] = 0;
+     }
+-    if (hadVif1 && m_stalledDrainChannel != VIF1_CHANNEL)
++    if (hadVif1 && !vif1Deferred && m_stalledDrainChannel != VIF1_CHANNEL)
+     {
+         raiseDStatChannel(1u); // VIF1 channel
+         queueCompletedDmacCause(1u);
+@@ -2482,6 +2807,15 @@ namespace
+ 
+ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+ {
++    if (Vif1Worker *worker = t_vif1Worker)
++    {
++        Vif1Worker::Event event;
++        event.kind = Vif1Worker::Event::Kind::Path3Flush;
++        worker->events.push_back(std::move(event));
++        return;
++    }
++    if (g_vif1Worker)
++        ps2vif1worker::sync(*this);
+     if (m_path3Masked || m_path3MaskedFifo.empty())
+         return;
+ 
+@@ -2508,6 +2842,20 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+ {
+     if (!data || sizeBytes < 16)
+         return;
++    if (Vif1Worker *worker = t_vif1Worker)
++    {
++        Vif1Worker::Event event;
++        event.path = pathId;
++        event.drain = drainImmediately;
++        event.directHl = path2DirectHl;
++        event.offset = static_cast<uint32_t>(worker->bytes.size());
++        event.size = sizeBytes;
++        worker->bytes.insert(worker->bytes.end(), data, data + sizeBytes);
++        worker->events.push_back(std::move(event));
++        return;
++    }
++    if (g_vif1Worker)
++        ps2vif1worker::sync(*this);
+ 
+     std::vector<uint8_t> stream;
+     if (pathId == GifPathId::Path3)
+@@ -2582,6 +2930,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+ 
+ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
+ {
++    ps2vif1worker::sync(*this);
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+@@ -2778,6 +3127,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+ 
+ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t chcr)
+ {
++    ps2vif1worker::sync(*this);
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+@@ -2867,6 +3217,12 @@ int PS2Memory::pollDmaRegisters()
+     int progressed = 0;
+     for (uint32_t channel : {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000D000u, 0x1000D400u})
+     {
++        if (channel == 0x10009000u && g_vif1Worker)
++        {
++            ps2vif1worker::poll(*this);
++            if (Vif1Worker *worker = vif1WorkerFor(*this); worker && worker->completionPending)
++                continue;
++        }
+         const uint32_t before = m_ioRegisters[channel];
+         if (!(before & 0x100u)) continue;
+         const uint32_t madr = m_ioRegisters[channel + 0x10u], qwc = m_ioRegisters[channel + 0x20u];
+@@ -2885,6 +3241,13 @@ void PS2Memory::raiseIntcStatus(uint32_t cause)
+ 
+ uint32_t PS2Memory::readIORegister(uint32_t address)
+ {
++    if (g_vif1Worker)
++    {
++        if (address >= 0x10003C00u && address < 0x10003E00u)
++            ps2vif1worker::sync(*this); // VIF1 registers belong to the worker while it runs
++        else if (address == 0x10009000u || address == 0x1000E010u || (address >= 0x10003000u && address < 0x10003100u))
++            ps2vif1worker::poll(*this); // VIF1 CHCR, D_STAT, GIF: still running until the worker is idle
++    }
+     if (address == 0x1000F520u)
+     {
+         const auto disabled = m_ioRegisters.find(0x1000F590u);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -621,6 +621,7 @@ PS2Runtime::~PS2Runtime()
+     try
+     {
+         requestStop();
++        ps2vif1worker::setIdleNotify(m_memory, nullptr);
+         m_memory.transferState()->iop = nullptr;
+         m_iopSubsystem.reset();
+         m_iopHost.reset();
+@@ -794,10 +795,12 @@ bool PS2Runtime::syncCoreSubsystems()
+                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                    m_gs, &m_memory, startPC, top, itop, 65536);
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
++                                     const uint32_t stopBits =
+                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
++                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u);
++                                     if ((cpuContext->vu0_vpu_stat & 0x0600u) != stopBits)
++                                         ps2vif1worker::runOnEe([cpuContext, stopBits]
++                                                                { cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) | stopBits; }); });
+     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
+                                  {
+                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+@@ -824,10 +827,17 @@ bool PS2Runtime::syncCoreSubsystems()
+                                      m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                                   m_gs, &m_memory, top, itop, 65536);
+-                                     cpuContext->vu0_vpu_stat =
+-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
++                                     const uint32_t stopBits =
+                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
++                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u);
++                                     if ((cpuContext->vu0_vpu_stat & 0x0600u) != stopBits)
++                                         ps2vif1worker::runOnEe([cpuContext, stopBits]
++                                                                { cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) | stopBits; }); });
++    ps2vif1worker::setIdleNotify(m_memory, [this]()
++                                 {
++                                     if (m_eeScheduler)
++                                         m_eeScheduler->postEvent(EeEvent{EeEventType::Dmac, 1u, 0u});
++                                 });
+     resetIop();
+     m_vu0.reset();
+     m_vu1.reset();
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2,6 +2,7 @@
+ #include "runtime/guest_executable_request.h"
+ #include "runtime/ee_missing_code.h"
+ #include "../ps2_iop_transport.h"
++#include "../ps2_transfer_state.h"
+ 
+ #include "ps2_log.h"
+ #include "ps2_runtime_macros.h"
+@@ -389,6 +390,7 @@ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
+     m_runtime.configureGuestHeap(static_cast<uint32_t>(end));
+     PS2IopTransport::writeSifRegister(&m_runtime, 0x80000001u, 0u);
+     PS2IopTransport::writeSifRegister(&m_runtime, 0x80000002u, 0u);
++    ps2vif1worker::sync(m_runtime.memory());
+     m_runtime.gs().reset();
+     m_runtime.vu0().reset();
+     m_runtime.vu1().reset();
+@@ -2274,6 +2276,9 @@ void EeScheduler::processEvent(const EeEvent &event)
+         dispatchIrq(false, 3u);
+         break;
+     case EeEventType::Dmac:
++        // The VIF1/VU1 thread went idle: complete its transfer here when nothing else did.
++        if (ps2vif1worker::poll(m_runtime.memory()))
++            m_runtime.drainCompletedDmacHandlers(m_rdram);
+         break;
+     case EeEventType::Alarm:
+     {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -4,6 +4,7 @@
+ #include "runtime/gs/ps2_gs_common.h"
+ #include "runtime/gs/ps2_gs_psmct16.h"
+ #include "runtime/ee_scheduler.h"
++#include "../../ps2_transfer_state.h"
+ 
+ namespace ps2_stubs
+ {
+@@ -136,6 +137,7 @@ namespace ps2_stubs
+                 return;
+             }
+ 
++            ps2vif1worker::sync(runtime->memory());
+             runtime->gs().writeRegister(static_cast<uint8_t>(clear.testa.reg & 0xFFu), clear.testa.value);
+             runtime->gs().writeRegister(static_cast<uint8_t>(clear.prim.reg & 0xFFu), clear.prim.value);
+             runtime->gs().writeRegister(static_cast<uint8_t>(clear.rgbaq.reg & 0xFFu), clear.rgbaq.value);
+@@ -841,6 +843,7 @@ namespace ps2_stubs
+             setReturnS32(ctx, -1);
+             return;
+         }
++        ps2vif1worker::sync(runtime->memory());
+         applyGsRegPairs(runtime, pairs.data(), nloop);
+         setReturnS32(ctx, 0);
+     }
+@@ -1220,6 +1223,7 @@ namespace ps2_stubs
+         // The swap sends NLOOP A+D registers from the buffer's GIF tag: two 8-register draw environments,
+         // then the 6-register clear only when NLOOP reaches it. Games drop the clear by shortening NLOOP
+         // (Mana Khemia does while Sofdec uploads movie frames straight into the framebuffers).
++        ps2vif1worker::sync(runtime->memory());
+         const uint32_t nloop = static_cast<uint32_t>((which == 0u ? db.giftag0.lo : db.giftag1.lo) & 0x7FFFu);
+         const bool sendsClear = nloop >= 22u;
+         if (which == 0u)
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -17,3 +17,23 @@ struct PS2Memory::TransferState
+     bool tagLoaded = false;
+     bool endTag = false;
+ };
++
++#include <functional>
++
++// Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 DMA transfer is handed to
++// it and the EE keeps running: VIF1 unpacks and VU1 microprograms run there, and their GIF output
++// (XGKICK, DIRECT, MSKPATH3) is buffered and replayed on the EE thread in order, so the GIF arbiter
++// and GS frontend stay on the EE thread and see the same packet order as without the thread. The VIF1
++// DMA (CHCR STR, D_STAT, handlers) completes only once the thread is idle.
++namespace ps2vif1worker
++{
++    bool onWorkerThread();
++    // Waits for the thread, replays its output and completes the VIF1 DMA. No-op on the worker itself.
++    void sync(PS2Memory &memory);
++    // Same, only when the thread is already idle. True when it completed a transfer.
++    bool poll(PS2Memory &memory);
++    // Runs fn on the EE thread, in order with the worker's GIF output (now when not on the worker).
++    void runOnEe(std::function<void()> fn);
++    // Called from the worker when it goes idle with a transfer to complete.
++    void setIdleNotify(PS2Memory &memory, std::function<void()> notify);
++}

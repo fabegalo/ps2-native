@@ -1902,6 +1902,25 @@
           "ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp": "531bac70d83e399699d3cfa65176d3a993a36eee50578a705931cbbff574a1af"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0138-vif1-vu1-thread.patch",
+        "sha256": "3bcde6c84becd3812dce29b8baf7680d18fe1c6f24fd98e4be0f07ce5b048a86",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "9b55cbe3302b4b0a8447a6474cbe9fe92c82e7e75f163edb19d62abc97a33af5",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "f0f9b6806f0dad22dc0f5de10d1fbb5a25097f1d91562c9f34e50d1c494e4394",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "2dcf39c06738bbc85c18d9d1f867444b5204e7bed3c793df8082210becc28dae",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "19c53eaa68ab5ae87e4e2d601a2c9aa552c66ba51377ddbd6bc4446214928850",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "abf9ce308c75c80887e0707c90cecaa0edcce440c29412206fe122f90bda5a48"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "8d6bd8097866fe0e8e0527b6b66d3f7f5051133566356990e2fbbabd883f3d21",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "5d70b170c10d89a64824707fd9d819e77c25953f4daa8262d51c2f6482a3f229",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "a886f1a17f341b19db33eab6ad58eeeae506d96f5fd213d259df2f7999e5bd07",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "dc84fd879904e6374246b929b4012d34cf506bd125716b9e6513ee1f06b03c38",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "74ca7a583e05b5e813dd9e6a85a8bb043341776eef8e79383f7d45b3a6dca718"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

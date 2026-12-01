@@ -39,6 +39,21 @@ nativo (5,6% das amostras EE anteriores), preservando vértices, eventos,
 framebuffer preferido e troca de backend. Restam microVU (13,5%), VIF1 (7,9%),
 timers (5,4%) e código EE gerado. Ainda não há 60 estáveis no navio.
 
+01/12: 0135–0137 removem custo fixo da thread EE sem mudar estado guest:
+slots MMIO quentes do checkpoint em cache, timers BUSCLK/16/256 por deslocamento
+(equivalência verificada), buffers DMA/GIF reutilizados, VU1 na imagem para o
+microVU operar no lugar (sem 2×16 KB por MSCAL) e fila GS que só acorda o worker
+adormecido. Luta do navio, mesmo roteiro de pad (X, X, Start, L1 mantido),
+mesma cena conferida por captura: controle 28,2/28,2/25,7, candidato
+32,0/32,9/27,8 vblank/s (27,8 e 25,7 com carga externa). Ainda longe de 60:
+EE em 93–95% de um núcleo; VU1+XGKICK ~18%, frontend GS ~15%, VIF1 ~10%,
+checkpoint/timers ~10%.
+0138 (validada pelo mantenedor, desligada por padrão): `PS2N_VU1_THREAD=1` põe
+VIF1+VU1 numa thread, como o MTVU; a saída GIF é reaplicada na thread EE na
+ordem original e o DMA VIF1 só conclui com a thread ociosa (sincroniza em
+GIF/VIF1/memória VU1). Luta do navio: 41,5 vblank/s, EE 89%, VU1 37%. Resta o
+frontend GS (~15%) na thread EE.
+
 0132 compartilha a entrada de teste existente entre HLE e padman IOP.
 `PS2N_TEST_PAD_INPUT` lê botões hexadecimais ativos em zero de um arquivo;
 sem a variável não há thread de leitura. Bloqueio de leitura de 600 ms recuperou
@@ -48,7 +63,7 @@ na configuração desta revisão, corrigindo a tela preta ao abrir Power Up.
 Nove regressões focadas passaram, incluindo GPU real síncrona e em fila,
 VRAM, eventos/vértices, framebuffer, troca de backend e pacote pad. Áudio ouvido,
 controle físico e saves não foram certificados; houve underruns SPU2. Próximo:
-otimizar o gargalo EE medido e validar áudio/persistência. A nota de 14/11 é histórica.
+levar o frontend GS para fora da thread EE, e validar áudio/persistência. A nota de 14/11 é histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 
