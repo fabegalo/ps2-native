@@ -1867,6 +1867,41 @@
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "ec3510f99695c0717592981cbd561fb96fc928017c0e52eeb629d24e65c0214e"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0135-ee-checkpoint-dma-vu1-host-copies.patch",
+        "sha256": "c7880c09089283318d525817b60a97e39f96d9dc9ea010a13df135264fce44d8",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "dfc622ab4c98f9c1c6753691019ec040e64c3d1d8c0e36ce4dbc1f1925e64f94"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "9b55cbe3302b4b0a8447a6474cbe9fe92c82e7e75f163edb19d62abc97a33af5"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0136-gs-queue-worker-poll.patch",
+        "sha256": "45125625d1e51aedd49204b03f474d1618f0f9d399144da2e6cd542e596a8acc",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "63c90bffe024bcc2fc1e26610b797cb4bb7216ca0f16c2a745c17946700ea3c8",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "5c839d8e045670d895827e09c08aad1e334bb70bbac13eb65768fdbfabb64eac"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "281ad225b7fb656c2adf920f87d8dd4d8c15ab86259b8105336fa0ec70b75bfa",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "a8d5c5fa258a78ca5af778a1c4b10fa0fcf0885d33a74ccc48f4273c5f3961ae"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0137-gif-arbiter-buffer-reuse.patch",
+        "sha256": "fecbcf7547b9054aa398aacf4dbf33685559829ce43fbcdc5934ab0293cd74f2",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp": "21fd3e6ae6ea67202addfb7e0264c1ab5a271304c971cdca5860fdc5edb35da7"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp": "531bac70d83e399699d3cfa65176d3a993a36eee50578a705931cbbff574a1af"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

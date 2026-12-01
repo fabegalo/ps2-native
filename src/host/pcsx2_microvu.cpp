@@ -46,6 +46,15 @@ namespace
     u8 *s_codeBase = nullptr;
     const pcsx2vu1::SubmitPath1 *s_submit = nullptr;
 
+    bool withinCodeReach(const u8 *data)
+    {
+        // Every displacement from the code cache to [data, data + 16 KB) must fit in 32 bits, with margin.
+        constexpr int64_t kReach = 0x70000000;
+        const int64_t first = reinterpret_cast<intptr_t>(data) - reinterpret_cast<intptr_t>(s_codeBase);
+        const int64_t last = first + 0x4000 - static_cast<int64_t>(HostMemoryMap::mVU1recSize);
+        return s_codeBase && first < kReach && first > -kReach && last < kReach && last > -kReach;
+    }
+
     [[noreturn]] void unreachable(const char *what)
     {
         std::fprintf(stderr, "[microVU] unsupported PCSX2 path reached: %s\n", what);
@@ -269,8 +278,17 @@ namespace
             CpuMicroVU1.Clear(0, sizeof(s_vu1Micro));
             s_generation = codeGeneration;
         }
-        // The runtime's VIF writes VU1 data between calls; microVU works on the copy next to its code.
-        std::memcpy(s_vu1Mem, dataMem, sizeof(s_vu1Mem));
+        // microVU bakes the data address into its code. When the runtime's VU1 memory is within RIP reach it
+        // runs there in place; otherwise it works on the copy next to its code, refreshed around each call.
+        u8 *const memory = withinCodeReach(dataMem) ? dataMem : s_vu1Mem;
+        if (vu1.Mem != memory)
+        {
+            vu1.Mem = memory;
+            CpuMicroVU1.Clear(0, sizeof(s_vu1Micro));
+        }
+        const bool copied = memory != dataMem;
+        if (copied)
+            std::memcpy(s_vu1Mem, dataMem, sizeof(s_vu1Mem));
         vif1Regs.top = top & 0x3FFu;
         vif1Regs.itop = itop & 0x3FFu;
         u32 &fbrst = vu0.VI[REG_FBRST].UL;
@@ -287,7 +305,8 @@ namespace
         while ((vpuStat & 0x100u) != 0u && vu1.cycle - begin < maxCycles)
             CpuMicroVU1.Execute(static_cast<u32>(maxCycles - (vu1.cycle - begin)));
         s_submit = nullptr;
-        std::memcpy(dataMem, s_vu1Mem, sizeof(s_vu1Mem));
+        if (copied)
+            std::memcpy(dataMem, s_vu1Mem, sizeof(s_vu1Mem));
 
         pcsx2vu1::RunResult result;
         result.finished = (vpuStat & 0x100u) == 0u;

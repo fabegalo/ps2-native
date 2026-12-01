@@ -1,0 +1,252 @@
+Cache the hot MMIO slots read at every EE checkpoint, advance power-of-two EE timer clocks by shifts, reuse DMA chain buffers and keep VU1 data in the image so a host JIT can run on it in place.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -9,6 +9,7 @@
+ #include <limits>
+ #include <stdexcept>
+ #include <algorithm>
++#include <type_traits>
+ #include <string>
+ #include <vector>
+ 
+@@ -200,6 +201,85 @@ namespace
+         return distance == 0u ? 0x10000ull : static_cast<uint64_t>(distance);
+     }
+ 
++    // advanceEeTimers runs at every guest block checkpoint; hashing its MMIO slots there cost more than the
++    // timers. unordered_map nodes stay put until clear/erase, which only initialize() and the destructor do.
++    std::atomic<uint64_t> g_ioMapGeneration{1u};
++    struct HotIoSlots
++    {
++        const void *owner = nullptr;
++        uint64_t generation = 0u;
++        uint32_t *gifStat = nullptr;
++        uint32_t *fromIpuChcr = nullptr;
++    };
++    thread_local HotIoSlots t_hotIoSlots;
++
++#if defined(_MSC_VER)
++    __declspec(noinline)
++#else
++    __attribute__((noinline))
++#endif
++    void refreshHotIoSlots(HotIoSlots &slots, const void *owner, uint64_t generation,
++                           std::unordered_map<uint32_t, uint32_t> &registers)
++    {
++        slots.gifStat = &registers[0x10003020u];
++        slots.fromIpuChcr = &registers[0x1000B000u];
++        slots.owner = owner;
++        slots.generation = generation;
++    }
++
++    inline HotIoSlots &hotIoSlots(const void *owner, std::unordered_map<uint32_t, uint32_t> &registers)
++    {
++        HotIoSlots &slots = t_hotIoSlots;
++        const uint64_t generation = g_ioMapGeneration.load(std::memory_order_acquire);
++        if (slots.owner != owner || slots.generation != generation) [[unlikely]]
++            refreshHotIoSlots(slots, owner, generation, registers);
++        return slots;
++    }
++
++    // DMA chains are gathered into a fresh buffer per kick; reusing the grown buffers avoids a heap
++    // allocation and page-touching regrowth for every VIF1/GIF chain.
++    thread_local std::vector<std::vector<uint8_t>> t_chainBuffers;
++
++    std::vector<uint8_t> takeChainBuffer()
++    {
++        if (t_chainBuffers.empty())
++            return {};
++        std::vector<uint8_t> buffer = std::move(t_chainBuffers.back());
++        t_chainBuffers.pop_back();
++        buffer.clear();
++        return buffer;
++    }
++
++    // VU1 data memory lives in the image when free so a host VU1 JIT can address it RIP-relatively and
++    // run on it in place instead of copying 16 KB in and out per MSCAL. Other instances use the heap.
++    alignas(64) uint8_t g_vu1DataStorage[PS2_VU1_DATA_SIZE];
++    std::atomic<bool> g_vu1DataStorageUsed{false};
++
++    uint8_t *allocateVu1Data()
++    {
++        bool expected = false;
++        if (g_vu1DataStorageUsed.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
++            return g_vu1DataStorage;
++        return new uint8_t[PS2_VU1_DATA_SIZE];
++    }
++
++    void freeVu1Data(uint8_t *data)
++    {
++        if (data == g_vu1DataStorage)
++            g_vu1DataStorageUsed.store(false, std::memory_order_release);
++        else
++            delete[] data;
++    }
++
++    template <typename Transfers>
++    void recycleChainBuffers(Transfers &transfers)
++    {
++        for (auto &transfer : transfers)
++            if (transfer.chainData.capacity() != 0u && t_chainBuffers.size() < 8u)
++                t_chainBuffers.push_back(std::move(transfer.chainData));
++        transfers.clear();
++    }
++
+     struct DmaTagView
+     {
+         uint16_t qwc = 0;
+@@ -258,6 +338,7 @@ PS2Memory::PS2Memory()
+ 
+ PS2Memory::~PS2Memory()
+ {
++    g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     transferState(true);
+     if (m_rdram)
+     {
+@@ -285,7 +366,7 @@ PS2Memory::~PS2Memory()
+     }
+     if (m_vu1Data)
+     {
+-        delete[] m_vu1Data;
++        freeVu1Data(m_vu1Data);
+         m_vu1Data = nullptr;
+     }
+     if (m_vu0Code)
+@@ -317,7 +398,7 @@ bool PS2Memory::initialize(size_t ramSize)
+         delete[] m_vu0Code;
+         delete[] m_vu0Data;
+         delete[] m_vu1Code;
+-        delete[] m_vu1Data;
++        freeVu1Data(m_vu1Data);
+         m_rdram = nullptr;
+         m_scratchpad = nullptr;
+         ps2SetScratchpadHostPtr(nullptr);
+@@ -374,6 +455,10 @@ bool PS2Memory::initialize(size_t ramSize)
+         // Aligned MMIO addresses collided in the hot GIF_STAT lookup during EE timer updates.
+         m_ioRegisters.max_load_factor(0.25f);
+         m_ioRegisters.reserve(256);
++        g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
++        // Hot slots exist up front so the checkpoint path never inserts; a zero value reads as before.
++        m_ioRegisters[0x10003020u] = 0u;
++        m_ioRegisters[0x1000B000u] = 0u;
+         // The ELF/HLE entry assumes a runnable DMAC; expose the same DMAE value to guest reads.
+         m_ioRegisters[0x1000E000u] = 1u;
+ 
+@@ -398,7 +483,7 @@ bool PS2Memory::initialize(size_t ramSize)
+         std::memset(m_vu0Data, 0, PS2_VU0_DATA_SIZE);
+ 
+         m_vu1Code = new uint8_t[PS2_VU1_CODE_SIZE];
+-        m_vu1Data = new uint8_t[PS2_VU1_DATA_SIZE];
++        m_vu1Data = allocateVu1Data();
+         std::memset(m_vu1Code, 0, PS2_VU1_CODE_SIZE);
+         std::memset(m_vu1Data, 0, PS2_VU1_DATA_SIZE);
+         markVU0CodeModified();
+@@ -441,11 +526,8 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+     {
+     }
+ 
+-    constexpr uint32_t kGifStat = 0x10003020u;
+     constexpr uint32_t kGifFqcMask = 0x1F000000u;
+-    auto gifStatIt = m_ioRegisters.find(kGifStat);
+-    if (gifStatIt != m_ioRegisters.end())
+-        gifStatIt->second &= ~kGifFqcMask;
++    *hotIoSlots(this, m_ioRegisters).gifStat &= ~kGifFqcMask;
+ 
+     uint32_t interruptMask = 0u;
+     for (size_t index = 0; index < m_eeTimers.size(); ++index)
+@@ -456,12 +538,41 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+             continue;
+         }
+ 
+-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+-        const uint64_t wholeSeconds = eeCycles / kEeClockHz;
+-        const uint64_t remainingCycles = eeCycles % kEeClockHz;
+-        const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
+-        const uint64_t ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
+-        timer.clockRemainder = scaled % kEeClockHz;
++        // BUSCLK, /16 and /256 are the EE clock over 2^shift: the same phase arithmetic reduces to shifts.
++        // clockRemainder keeps its kEeClockHz-scaled form, which for these clocks is a multiple of the unit
++        // (it is zeroed whenever CLKS changes).
++        const auto powerOfTwoTicks = [&](auto shiftConstant)
++        {
++            constexpr unsigned shift = decltype(shiftConstant)::value;
++            constexpr uint64_t unit = kEeClockHz >> shift;
++            static_assert((unit << shift) == kEeClockHz);
++            const uint64_t phase = eeCycles + timer.clockRemainder / unit;
++            timer.clockRemainder = (phase & ((1ull << shift) - 1u)) * unit;
++            return phase >> shift;
++        };
++        uint64_t ticks = 0u;
++        switch (timer.mode & kEeTimerModeClksMask)
++        {
++        case 0u:
++            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 1u>{});
++            break;
++        case 1u:
++            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 5u>{});
++            break;
++        case 2u:
++            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 9u>{});
++            break;
++        default:
++        {
++            const uint64_t clockHz = kEeTimerClockHz[3];
++            const uint64_t wholeSeconds = eeCycles / kEeClockHz;
++            const uint64_t remainingCycles = eeCycles % kEeClockHz;
++            const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
++            ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
++            timer.clockRemainder = scaled % kEeClockHz;
++            break;
++        }
++        }
+         if (ticks == 0u)
+         {
+             continue;
+@@ -1414,7 +1525,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     uint32_t asp = (chcr >> 4) & 0x3u;
+                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
+                     const int kMaxChainTags = 4096;
+-                    std::vector<uint8_t> chainBuf;
++                    std::vector<uint8_t> chainBuf = takeChainBuffer();
+ 
+                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
+                     {
+@@ -2040,8 +2151,7 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    const auto channel = m_ioRegisters.find(kFromIpu);
+-    if (channel == m_ioRegisters.end() || (channel->second & 0x100u) == 0u)
++    if ((*hotIoSlots(this, m_ioRegisters).fromIpuChcr & 0x100u) == 0u)
+         return;
+     uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+     uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
+@@ -2170,7 +2280,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
+-    m_pendingGifTransfers.clear();
++    recycleChainBuffers(m_pendingGifTransfers);
+ 
+     const bool hadVif0 = !m_pendingVif0Transfers.empty();
+     for (auto &p : m_pendingVif0Transfers)
+@@ -2228,7 +2338,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
+-    m_pendingVif0Transfers.clear();
++    recycleChainBuffers(m_pendingVif0Transfers);
+ 
+     const bool hadVif1 = !m_pendingVif1Transfers.empty();
+     for (auto &p : m_pendingVif1Transfers)
+@@ -2286,7 +2396,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
+-    m_pendingVif1Transfers.clear();
++    recycleChainBuffers(m_pendingVif1Transfers);
+ 
+     if (m_gifArbiter)
+         m_gifArbiter->drain();

@@ -1,0 +1,98 @@
+Poll briefly in the GS worker before sleeping and wake it only when it sleeps, so queued GS packets do not each cost a kernel wake.
+
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -1,6 +1,14 @@
+ #include "gs_async_backend.h"
+ #include "gs_command_backend.h"
++#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
++#include <immintrin.h>
++#elif defined(_MSC_VER) && defined(_M_ARM64)
++#include <intrin.h>
++#elif defined(__aarch64__)
++#include <arm_acle.h>
++#endif
+ #include <cfenv>
++#include <chrono>
+ #include <stdexcept>
+ #include <utility>
+ #include <vector>
+@@ -23,6 +31,15 @@ namespace
+         ~GSCommandFpScope() { std::fesetenv(&previous); }
+     };
+ 
++    inline void pause()
++    {
++#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
++        _mm_pause();
++#elif defined(_M_ARM64) || defined(__aarch64__)
++        __yield();
++#endif
++    }
++
+     // Bound how far the EE may run ahead of rasterization.
+     constexpr size_t kMaxQueuedCommands = 65536u;
+     constexpr size_t kMaxQueuedBytes = 64u * 1024u * 1024u;
+@@ -48,11 +65,25 @@ void GSAsyncBackend::worker()
+     std::unique_lock<std::mutex> lock(m_mutex);
+     for (;;)
+     {
+-        m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });
++        if (m_queue.empty() && !m_stop)
++        {
++            // The EE posts GS packets in quick bursts; poll briefly before sleeping so each packet does not
++            // pay a kernel wake on both threads (PCSX2's MTGS spins for the same reason).
++            lock.unlock();
++            const auto spinEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
++            while (m_queuedCount.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < spinEnd)
++                for (int i = 0; i < 64; ++i)
++                    pause();
++            lock.lock();
++            m_workerSleeping = true;
++            m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });
++            m_workerSleeping = false;
++        }
+         if (m_queue.empty())
+             return;
+         Command command = std::move(m_queue.front());
+         m_queue.pop_front();
++        m_queuedCount.fetch_sub(1u, std::memory_order_relaxed);
+         const bool failed = static_cast<bool>(m_error);
+         lock.unlock();
+         std::exception_ptr error;
+@@ -91,10 +122,13 @@ void GSAsyncBackend::post(std::function<void()> run, size_t bytes)
+     if (std::fegetenv(&command.environment) != 0)
+         throw std::runtime_error("Cannot capture GS caller floating-point environment");
+     m_queue.push_back(std::move(command));
++    m_queuedCount.fetch_add(1u, std::memory_order_release);
+     m_queuedBytes += bytes;
+     ++m_posted;
++    const bool wake = m_workerSleeping;
+     lock.unlock();
+-    m_pending.notify_one();
++    if (wake)
++        m_pending.notify_one();
+ }
+ 
+ void GSAsyncBackend::drain() const
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "runtime/gs/gs_backend.h"
++#include <atomic>
+ #include <condition_variable>
+ #include <cfenv>
+ #include <cstddef>
+@@ -60,6 +61,9 @@ private:
+     mutable std::condition_variable m_pending;
+     mutable std::condition_variable m_completedChanged;
+     std::deque<Command> m_queue;
++    // Lets the EE skip the kernel wake while the worker is still polling for the next command.
++    std::atomic<uint64_t> m_queuedCount{0};
++    bool m_workerSleeping = false;
+     uint64_t m_posted = 0;
+     uint64_t m_completed = 0;
+     size_t m_queuedBytes = 0;

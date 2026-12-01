@@ -1,0 +1,81 @@
+Reuse GIF arbiter packet storage and skip the allocating stable sort when the queue is already in priority order.
+
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+--- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+@@ -2,6 +2,25 @@
+ #include <algorithm>
+ #include <cstring>
+ 
++namespace
++{
++    // Packet copies are made for every GIF submission; reuse their storage instead of allocating each time.
++    thread_local std::vector<std::vector<uint8_t>> t_packetBuffers;
++
++    bool queuedBefore(const GifArbiterPacket &a, const GifArbiterPacket &b, uint8_t (*priority)(GifPathId))
++    {
++        // DIRECTHL cannot preempt PATH3 IMAGE transfers.
++        if (a.path2DirectHl != b.path2DirectHl || a.path3Image != b.path3Image)
++        {
++            if (a.path3Image && b.path2DirectHl)
++                return true;
++            if (a.path2DirectHl && b.path3Image)
++                return false;
++        }
++        return priority(a.pathId) < priority(b.pathId);
++    }
++}
++
+ GifArbiter::GifArbiter(ProcessPacketFn processFn)
+     : m_processFn(std::move(processFn))
+ {
+@@ -28,8 +47,12 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+     pkt.pathId = pathId;
+     pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
+     pkt.path3Image = (pathId == GifPathId::Path3) && isImagePacket(data, sizeBytes);
+-    pkt.data.resize(sizeBytes);
+-    std::memcpy(pkt.data.data(), data, sizeBytes);
++    if (!t_packetBuffers.empty())
++    {
++        pkt.data = std::move(t_packetBuffers.back());
++        t_packetBuffers.pop_back();
++    }
++    pkt.data.assign(data, data + sizeBytes);
+     m_queue.push_back(std::move(pkt));
+ }
+ 
+@@ -38,19 +61,11 @@ void GifArbiter::drain()
+     if (!m_processFn)
+         return;
+ 
+-    std::stable_sort(m_queue.begin(), m_queue.end(),
+-                     [](const GifArbiterPacket &a, const GifArbiterPacket &b)
+-                     {
+-                         // DIRECTHL cannot preempt PATH3 IMAGE transfers.
+-                         if (a.path2DirectHl != b.path2DirectHl || a.path3Image != b.path3Image)
+-                         {
+-                             if (a.path3Image && b.path2DirectHl)
+-                                 return true;
+-                             if (a.path2DirectHl && b.path3Image)
+-                                 return false;
+-                         }
+-                         return pathPriority(a.pathId) < pathPriority(b.pathId);
+-                     });
++    const auto before = [](const GifArbiterPacket &a, const GifArbiterPacket &b)
++    { return queuedBefore(a, b, &GifArbiter::pathPriority); };
++    // stable_sort allocates its merge buffer; queues already in priority order (the common case) keep their order.
++    if (!std::is_sorted(m_queue.begin(), m_queue.end(), before))
++        std::stable_sort(m_queue.begin(), m_queue.end(), before);
+ 
+     for (size_t i = 0; i < m_queue.size(); ++i)
+     {
+@@ -60,6 +75,9 @@ void GifArbiter::drain()
+             m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
+         }
+     }
++    for (auto &pkt : m_queue)
++        if (pkt.data.capacity() != 0u && t_packetBuffers.size() < 32u)
++            t_packetBuffers.push_back(std::move(pkt.data));
+     m_queue.clear();
+ }
+ 
