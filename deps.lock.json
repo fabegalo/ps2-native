@@ -1921,6 +1921,43 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "74ca7a583e05b5e813dd9e6a85a8bb043341776eef8e79383f7d45b3a6dca718"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0139-vu1-thread-gs-output.patch",
+        "sha256": "e19f95a07aab3a85888c50166b51779549530d6f05764b212d6ff25e14dbe66e",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "8d6bd8097866fe0e8e0527b6b66d3f7f5051133566356990e2fbbabd883f3d21",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "74ca7a583e05b5e813dd9e6a85a8bb043341776eef8e79383f7d45b3a6dca718"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "5cb05acd1a81c7ce712840480f9db95e04dc31d2b4e976e299dad5dda6500f40",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "b0cabaa905d299b4d8e2ebd55cd2b206311ffc58d126b73de161cd1d929e40fe"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0140-lazy-ee-timers-gif-queue.patch",
+        "sha256": "ecbdfde642081ec766084792b3bdbdd3ef4c9ba47aff0a70c9880745a5360086",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "5cb05acd1a81c7ce712840480f9db95e04dc31d2b4e976e299dad5dda6500f40",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "b0cabaa905d299b4d8e2ebd55cd2b206311ffc58d126b73de161cd1d929e40fe"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "634dc228bcce625b44a4e92e64ba68c41bbd1e092cb0c5e990d1764eb0dd4f4d",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "52064e25ead70b9c43d866e1c719adceda4fc7d3cc566c5f844f105d13615c79"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0141-ee-checkpoint-ipu-fast-path.patch",
+        "sha256": "26b61773aa1ba1aab2d55786b9406cfe5ff9eb5cc18bec8c44a212cb1d324c3c",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "634dc228bcce625b44a4e92e64ba68c41bbd1e092cb0c5e990d1764eb0dd4f4d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "43df35680af4454272ee947bcae03421f54c46dee00ab9e9fd003aa7828a7699"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

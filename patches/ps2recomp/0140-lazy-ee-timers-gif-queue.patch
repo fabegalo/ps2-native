@@ -1,0 +1,548 @@
+Advance EE timers lazily up to the next enabled compare/overflow event or timer register access (exact tick arithmetic), and queue GIF PATH3 DMA on the VIF1/VU1 thread in kick order instead of waiting for it.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -211,6 +211,17 @@ namespace
+ 
+     // advanceEeTimers runs at every guest block checkpoint; hashing its MMIO slots there cost more than the
+     // timers. unordered_map nodes stay put until clear/erase, which only initialize() and the destructor do.
++    // Timers advance lazily: cycles accumulate until the next enabled compare/overflow event (an exact
++    // bound from cyclesUntilNextEeTimerInterrupt) or until a timer register is read or written. Tick
++    // arithmetic carries its remainder exactly, so one step over N cycles equals N single-cycle steps.
++    struct LazyEeTimers
++    {
++        const PS2Memory *owner = nullptr;
++        uint64_t pending = 0u;
++        uint64_t budget = 0u;
++    };
++    LazyEeTimers g_lazyEeTimers; // EE executor thread
++
+     std::atomic<uint64_t> g_ioMapGeneration{1u};
+     struct HotIoSlots
+     {
+@@ -336,13 +347,20 @@ namespace
+         std::mutex mutex;
+         std::condition_variable workCv;
+         std::condition_variable idleCv;
+-        std::deque<std::vector<uint8_t>> jobs;
++        struct Job
++        {
++            bool gif = false; // PATH3 GIF DMA instead of VIF1
++            std::vector<uint8_t> data;
++        };
++        std::deque<Job> jobs;
+         std::vector<std::vector<uint8_t>> freeBuffers;
+         bool stop = false;
+         unsigned mxcsr = 0;
+         std::atomic<bool> busy{false};
+-        // EE thread only.
+-        bool completionPending = false;
++        // EE thread only: DMA channels whose completion waits for the worker.
++        bool gifPending = false;
++        bool vif1Pending = false;
++        bool completionPending() const { return gifPending || vif1Pending; }
+         // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
+         std::vector<std::function<void()>> eeCalls;
+     };
+@@ -369,7 +387,7 @@ namespace
+         unsigned mxcsr = _mm_getcsr();
+         for (;;)
+         {
+-            std::vector<uint8_t> job;
++            Vif1Worker::Job job;
+             {
+                 std::unique_lock lock(worker->mutex);
+                 worker->workCv.wait(lock, [worker] { return worker->stop || !worker->jobs.empty(); });
+@@ -382,20 +400,24 @@ namespace
+             }
+             try
+             {
+-                worker->owner->processVIF1Data(job.data(), static_cast<uint32_t>(job.size()));
++                if (job.gif)
++                    worker->owner->submitGifPacket(GifPathId::Path3, job.data.data(),
++                                                   static_cast<uint32_t>(job.data.size()), false);
++                else
++                    worker->owner->processVIF1Data(job.data.data(), static_cast<uint32_t>(job.data.size()));
+                 if (worker->owner->m_gifArbiter)
+                     worker->owner->m_gifArbiter->drain();
+             }
+             catch (const std::exception &error)
+             {
+-                std::cerr << "[vu1-thread] VIF1 transfer failed: " << error.what() << std::endl;
++                std::cerr << "[vu1-thread] transfer failed: " << error.what() << std::endl;
+             }
+             bool idle = false;
+             {
+                 std::lock_guard lock(worker->mutex);
+-                job.clear();
++                job.data.clear();
+                 if (worker->freeBuffers.size() < 8u)
+-                    worker->freeBuffers.push_back(std::move(job));
++                    worker->freeBuffers.push_back(std::move(job.data));
+                 idle = worker->jobs.empty();
+                 if (idle)
+                     worker->busy.store(false, std::memory_order_release);
+@@ -421,9 +443,10 @@ namespace
+         return worker && worker->owner == &memory && !t_vif1Worker ? worker : nullptr;
+     }
+ 
+-    // Hands the VIF1 transfers to the worker. False when this memory has no worker (it runs them inline).
++    // Hands VIF1 or GIF (PATH3) transfers to the worker, which runs them in kick order. False when this
++    // memory has no worker (it runs them inline).
+     template <typename Transfers>
+-    bool postVif1Transfers(PS2Memory &memory, Transfers &transfers)
++    bool postTransfers(PS2Memory &memory, Transfers &transfers, bool gif)
+     {
+         if (!vif1WorkerEnabled() || t_vif1Worker)
+             return false;
+@@ -473,22 +496,24 @@ namespace
+                 }
+             }
+             if (!job.empty())
+-                worker->jobs.push_back(std::move(job));
++                worker->jobs.push_back(Vif1Worker::Job{gif, std::move(job)});
+         }
+         worker->mxcsr = _mm_getcsr();
+         worker->busy.store(true, std::memory_order_relaxed);
+-        worker->completionPending = true;
++        if (gif)
++            worker->gifPending = true;
++        else
++            worker->vif1Pending = true;
+         lock.unlock();
+         worker->workCv.notify_one();
+         return true;
+     }
+ 
+-    void completeVif1Dma(PS2Memory &memory)
++    void completeDeferredDma(PS2Memory &memory, uint32_t channelBase, uint32_t cause)
+     {
+-        static constexpr uint32_t kVif1Channel = 0x10009000u;
+         static constexpr uint32_t kDStat = 0x1000E010u;
+         uint32_t dstat = memory.m_ioRegisters.count(kDStat) ? memory.m_ioRegisters[kDStat] : 0u;
+-        dstat |= 1u << 1u;
++        dstat |= 1u << cause;
+         const uint32_t status = dstat & kDmacInterruptMask;
+         const uint32_t mask = (dstat >> 16) & kDmacInterruptMask;
+         if ((status & mask) != 0u)
+@@ -496,22 +521,26 @@ namespace
+         else
+             dstat &= ~(1u << 31);
+         memory.m_ioRegisters[kDStat] = dstat;
+-        memory.queueCompletedDmacCause(1u);
+-        memory.m_ioRegisters[kVif1Channel] &= ~0x100u;
+-        memory.m_ioRegisters[kVif1Channel + 0x20u] = 0u;
++        memory.queueCompletedDmacCause(cause);
++        memory.m_ioRegisters[channelBase] &= ~0x100u;
++        memory.m_ioRegisters[channelBase + 0x20u] = 0u;
+     }
+ 
+     // EE thread, worker idle: runs the EE work it queued, then completes the DMA.
+     void applyVif1Worker(Vif1Worker &worker, PS2Memory &memory)
+     {
+-        if (!worker.completionPending)
++        if (!worker.completionPending())
+             return;
+-        worker.completionPending = false;
++        const bool gif = worker.gifPending, vif1 = worker.vif1Pending;
++        worker.gifPending = worker.vif1Pending = false;
+         std::vector<std::function<void()>> calls;
+         calls.swap(worker.eeCalls);
+         for (auto &call : calls)
+             call();
+-        completeVif1Dma(memory);
++        if (gif)
++            completeDeferredDma(memory, 0x1000A000u, 2u);
++        if (vif1)
++            completeDeferredDma(memory, 0x10009000u, 1u);
+         calls.clear();
+         worker.eeCalls.swap(calls); // keep the capacity
+         // Hand the worker's finished buffers back to the EE's DMA chain pool.
+@@ -550,7 +579,7 @@ namespace ps2vif1worker
+     void sync(PS2Memory &memory)
+     {
+         Vif1Worker *worker = vif1WorkerFor(memory);
+-        if (!worker || !worker->completionPending)
++        if (!worker || !worker->completionPending())
+             return;
+         if (worker->busy.load(std::memory_order_acquire))
+         {
+@@ -569,7 +598,7 @@ namespace ps2vif1worker
+     bool poll(PS2Memory &memory)
+     {
+         Vif1Worker *worker = vif1WorkerFor(memory);
+-        if (!worker || !worker->completionPending || worker->busy.load(std::memory_order_acquire))
++        if (!worker || !worker->completionPending() || worker->busy.load(std::memory_order_acquire))
+             return false;
+         applyVif1Worker(*worker, memory);
+         return true;
+@@ -613,6 +642,8 @@ PS2Memory::PS2Memory()
+ PS2Memory::~PS2Memory()
+ {
+     stopVif1Worker(*this);
++    if (g_lazyEeTimers.owner == this)
++        g_lazyEeTimers = LazyEeTimers{};
+     g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     transferState(true);
+     if (m_rdram)
+@@ -784,9 +815,122 @@ bool PS2Memory::initialize(size_t ramSize)
+ 
+ void PS2Memory::resetEeTimers() noexcept
+ {
++    if (g_lazyEeTimers.owner == this)
++        g_lazyEeTimers = LazyEeTimers{this, 0u, 0u};
+     m_eeTimers = {};
+ }
+ 
++namespace
++{
++    uint32_t stepEeTimers(std::array<PS2Memory::EeTimer, 4> &timers, uint64_t eeCycles) noexcept
++    {
++        using EeTimer = PS2Memory::EeTimer;
++        uint32_t interruptMask = 0u;
++        for (size_t index = 0; index < timers.size(); ++index)
++        {
++            EeTimer &timer = timers[index];
++            if ((timer.mode & kEeTimerModeCue) == 0u)
++            {
++                continue;
++            }
++
++            // BUSCLK, /16 and /256 are the EE clock over 2^shift: the same phase arithmetic reduces to shifts.
++            // clockRemainder keeps its kEeClockHz-scaled form, which for these clocks is a multiple of the unit
++            // (it is zeroed whenever CLKS changes).
++            const auto powerOfTwoTicks = [&](auto shiftConstant)
++            {
++                constexpr unsigned shift = decltype(shiftConstant)::value;
++                constexpr uint64_t unit = kEeClockHz >> shift;
++                static_assert((unit << shift) == kEeClockHz);
++                const uint64_t phase = eeCycles + timer.clockRemainder / unit;
++                timer.clockRemainder = (phase & ((1ull << shift) - 1u)) * unit;
++                return phase >> shift;
++            };
++            uint64_t ticks = 0u;
++            switch (timer.mode & kEeTimerModeClksMask)
++            {
++            case 0u:
++                ticks = powerOfTwoTicks(std::integral_constant<unsigned, 1u>{});
++                break;
++            case 1u:
++                ticks = powerOfTwoTicks(std::integral_constant<unsigned, 5u>{});
++                break;
++            case 2u:
++                ticks = powerOfTwoTicks(std::integral_constant<unsigned, 9u>{});
++                break;
++            default:
++            {
++                const uint64_t clockHz = kEeTimerClockHz[3];
++                const uint64_t wholeSeconds = eeCycles / kEeClockHz;
++                const uint64_t remainingCycles = eeCycles % kEeClockHz;
++                const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
++                ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
++                timer.clockRemainder = scaled % kEeClockHz;
++                break;
++            }
++            }
++            if (ticks == 0u)
++            {
++                continue;
++            }
++
++            const uint32_t oldCount = timer.count & 0xFFFFu;
++            const uint32_t compare = timer.compare & 0xFFFFu;
++            const uint64_t compareDistance = ticksUntilMatch(oldCount, compare);
++            const uint64_t overflowDistance = 0x10000ull - oldCount;
++            const bool zeroReturn = (timer.mode & kEeTimerModeZret) != 0u;
++            const bool compareReached = ticks >= compareDistance;
++            bool overflowReached = false;
++
++            if (zeroReturn)
++            {
++                overflowReached = ticks >= overflowDistance && overflowDistance <= compareDistance;
++                if (compareReached)
++                {
++                    const uint64_t remaining = ticks - compareDistance;
++                    timer.count = compare == 0u
++                                      ? static_cast<uint32_t>(remaining & 0xFFFFu)
++                                      : static_cast<uint32_t>(remaining % compare);
++                }
++                else
++                {
++                    timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
++                }
++            }
++            else
++            {
++                overflowReached = ticks >= overflowDistance;
++                timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
++            }
++
++            if (compareReached && (timer.mode & kEeTimerModeCmpe) != 0u && (timer.mode & kEeTimerModeEquf) == 0u)
++            {
++                timer.mode |= kEeTimerModeEquf;
++                interruptMask |= 1u << index;
++            }
++            if (overflowReached && (timer.mode & kEeTimerModeOvfe) != 0u && (timer.mode & kEeTimerModeOvff) == 0u)
++            {
++                timer.mode |= kEeTimerModeOvff;
++                interruptMask |= 1u << index;
++            }
++        }
++        return interruptMask;
++    }
++
++    // Applies the pending cycles. They never reach an event (that flushes in advanceEeTimers), so no
++    // interrupt is lost here.
++    void flushLazyEeTimers(PS2Memory &memory) noexcept
++    {
++        LazyEeTimers &lazy = g_lazyEeTimers;
++        if (lazy.owner != &memory)
++            return;
++        if (lazy.pending != 0u)
++            stepEeTimers(memory.m_eeTimers, lazy.pending);
++        lazy.pending = 0u;
++        lazy.budget = 0u;
++    }
++}
++
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+ {
+     if (eeCycles == 0u)
+@@ -805,95 +949,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+     constexpr uint32_t kGifFqcMask = 0x1F000000u;
+     *hotIoSlots(this, m_ioRegisters).gifStat &= ~kGifFqcMask;
+ 
+-    uint32_t interruptMask = 0u;
+-    for (size_t index = 0; index < m_eeTimers.size(); ++index)
++    LazyEeTimers &lazy = g_lazyEeTimers;
++    if (lazy.owner != this)
+     {
+-        EeTimer &timer = m_eeTimers[index];
+-        if ((timer.mode & kEeTimerModeCue) == 0u)
+-        {
+-            continue;
+-        }
+-
+-        // BUSCLK, /16 and /256 are the EE clock over 2^shift: the same phase arithmetic reduces to shifts.
+-        // clockRemainder keeps its kEeClockHz-scaled form, which for these clocks is a multiple of the unit
+-        // (it is zeroed whenever CLKS changes).
+-        const auto powerOfTwoTicks = [&](auto shiftConstant)
+-        {
+-            constexpr unsigned shift = decltype(shiftConstant)::value;
+-            constexpr uint64_t unit = kEeClockHz >> shift;
+-            static_assert((unit << shift) == kEeClockHz);
+-            const uint64_t phase = eeCycles + timer.clockRemainder / unit;
+-            timer.clockRemainder = (phase & ((1ull << shift) - 1u)) * unit;
+-            return phase >> shift;
+-        };
+-        uint64_t ticks = 0u;
+-        switch (timer.mode & kEeTimerModeClksMask)
+-        {
+-        case 0u:
+-            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 1u>{});
+-            break;
+-        case 1u:
+-            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 5u>{});
+-            break;
+-        case 2u:
+-            ticks = powerOfTwoTicks(std::integral_constant<unsigned, 9u>{});
+-            break;
+-        default:
+-        {
+-            const uint64_t clockHz = kEeTimerClockHz[3];
+-            const uint64_t wholeSeconds = eeCycles / kEeClockHz;
+-            const uint64_t remainingCycles = eeCycles % kEeClockHz;
+-            const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
+-            ticks = wholeSeconds * clockHz + scaled / kEeClockHz;
+-            timer.clockRemainder = scaled % kEeClockHz;
+-            break;
+-        }
+-        }
+-        if (ticks == 0u)
+-        {
+-            continue;
+-        }
+-
+-        const uint32_t oldCount = timer.count & 0xFFFFu;
+-        const uint32_t compare = timer.compare & 0xFFFFu;
+-        const uint64_t compareDistance = ticksUntilMatch(oldCount, compare);
+-        const uint64_t overflowDistance = 0x10000ull - oldCount;
+-        const bool zeroReturn = (timer.mode & kEeTimerModeZret) != 0u;
+-        const bool compareReached = ticks >= compareDistance;
+-        bool overflowReached = false;
+-
+-        if (zeroReturn)
+-        {
+-            overflowReached = ticks >= overflowDistance && overflowDistance <= compareDistance;
+-            if (compareReached)
+-            {
+-                const uint64_t remaining = ticks - compareDistance;
+-                timer.count = compare == 0u
+-                                  ? static_cast<uint32_t>(remaining & 0xFFFFu)
+-                                  : static_cast<uint32_t>(remaining % compare);
+-            }
+-            else
+-            {
+-                timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
+-            }
+-        }
+-        else
+-        {
+-            overflowReached = ticks >= overflowDistance;
+-            timer.count = static_cast<uint32_t>((oldCount + ticks) & 0xFFFFu);
+-        }
+-
+-        if (compareReached && (timer.mode & kEeTimerModeCmpe) != 0u && (timer.mode & kEeTimerModeEquf) == 0u)
+-        {
+-            timer.mode |= kEeTimerModeEquf;
+-            interruptMask |= 1u << index;
+-        }
+-        if (overflowReached && (timer.mode & kEeTimerModeOvfe) != 0u && (timer.mode & kEeTimerModeOvff) == 0u)
+-        {
+-            timer.mode |= kEeTimerModeOvff;
+-            interruptMask |= 1u << index;
+-        }
++        if (lazy.owner)
++            flushLazyEeTimers(*const_cast<PS2Memory *>(lazy.owner));
++        lazy = LazyEeTimers{this, 0u, 0u};
+     }
++    lazy.pending += eeCycles;
++    if (lazy.pending < lazy.budget)
++        return 0u;
++    const uint32_t interruptMask = stepEeTimers(m_eeTimers, lazy.pending);
++    lazy.pending = 0u;
++    lazy.budget = cyclesUntilNextEeTimerInterrupt();
+     return interruptMask;
+ }
+ 
+@@ -936,6 +1004,9 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
+         const uint64_t cycles = (numerator + clockHz - 1u) / clockHz;
+         nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));
+     }
++    const LazyEeTimers &lazy = g_lazyEeTimers;
++    if (lazy.owner == this && nearest != std::numeric_limits<uint64_t>::max())
++        nearest = nearest > lazy.pending ? nearest - lazy.pending : 1u;
+     return nearest;
+ }
+ 
+@@ -1573,8 +1644,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
+     if (g_vif1Worker &&
+         ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
+-         ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u))))
+-        ps2vif1worker::sync(*this); // GIF/VIF1 registers, and DMA that feeds VIF1 or PATH3
++         ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u) &&
++          (m_ioRegisters[0x1000E000u] & 0xCu) != 0u)))
++        ps2vif1worker::sync(*this); // GIF/VIF1 registers, and MFIFO DMA that drains to VIF1 or PATH3
+     if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
+         const auto reg = (address - 0x1000f200u) / 16u + 1u;
+         if (reg == 2u) return true; // SMCOM is written by the IOP.
+@@ -1588,6 +1660,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+     {
++        flushLazyEeTimers(*this);
+         EeTimer &timer = m_eeTimers[timerIndex];
+         switch (timerOffset)
+         {
+@@ -2489,8 +2562,12 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+ void PS2Memory::processPendingTransfers()
+ {
+     const bool hadGif = !m_pendingGifTransfers.empty();
+-    if (hadGif || !m_pendingVif1Transfers.empty())
+-        ps2vif1worker::sync(*this); // PATH3 after earlier VIF1 output; one VIF1 transfer at a time
++    // With the VIF1/VU1 thread, GIF and VIF1 transfers queue on it in kick order. A stalled drain runs
++    // inline, after everything queued before it.
++    const bool inlineGifVif1 = !vif1WorkerEnabled() || m_stalledDrainChannel == 0x1000A000u ||
++                               m_stalledDrainChannel == 0x10009000u;
++    if (inlineGifVif1 && (hadGif || !m_pendingVif1Transfers.empty()))
++        ps2vif1worker::sync(*this);
+     uint32_t observedGifQwc = 0u;
+     for (const auto &transfer : m_pendingGifTransfers)
+     {
+@@ -2507,7 +2584,13 @@ void PS2Memory::processPendingTransfers()
+         gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
+     }
+ 
+-    for (size_t idx = 0; idx < m_pendingGifTransfers.size(); ++idx)
++    const bool gifDeferred = hadGif && !inlineGifVif1 && postTransfers(*this, m_pendingGifTransfers, true);
++    if (gifDeferred)
++    {
++        m_seenGifCopy = true;
++        m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
++    }
++    for (size_t idx = 0; idx < m_pendingGifTransfers.size() && !gifDeferred; ++idx)
+     {
+         auto &p = m_pendingGifTransfers[idx];
+         if (!p.chainData.empty())
+@@ -2630,8 +2713,7 @@ void PS2Memory::processPendingTransfers()
+     recycleChainBuffers(m_pendingVif0Transfers);
+ 
+     const bool hadVif1 = !m_pendingVif1Transfers.empty();
+-    const bool vif1Deferred = hadVif1 && m_stalledDrainChannel != 0x10009000u &&
+-                              postVif1Transfers(*this, m_pendingVif1Transfers);
++    const bool vif1Deferred = hadVif1 && !inlineGifVif1 && postTransfers(*this, m_pendingVif1Transfers, false);
+     for (auto &p : m_pendingVif1Transfers)
+     {
+         if (vif1Deferred)
+@@ -2691,7 +2773,9 @@ void PS2Memory::processPendingTransfers()
+     }
+     recycleChainBuffers(m_pendingVif1Transfers);
+ 
+-    if (m_gifArbiter)
++    // The arbiter belongs to the worker while it has queued transfers.
++    const Vif1Worker *worker = vif1WorkerFor(*this);
++    if (m_gifArbiter && !(worker && worker->completionPending()))
+         m_gifArbiter->drain();
+ 
+     static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
+@@ -2714,7 +2798,7 @@ void PS2Memory::processPendingTransfers()
+         m_ioRegisters[D_STAT] = dstat;
+     };
+ 
+-    if (hadGif && m_stalledDrainChannel != GIF_CHANNEL)
++    if (hadGif && !gifDeferred && m_stalledDrainChannel != GIF_CHANNEL)
+     {
+         raiseDStatChannel(2u); // GIF channel
+         queueCompletedDmacCause(2u);
+@@ -3166,10 +3250,11 @@ int PS2Memory::pollDmaRegisters()
+     int progressed = 0;
+     for (uint32_t channel : {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000D000u, 0x1000D400u})
+     {
+-        if (channel == 0x10009000u && g_vif1Worker)
++        if ((channel == 0x10009000u || channel == 0x1000A000u) && g_vif1Worker)
+         {
+             ps2vif1worker::poll(*this);
+-            if (Vif1Worker *worker = vif1WorkerFor(*this); worker && worker->completionPending)
++            if (Vif1Worker *worker = vif1WorkerFor(*this);
++                worker && (channel == 0x10009000u ? worker->vif1Pending : worker->gifPending))
+                 continue;
+         }
+         const uint32_t before = m_ioRegisters[channel];
+@@ -3206,6 +3291,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+     uint32_t timerOffset = 0u;
+     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
+     {
++        flushLazyEeTimers(*this);
+         const EeTimer &timer = m_eeTimers[timerIndex];
+         switch (timerOffset)
+         {
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -20,11 +20,11 @@ struct PS2Memory::TransferState
+ 
+ #include <functional>
+ 
+-// Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 DMA transfer is handed to
+-// it and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
++// Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
++// transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
+ // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
+ // GIF/GS submissions wait for the thread first, so PATH3 keeps its order after earlier VIF1 output.
+-// The VIF1 DMA (CHCR STR, D_STAT, handlers) completes only once the thread is idle.
++// Those DMAs (CHCR STR, D_STAT, handlers) complete only once the thread is idle.
+ namespace ps2vif1worker
+ {
+     bool onWorkerThread();

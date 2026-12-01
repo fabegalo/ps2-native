@@ -1,0 +1,174 @@
+VIF1/VU1 thread: submit GIF output from the worker through the arbiter into the (self-locking) GS frontend instead of replaying it on the EE thread, and return its DMA buffers to the EE chain pool.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -331,17 +331,6 @@ namespace
+ {
+     struct Vif1Worker
+     {
+-        struct Event
+-        {
+-            enum class Kind : uint8_t { Gif, Path3Flush, Call } kind = Kind::Gif;
+-            GifPathId path = GifPathId::Path1;
+-            bool drain = true;
+-            bool directHl = false;
+-            uint32_t offset = 0;
+-            uint32_t size = 0;
+-            std::function<void()> call;
+-        };
+-
+         PS2Memory *owner = nullptr;
+         std::thread thread;
+         std::mutex mutex;
+@@ -354,9 +343,8 @@ namespace
+         std::atomic<bool> busy{false};
+         // EE thread only.
+         bool completionPending = false;
+-        // Written by the worker while busy; read by the EE thread once it is idle.
+-        std::vector<Event> events;
+-        std::vector<uint8_t> bytes;
++        // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
++        std::vector<std::function<void()>> eeCalls;
+     };
+ 
+     Vif1Worker *g_vif1Worker = nullptr;
+@@ -395,6 +383,8 @@ namespace
+             try
+             {
+                 worker->owner->processVIF1Data(job.data(), static_cast<uint32_t>(job.size()));
++                if (worker->owner->m_gifArbiter)
++                    worker->owner->m_gifArbiter->drain();
+             }
+             catch (const std::exception &error)
+             {
+@@ -511,45 +501,26 @@ namespace
+         memory.m_ioRegisters[kVif1Channel + 0x20u] = 0u;
+     }
+ 
+-    // EE thread, worker idle: replays the worker's output in order, then completes the DMA.
++    // EE thread, worker idle: runs the EE work it queued, then completes the DMA.
+     void applyVif1Worker(Vif1Worker &worker, PS2Memory &memory)
+     {
+         if (!worker.completionPending)
+             return;
+         worker.completionPending = false;
+-        std::vector<Vif1Worker::Event> events;
+-        std::vector<uint8_t> bytes;
+-        events.swap(worker.events);
+-        bytes.swap(worker.bytes);
+-        for (Vif1Worker::Event &event : events)
++        std::vector<std::function<void()>> calls;
++        calls.swap(worker.eeCalls);
++        for (auto &call : calls)
++            call();
++        completeVif1Dma(memory);
++        calls.clear();
++        worker.eeCalls.swap(calls); // keep the capacity
++        // Hand the worker's finished buffers back to the EE's DMA chain pool.
++        std::lock_guard lock(worker.mutex);
++        while (!worker.freeBuffers.empty() && t_chainBuffers.size() < 8u)
+         {
+-            switch (event.kind)
+-            {
+-            case Vif1Worker::Event::Kind::Gif:
+-                memory.submitGifPacket(event.path, bytes.data() + event.offset, event.size, event.drain, event.directHl);
+-                break;
+-            case Vif1Worker::Event::Kind::Path3Flush:
+-            {
+-                // Recorded when MSKPATH3 unmasked PATH3; a later MSKPATH3 may have masked it again.
+-                const bool masked = memory.m_path3Masked;
+-                memory.m_path3Masked = false;
+-                memory.flushMaskedPath3Packets();
+-                memory.m_path3Masked = masked;
+-                break;
+-            }
+-            case Vif1Worker::Event::Kind::Call:
+-                event.call();
+-                break;
+-            }
++            t_chainBuffers.push_back(std::move(worker.freeBuffers.back()));
++            worker.freeBuffers.pop_back();
+         }
+-        if (memory.m_gifArbiter)
+-            memory.m_gifArbiter->drain();
+-        completeVif1Dma(memory);
+-        // Keep the capacity for the next transfer.
+-        events.clear();
+-        bytes.clear();
+-        worker.events.swap(events);
+-        worker.bytes.swap(bytes);
+     }
+ 
+     void stopVif1Worker(const PS2Memory &memory)
+@@ -608,10 +579,7 @@ namespace ps2vif1worker
+     {
+         if (Vif1Worker *worker = t_vif1Worker)
+         {
+-            Vif1Worker::Event event;
+-            event.kind = Vif1Worker::Event::Kind::Call;
+-            event.call = std::move(fn);
+-            worker->events.push_back(std::move(event));
++            worker->eeCalls.push_back(std::move(fn));
+             return;
+         }
+         fn();
+@@ -2807,13 +2775,6 @@ namespace
+ 
+ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+ {
+-    if (Vif1Worker *worker = t_vif1Worker)
+-    {
+-        Vif1Worker::Event event;
+-        event.kind = Vif1Worker::Event::Kind::Path3Flush;
+-        worker->events.push_back(std::move(event));
+-        return;
+-    }
+     if (g_vif1Worker)
+         ps2vif1worker::sync(*this);
+     if (m_path3Masked || m_path3MaskedFifo.empty())
+@@ -2842,20 +2803,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+ {
+     if (!data || sizeBytes < 16)
+         return;
+-    if (Vif1Worker *worker = t_vif1Worker)
+-    {
+-        Vif1Worker::Event event;
+-        event.path = pathId;
+-        event.drain = drainImmediately;
+-        event.directHl = path2DirectHl;
+-        event.offset = static_cast<uint32_t>(worker->bytes.size());
+-        event.size = sizeBytes;
+-        worker->bytes.insert(worker->bytes.end(), data, data + sizeBytes);
+-        worker->events.push_back(std::move(event));
+-        return;
+-    }
+     if (g_vif1Worker)
+-        ps2vif1worker::sync(*this);
++        ps2vif1worker::sync(*this); // no-op on the worker, which submits its own output
+ 
+     std::vector<uint8_t> stream;
+     if (pathId == GifPathId::Path3)
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -21,14 +21,14 @@ struct PS2Memory::TransferState
+ #include <functional>
+ 
+ // Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 DMA transfer is handed to
+-// it and the EE keeps running: VIF1 unpacks and VU1 microprograms run there, and their GIF output
+-// (XGKICK, DIRECT, MSKPATH3) is buffered and replayed on the EE thread in order, so the GIF arbiter
+-// and GS frontend stay on the EE thread and see the same packet order as without the thread. The VIF1
+-// DMA (CHCR STR, D_STAT, handlers) completes only once the thread is idle.
++// it and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
++// MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
++// GIF/GS submissions wait for the thread first, so PATH3 keeps its order after earlier VIF1 output.
++// The VIF1 DMA (CHCR STR, D_STAT, handlers) completes only once the thread is idle.
+ namespace ps2vif1worker
+ {
+     bool onWorkerThread();
+-    // Waits for the thread, replays its output and completes the VIF1 DMA. No-op on the worker itself.
++    // Waits for the thread, runs the EE work it queued and completes the VIF1 DMA. No-op on the worker.
+     void sync(PS2Memory &memory);
+     // Same, only when the thread is already idle. True when it completed a transfer.
+     bool poll(PS2Memory &memory);

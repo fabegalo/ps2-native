@@ -1,0 +1,27 @@
+Check the fromIPU channel inline in the EE checkpoint before calling serviceIpuDma, with one hot-slot lookup per checkpoint.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -937,17 +937,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+     {
+         return 0u;
+     }
++    HotIoSlots &slots = hotIoSlots(this, m_ioRegisters);
+     try
+     {
+         m_ipu.advance(eeCycles);
+-        serviceIpuDma();
++        if ((*slots.fromIpuChcr & 0x100u) != 0u) // serviceIpuDma's own early-out, without the call
++            serviceIpuDma();
+     }
+     catch (...)
+     {
+     }
+ 
+     constexpr uint32_t kGifFqcMask = 0x1F000000u;
+-    *hotIoSlots(this, m_ioRegisters).gifStat &= ~kGifFqcMask;
++    *slots.gifStat &= ~kGifFqcMask;
+ 
+     LazyEeTimers &lazy = g_lazyEeTimers;
+     if (lazy.owner != this)

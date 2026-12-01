@@ -51,8 +51,14 @@ checkpoint/timers ~10%.
 0138 (validada pelo mantenedor, desligada por padrão): `PS2N_VU1_THREAD=1` põe
 VIF1+VU1 numa thread, como o MTVU; a saída GIF é reaplicada na thread EE na
 ordem original e o DMA VIF1 só conclui com a thread ociosa (sincroniza em
-GIF/VIF1/memória VU1). Luta do navio: 41,5 vblank/s, EE 89%, VU1 37%. Resta o
-frontend GS (~15%) na thread EE.
+GIF/VIF1/memória VU1). Luta do navio: 41,5 vblank/s, EE 89%, VU1 37%.
+0139 leva a saída GIF/GS para a própria thread (frontend GS já tem mutex);
+0140 adia os timers EE até o próximo evento habilitado ou acesso a registrador
+(aritmética exata) e enfileira o DMA GIF/PATH3 na thread na ordem dos kicks;
+0141 testa fromIPU antes de chamar serviceIpuDma. Luta: 56,1 vblank/s com
+carga externa de 55%; rodadas sob build x360 -j10 deram 48,0 e 42,5 (não
+comparáveis). Restam EE ~89% (código gerado ~45%, SPU2/IOP ~9%, checkpoint/
+despacho ~10%) e a thread VIF1/VU1/GS em ~79%.
 
 0132 compartilha a entrada de teste existente entre HLE e padman IOP.
 `PS2N_TEST_PAD_INPUT` lê botões hexadecimais ativos em zero de um arquivo;
@@ -63,7 +69,7 @@ na configuração desta revisão, corrigindo a tela preta ao abrir Power Up.
 Nove regressões focadas passaram, incluindo GPU real síncrona e em fila,
 VRAM, eventos/vértices, framebuffer, troca de backend e pacote pad. Áudio ouvido,
 controle físico e saves não foram certificados; houve underruns SPU2. Próximo:
-levar o frontend GS para fora da thread EE, e validar áudio/persistência. A nota de 14/11 é histórica.
+medir sem carga externa, decidir se `PS2N_VU1_THREAD` vira padrão, e validar áudio/persistência. A nota de 14/11 é histórica.
 
 ## Atual — Super Bust jogável no PS2Recomp fixado (13/11/2026)
 
