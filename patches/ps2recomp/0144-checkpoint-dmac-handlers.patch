@@ -1,0 +1,79 @@
+Dispatch DMAC handlers for channels that finish at an EE checkpoint (fromIPU/toIPU), not at the next guest store.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -225,6 +225,7 @@ namespace
+         uint64_t ipuPending = 0u;
+         bool slowPath = true;  // fromIPU active or GIF FQC to clear: run the full checkpoint
+         bool gifFqcSet = true;
++        bool dmacCompleted = false; // a channel finished outside a guest store; its handlers are due
+     };
+     LazyEeTimers g_lazyEeTimers; // EE executor thread
+     void flushLazyIpu(PS2Memory &memory) noexcept;
+@@ -986,7 +987,7 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+     }
+     lazy.pending += eeCycles;
+     lazy.ipuPending += eeCycles;
+-    if (!lazy.slowPath && lazy.pending < lazy.budget) [[likely]]
++    if (!lazy.slowPath && !lazy.dmacCompleted && lazy.pending < lazy.budget) [[likely]]
+         return 0u;
+ 
+     HotIoSlots &slots = hotIoSlots(this, m_ioRegisters);
+@@ -1008,13 +1009,17 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+         lazy.gifFqcSet = false;
+     }
+     lazy.slowPath = (*slots.fromIpuChcr & 0x100u) != 0u;
++    // fromIPU and toIPU finish here, between guest stores, while their game thread sleeps on the
++    // completion interrupt. Ask the scheduler to dispatch the handlers at this checkpoint.
++    const uint32_t dmacMask = lazy.dmacCompleted ? kEeCheckpointDmacCompleted : 0u;
++    lazy.dmacCompleted = false;
+ 
+     if (lazy.pending < lazy.budget)
+-        return 0u;
++        return dmacMask;
+     const uint32_t interruptMask = stepEeTimers(m_eeTimers, lazy.pending);
+     lazy.pending = 0u;
+     lazy.budget = cyclesUntilNextEeTimerInterrupt();
+-    return interruptMask;
++    return interruptMask | dmacMask;
+ }
+ 
+ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
+@@ -2605,6 +2610,8 @@ void PS2Memory::serviceIpuDma()
+ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+ {
+     static constexpr uint32_t kDStat = 0x1000E010u;
++    if (g_lazyEeTimers.owner == this)
++        g_lazyEeTimers.dmacCompleted = true;
+     m_ioRegisters[channelBase] &= ~0x100u;
+ 
+     uint32_t dstat = m_ioRegisters.count(kDStat) ? m_ioRegisters[kDStat] : 0u;
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -20,6 +20,10 @@ struct PS2Memory::TransferState
+ 
+ #include <functional>
+ 
++// Extra bit in PS2Memory::advanceEeTimers' result: a DMA channel completed at that checkpoint
++// (fromIPU/toIPU), so the scheduler dispatches its DMAC handlers without waiting for a guest store.
++inline constexpr uint32_t kEeCheckpointDmacCompleted = 1u << 31u;
++
+ // Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
+ // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
+ // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2107,6 +2107,10 @@ void EeScheduler::processPendingEvents()
+     processDueDeadlines();
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
++    if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
++    {
++        m_runtime.drainCompletedDmacHandlers(m_rdram);
++    }
+     for (uint32_t timer = 0u; timer < 4u; ++timer)
+     {
+         if ((timerInterrupts & (1u << timer)) != 0u)

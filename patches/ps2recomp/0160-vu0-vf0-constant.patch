@@ -1,0 +1,15 @@
+fix(runtime): VF0 is (0,0,0,1) in every EE context
+
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -148,7 +148,8 @@ struct alignas(16) R5900Context
+     {
+         std::memset(this, 0, sizeof(*this));
+ 
+-        // Initialize VU0 registers
++        // Initialize VU0 registers. VF0 is hardwired to (0,0,0,1) in every context (threads, handlers).
++        vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+         vu0_q = 1.0f; // Q register usually initialized to 1.0
+ 
+         // Reset COP0 registers

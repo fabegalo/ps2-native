@@ -1,0 +1,59 @@
+Cache fromIPU registers and hoist toIPU register lookups
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -237,6 +237,8 @@ namespace
+         uint64_t generation = 0u;
+         uint32_t *gifStat = nullptr;
+         uint32_t *fromIpuChcr = nullptr;
++        uint32_t *fromIpuMadr = nullptr;
++        uint32_t *fromIpuQwc = nullptr;
+     };
+     thread_local HotIoSlots t_hotIoSlots;
+ 
+@@ -250,6 +252,8 @@ namespace
+     {
+         slots.gifStat = &registers[0x10003020u];
+         slots.fromIpuChcr = &registers[0x1000B000u];
++        slots.fromIpuMadr = &registers[0x1000B010u];
++        slots.fromIpuQwc = &registers[0x1000B020u];
+         slots.owner = owner;
+         slots.generation = generation;
+     }
+@@ -2483,14 +2487,15 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+             return nullptr;
+         return (scratch ? m_scratchpad : m_rdram) + offset;
+     };
++    // unordered_map element references stay valid across inserts.
++    uint32_t &chcr = m_ioRegisters[kToIpu];
++    uint32_t &madr = m_ioRegisters[kToIpu + 0x10u];
++    uint32_t &qwc = m_ioRegisters[kToIpu + 0x20u];
++    uint32_t &tadr = m_ioRegisters[kToIpu + 0x30u];
+     for (int guard = 0; moved < maxQuadwords && guard < 4096; ++guard)
+     {
+-        uint32_t &chcr = m_ioRegisters[kToIpu];
+         if ((chcr & 0x100u) == 0u)
+             break;
+-        uint32_t &madr = m_ioRegisters[kToIpu + 0x10u];
+-        uint32_t &qwc = m_ioRegisters[kToIpu + 0x20u];
+-        uint32_t &tadr = m_ioRegisters[kToIpu + 0x30u];
+         const bool chain = ((chcr >> 2u) & 0x3u) == 1u;
+ 
+         if ((qwc & 0xFFFFu) == 0u)
+@@ -2575,11 +2580,12 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+ void PS2Memory::serviceIpuDma()
+ {
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+-    if ((*hotIoSlots(this, m_ioRegisters).fromIpuChcr & 0x100u) == 0u)
++    HotIoSlots &slots = hotIoSlots(this, m_ioRegisters);
++    if ((*slots.fromIpuChcr & 0x100u) == 0u)
+         return;
+     flushLazyIpu(*this);
+-    uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+-    uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
++    uint32_t &madr = *slots.fromIpuMadr;
++    uint32_t &qwc = *slots.fromIpuQwc;
+     // fromIPU stays active until the decoder has produced the requested quadwords.
+     uint32_t drainedTo = 0u;
+     while ((qwc & 0xFFFFu) != 0u && m_ipu.outputBytes() >= 16u)

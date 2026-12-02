@@ -232,8 +232,10 @@ endfunction()
 function(ps2n_add_ee_modules target content_directory)
     set(_registration "#include \"runtime/ee_scheduler.h\"\n#include \"ps2native/sha256.hpp\"\n")
     set(_calls "")
-    # exec/current.txt: the executable ExecPS2 starts; ee-load/*.txt: code the game links into RAM itself.
-    file(GLOB _receipts CONFIGURE_DEPENDS "${content_directory}/exec/current.txt" "${content_directory}/ee-load/*.txt")
+    # exec/current.txt: the executable ExecPS2 starts; ee-load/*.txt: code the game links into RAM itself,
+    # captured in a session; xff/*.txt: relocatable modules ps2n translated from the disc files.
+    file(GLOB _receipts CONFIGURE_DEPENDS "${content_directory}/exec/current.txt" "${content_directory}/ee-load/*.txt"
+        "${content_directory}/xff/*.txt")
     foreach(_receipt IN LISTS _receipts)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_receipt}")
         file(STRINGS "${_receipt}" _identity REGEX "^sha256=" LIMIT_COUNT 1)

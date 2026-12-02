@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
                          if name.endswith('.cpp') and name != 'register_functions.cpp')
     assert f'void ee_{identity}_'.encode() in sources
     assert b'ps2CheckEeAotInstruction(rdram, 0x200000u, 0x2402002au)' in sources
-    assert b'ps2CheckEeAotInstruction(rdram, 0x200008u, 0x0u)' in sources
+    # Only the function entry is checked; the rest of the body runs without per-instruction RAM compares.
+    assert sources.count(b'ps2CheckEeAotInstruction(') == 1
     assert b'#include <ps2_recompiled_functions.h>' not in sources
     assert run() == first, 'Repeated raw preparation rewrote unchanged outputs'
     run(base=-1, ok=False)

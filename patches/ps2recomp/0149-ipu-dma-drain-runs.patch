@@ -1,0 +1,40 @@
+Drain IPU output to fromIPU in page-bounded runs
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2588,10 +2588,9 @@ void PS2Memory::serviceIpuDma()
+     uint32_t &qwc = *slots.fromIpuQwc;
+     // fromIPU stays active until the decoder has produced the requested quadwords.
+     uint32_t drainedTo = 0u;
++    // Drain whole runs at once, never across a 4 KB page (TLB-mapped MADR) or the end of memory.
+     while ((qwc & 0xFFFFu) != 0u && m_ipu.outputBytes() >= 16u)
+     {
+-        alignas(16) uint8_t quadword[16];
+-        m_ipu.takeOutput(quadword, sizeof(quadword));
+         const uint32_t eeAddress = ps2DmacAddressToEe(madr);
+         const bool scratch = isScratchpad(eeAddress);
+         const uint32_t offset = translateAddress(eeAddress);
+@@ -2599,13 +2598,17 @@ void PS2Memory::serviceIpuDma()
+         const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+         if (offset + 16u > limit)
+             break;
+-        std::memcpy(base + offset, quadword, sizeof(quadword));
++        size_t quadwords = std::min<size_t>(qwc & 0xFFFFu, m_ipu.outputBytes() / 16u);
++        quadwords = std::min<size_t>(quadwords, (0x1000u - (eeAddress & 0xFF0u)) / 16u);
++        quadwords = std::min<size_t>(quadwords, (limit - offset) / 16u);
++        const uint32_t bytes = static_cast<uint32_t>(quadwords * 16u);
++        m_ipu.takeOutput(base + offset, bytes);
+         if (!scratch)
+-            markModified(offset, sizeof(quadword));
+-        madr += 16u;
+-        qwc = (qwc & 0xFFFF0000u) | ((qwc & 0xFFFFu) - 1u);
++            markModified(offset, bytes);
++        madr += bytes;
++        qwc = (qwc & 0xFFFF0000u) | ((qwc & 0xFFFFu) - static_cast<uint32_t>(quadwords));
+         if (!scratch)
+-            drainedTo = offset + 16u;
++            drainedTo = offset + bytes;
+     }
+     if (drainedTo != 0u)
+         advanceDmaStallAddress(kStallSourceFromIpu, drainedTo);

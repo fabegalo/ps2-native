@@ -1,0 +1,202 @@
+EE checkpoint fast path: the IPU output release clock accumulates lazily and is applied before any IPU access (exact), and the per-block checkpoint only runs fromIPU servicing and the GIF_STAT FQC clear when they have work.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -214,13 +214,20 @@ namespace
+     // Timers advance lazily: cycles accumulate until the next enabled compare/overflow event (an exact
+     // bound from cyclesUntilNextEeTimerInterrupt) or until a timer register is read or written. Tick
+     // arithmetic carries its remainder exactly, so one step over N cycles equals N single-cycle steps.
++    // The IPU's output release clock is lazy the same way: it accumulates while nothing observes the IPU
++    // and is applied before any IPU access. With its output unchanged in between, one advance over N
++    // cycles equals N small ones.
+     struct LazyEeTimers
+     {
+         const PS2Memory *owner = nullptr;
+         uint64_t pending = 0u;
+         uint64_t budget = 0u;
++        uint64_t ipuPending = 0u;
++        bool slowPath = true;  // fromIPU active or GIF FQC to clear: run the full checkpoint
++        bool gifFqcSet = true;
+     };
+     LazyEeTimers g_lazyEeTimers; // EE executor thread
++    void flushLazyIpu(PS2Memory &memory) noexcept;
+ 
+     std::atomic<uint64_t> g_ioMapGeneration{1u};
+     struct HotIoSlots
+@@ -816,7 +823,10 @@ bool PS2Memory::initialize(size_t ramSize)
+ void PS2Memory::resetEeTimers() noexcept
+ {
+     if (g_lazyEeTimers.owner == this)
+-        g_lazyEeTimers = LazyEeTimers{this, 0u, 0u};
++    {
++        flushLazyIpu(*this);
++        g_lazyEeTimers = LazyEeTimers{this};
++    }
+     m_eeTimers = {};
+ }
+ 
+@@ -929,6 +939,32 @@ namespace
+         lazy.pending = 0u;
+         lazy.budget = 0u;
+     }
++
++    void flushLazyIpu(PS2Memory &memory) noexcept
++    {
++        LazyEeTimers &lazy = g_lazyEeTimers;
++        if (lazy.owner != &memory || lazy.ipuPending == 0u)
++            return;
++        const uint64_t cycles = lazy.ipuPending;
++        lazy.ipuPending = 0u;
++        try
++        {
++            memory.m_ipu.advance(cycles);
++        }
++        catch (...)
++        {
++        }
++    }
++
++    // Something the fast checkpoint skips may need work: fromIPU started, GIF_STAT FQC was set.
++    void wakeLazyCheckpoint(const PS2Memory &memory, bool gifFqcSet) noexcept
++    {
++        LazyEeTimers &lazy = g_lazyEeTimers;
++        if (lazy.owner != &memory)
++            return;
++        lazy.slowPath = true;
++        lazy.gifFqcSet = lazy.gifFqcSet || gifFqcSet;
++    }
+ }
+ 
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -937,28 +973,42 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+     {
+         return 0u;
+     }
++    LazyEeTimers &lazy = g_lazyEeTimers;
++    if (lazy.owner != this)
++    {
++        if (lazy.owner)
++        {
++            PS2Memory &previous = *const_cast<PS2Memory *>(lazy.owner);
++            flushLazyEeTimers(previous);
++            flushLazyIpu(previous);
++        }
++        lazy = LazyEeTimers{this};
++    }
++    lazy.pending += eeCycles;
++    lazy.ipuPending += eeCycles;
++    if (!lazy.slowPath && lazy.pending < lazy.budget) [[likely]]
++        return 0u;
++
+     HotIoSlots &slots = hotIoSlots(this, m_ioRegisters);
+-    try
++    if ((*slots.fromIpuChcr & 0x100u) != 0u)
+     {
+-        m_ipu.advance(eeCycles);
+-        if ((*slots.fromIpuChcr & 0x100u) != 0u) // serviceIpuDma's own early-out, without the call
++        flushLazyIpu(*this);
++        try
++        {
+             serviceIpuDma();
++        }
++        catch (...)
++        {
++        }
+     }
+-    catch (...)
++    if (lazy.gifFqcSet)
+     {
++        constexpr uint32_t kGifFqcMask = 0x1F000000u;
++        *slots.gifStat &= ~kGifFqcMask;
++        lazy.gifFqcSet = false;
+     }
++    lazy.slowPath = (*slots.fromIpuChcr & 0x100u) != 0u;
+ 
+-    constexpr uint32_t kGifFqcMask = 0x1F000000u;
+-    *slots.gifStat &= ~kGifFqcMask;
+-
+-    LazyEeTimers &lazy = g_lazyEeTimers;
+-    if (lazy.owner != this)
+-    {
+-        if (lazy.owner)
+-            flushLazyEeTimers(*const_cast<PS2Memory *>(lazy.owner));
+-        lazy = LazyEeTimers{this, 0u, 0u};
+-    }
+-    lazy.pending += eeCycles;
+     if (lazy.pending < lazy.budget)
+         return 0u;
+     const uint32_t interruptMask = stepEeTimers(m_eeTimers, lazy.pending);
+@@ -1318,6 +1368,7 @@ uint64_t PS2Memory::read64(uint32_t address)
+     // libmpeg polls IPU_CMD/IPU_TOP with ld: DATA in the low word, BUSY in bit 63.
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
++        flushLazyIpu(*this);
+         serviceIpuDma();
+         return static_cast<uint64_t>(m_ipu.readRegister(address)) |
+                (static_cast<uint64_t>(m_ipu.readRegister(address + 4u)) << 32);
+@@ -1347,6 +1398,7 @@ __m128i PS2Memory::read128(uint32_t address)
+     if (!scratch && physAddr == 0x10007000u) // IPU_out_FIFO
+     {
+         alignas(16) uint8_t fifoData[16];
++        flushLazyIpu(*this);
+         m_ipu.readOutputFifo(fifoData);
+         serviceIpuDma();
+         return _mm_loadu_si128(reinterpret_cast<const __m128i *>(fifoData));
+@@ -1601,6 +1653,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+     {
+         alignas(16) uint8_t fifoData[16];
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
++        flushLazyIpu(*this);
+         m_ipu.writeInputFifo(fifoData);
+         return;
+     }
+@@ -1644,6 +1697,8 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+ 
+ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
++    if ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x1000B000u && address < 0x1000B100u))
++        wakeLazyCheckpoint(*this, true);
+     if (g_vif1Worker &&
+         ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
+          ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u) &&
+@@ -1716,6 +1771,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ 
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
++        flushLazyIpu(*this);
+         m_ipu.writeRegister(address, value);
+         return true;
+     }
+@@ -2394,6 +2450,7 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
+ 
+     // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
+     m_toIpuLastTag = false;
++    flushLazyIpu(*this);
+     m_ipu.inputAvailable();
+     return true;
+ }
+@@ -2515,6 +2572,7 @@ void PS2Memory::serviceIpuDma()
+     static constexpr uint32_t kFromIpu = 0x1000B000u;
+     if ((*hotIoSlots(this, m_ioRegisters).fromIpuChcr & 0x100u) == 0u)
+         return;
++    flushLazyIpu(*this);
+     uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
+     uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
+     // fromIPU stays active until the decoder has produced the requested quadwords.
+@@ -2584,6 +2642,7 @@ void PS2Memory::processPendingTransfers()
+         constexpr uint32_t kGifFqcMask = 0x1F000000u;
+         uint32_t &gifStat = m_ioRegisters[kGifStat];
+         gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
++        wakeLazyCheckpoint(*this, true);
+     }
+ 
+     const bool gifDeferred = hadGif && !inlineGifVif1 && postTransfers(*this, m_pendingGifTransfers, true);
+@@ -3362,6 +3421,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+     if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
+     {
+         // Pollers wait for BUSY to clear, which needs fromIPU to keep draining output.
++        flushLazyIpu(*this);
+         serviceIpuDma();
+         return m_ipu.readRegister(address);
+     }

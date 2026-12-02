@@ -1,0 +1,126 @@
+Serve generated-code scratchpad loads and stores directly in PS2Runtime.
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2270,8 +2270,24 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
+     m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
+ }
+ 
++namespace
++{
++    // Generated code sends every scratchpad access here (it is a "special" address). It has no side
++    // effects, so skip PS2Memory's dispatch and the DMAC drain that follows a store.
++    template <typename T>
++    inline T *scratchpadSlot(PS2Memory &memory, uint32_t vaddr) noexcept
++    {
++        const uint32_t offset = vaddr - PS2_SCRATCHPAD_BASE;
++        if (offset >= PS2_SCRATCHPAD_SIZE || (offset & (sizeof(T) - 1u)) != 0u)
++            return nullptr;
++        return reinterpret_cast<T *>(memory.getScratchpad() + offset);
++    }
++}
++
+ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
++    if (const uint8_t *slot = scratchpadSlot<const uint8_t>(m_memory, vaddr))
++        return *slot;
+     try
+     {
+         return m_memory.read8(vaddr);
+@@ -2285,6 +2301,8 @@ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ 
+ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
++    if (const uint16_t *slot = scratchpadSlot<const uint16_t>(m_memory, vaddr))
++        return *slot;
+     try
+     {
+         return m_memory.read16(vaddr);
+@@ -2298,6 +2316,8 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ 
+ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
++    if (const uint32_t *slot = scratchpadSlot<const uint32_t>(m_memory, vaddr))
++        return *slot;
+     try
+     {
+         return m_memory.read32(vaddr);
+@@ -2311,6 +2331,8 @@ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ 
+ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
++    if (const uint64_t *slot = scratchpadSlot<const uint64_t>(m_memory, vaddr))
++        return *slot;
+     try
+     {
+         return m_memory.read64(vaddr);
+@@ -2324,6 +2346,8 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ 
+ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
++    if (const __m128i *slot = scratchpadSlot<const __m128i>(m_memory, vaddr))
++        return _mm_loadu_si128(slot);
+     try
+     {
+         return m_memory.read128(vaddr);
+@@ -2338,6 +2362,11 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
++    if (uint8_t *slot = scratchpadSlot<uint8_t>(m_memory, vaddr))
++    {
++        *slot = value;
++        return;
++    }
+     try
+     {
+         m_memory.write8(vaddr, value);
+@@ -2351,6 +2380,11 @@ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8
+ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 2u, value, 0u, "WRITE16", ctx);
++    if (uint16_t *slot = scratchpadSlot<uint16_t>(m_memory, vaddr))
++    {
++        *slot = value;
++        return;
++    }
+     try
+     {
+         m_memory.write16(vaddr, value);
+@@ -2364,6 +2398,11 @@ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
+ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
++    if (uint32_t *slot = scratchpadSlot<uint32_t>(m_memory, vaddr))
++    {
++        *slot = value;
++        return;
++    }
+     try
+     {
+         m_memory.write32(vaddr, value);
+@@ -2378,6 +2417,11 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
+ void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
+ {
+     ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
++    if (uint64_t *slot = scratchpadSlot<uint64_t>(m_memory, vaddr))
++    {
++        *slot = value;
++        return;
++    }
+     try
+     {
+         m_memory.write64(vaddr, value);
+@@ -2393,6 +2437,11 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
+     alignas(16) uint64_t _parts[2];
+     _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
+     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
++    if (__m128i *slot = scratchpadSlot<__m128i>(m_memory, vaddr))
++    {
++        _mm_storeu_si128(slot, value);
++        return;
++    }
+     try
+     {
+         m_memory.write128(vaddr, value);

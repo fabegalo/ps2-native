@@ -1,0 +1,106 @@
+Cache EE function override lookups per call target
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1246,8 +1246,50 @@ namespace
+         slot = offset >> 2;
+         return slot < g_ps2RecompiledFunctionTableSlotCount;
+     }
++
++    // Every guest call asks for the override bound at its target (a hash lookup, twice per call).
++    // A direct-mapped cache per thread answers repeats; bindings changes bump the generation.
++    struct OverrideCache
++    {
++        struct Entry
++        {
++            uint32_t address = 0xFFFFFFFFu; // never a call target
++            PS2Runtime::RecompiledFunction function = nullptr;
++        };
++        const EeScheduler *owner = nullptr;
++        uint64_t generation = 0u;
++        std::array<Entry, 1024> entries{};
++    };
++    thread_local OverrideCache t_overrideCache;
++    // Cached marker for "no override bound here" (overrides themselves may be null: AOT holes).
++    const PS2Runtime::RecompiledFunction kNoOverride =
++        reinterpret_cast<PS2Runtime::RecompiledFunction>(static_cast<uintptr_t>(1u));
++
++    std::optional<PS2Runtime::RecompiledFunction> cachedFunctionOverride(const EeScheduler &scheduler,
++                                                                         uint32_t address)
++    {
++        OverrideCache &cache = t_overrideCache;
++        const uint64_t generation = g_ps2FunctionBindingGeneration.load(std::memory_order_acquire);
++        if (cache.owner != &scheduler || cache.generation != generation) [[unlikely]]
++        {
++            cache.entries.fill({});
++            cache.owner = &scheduler;
++            cache.generation = generation;
++        }
++        OverrideCache::Entry &entry = cache.entries[(address >> 2u) & 1023u];
++        if (entry.address != address) [[unlikely]]
++        {
++            const auto found = scheduler.functionOverride(address);
++            entry = {address, found ? *found : kNoOverride};
++        }
++        if (entry.function == kNoOverride)
++            return std::nullopt;
++        return entry.function;
++    }
+ }
+ 
++std::atomic<uint64_t> g_ps2FunctionBindingGeneration{1u};
++
+ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
+ {
+     uint32_t slot = 0u;
+@@ -1261,6 +1303,7 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
+     }
+ 
+     m_eeScheduler->setFunctionOverride(address, func);
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     return true;
+ }
+ 
+@@ -1271,7 +1314,7 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
+ 
+ bool PS2Runtime::hasFunction(uint32_t address) const
+ {
+-    if (const auto override = m_eeScheduler->functionOverride(address))
++    if (const auto override = cachedFunctionOverride(*m_eeScheduler, address))
+         return *override != nullptr;
+     uint32_t slot = 0u;
+     return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
+@@ -1301,7 +1344,7 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
+     pushDispatchPc(address);
+ 
+     uint32_t slot = 0u;
+-    const auto override = m_eeScheduler->functionOverride(address);
++    const auto override = cachedFunctionOverride(*m_eeScheduler, address);
+     const RecompiledFunction fn = override ? *override :
+         (generatedFunctionTableSlot(address, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr);
+     if (fn != nullptr) return fn;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -191,6 +191,7 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+     m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
+     m_functionOverrides.swap(overrides);
+     m_activeAotModules.swap(active);
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 
+ void EeScheduler::setExecutableArguments(std::vector<std::string> arguments)
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -24,6 +24,9 @@ struct PS2Memory::TransferState
+ // (fromIPU/toIPU), so the scheduler dispatches its DMAC handlers without waiting for a guest store.
+ inline constexpr uint32_t kEeCheckpointDmacCompleted = 1u << 31u;
+ 
++// Bumped whenever EE function overrides or active AOT modules change (cached call lookups).
++extern std::atomic<uint64_t> g_ps2FunctionBindingGeneration;
++
+ // Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
+ // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
+ // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side

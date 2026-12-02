@@ -1,0 +1,63 @@
+perf(runtime): resolve bound EE module calls through dense per-module tables
+
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -289,9 +289,10 @@ public:
+     std::optional<PS2Runtime::RecompiledFunction> functionOverride(uint32_t address) const {
+         const auto found = m_functionOverrides.find(address);
+         if (found != m_functionOverrides.end()) return found->second;
+-        for (const auto& [module, base] : m_activeAotModules)
+-            if (address >= base && uint64_t(address) < uint64_t(base) + module->imageSize)
+-                return PS2Runtime::RecompiledFunction(nullptr);
++        // Bound modules resolve through a dense per-word table; holes and unaligned words have no binding.
++        for (const auto& table : m_aotTables)
++            if (address >= table.base && address < table.end)
++                return (address & 3u) ? PS2Runtime::RecompiledFunction(nullptr) : table.functions[(address - table.base) >> 2];
+         return std::nullopt;
+     }
+ 
+@@ -445,6 +446,13 @@ private:
+     std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> m_functionOverrides;
+     std::vector<const EeAotModule*> m_aotModules;
+     std::vector<std::pair<const EeAotModule*, uint32_t>> m_activeAotModules;  // module, bound base
++    struct AotTable
++    {
++        uint32_t base = 0;
++        uint32_t end = 0;
++        std::vector<PS2Runtime::RecompiledFunction> functions;  // one entry per image word
++    };
++    std::vector<AotTable> m_aotTables;  // one per active module, same order
+     std::optional<std::vector<std::string>> m_executableArguments;
+     uint8_t *m_rdram = nullptr;
+     std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -218,14 +218,23 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+     std::erase_if(overrides, [&](const auto& binding) {
+         return binding.first >= base && uint64_t(binding.first) < uint64_t(base) + module.imageSize;
+     });
+-    for (size_t i = 0; i < module.bindingCount; ++i)
+-        for (uint32_t word = 0; word < module.bindings[i].count; ++word)
+-            overrides.insert_or_assign(base + module.bindings[i].offset + word * 4u, module.bindings[i].function);
+     active.emplace_back(&module, base);
++    std::vector<AotTable> tables;
++    tables.reserve(active.size());
++    for (const auto& [bound, at] : active)
++    {
++        AotTable table{at, at + static_cast<uint32_t>(bound->imageSize), {}};
++        table.functions.assign(bound->imageSize / 4u, nullptr);
++        for (size_t i = 0; i < bound->bindingCount; ++i)
++            for (uint32_t word = 0; word < bound->bindings[i].count; ++word)
++                table.functions[bound->bindings[i].offset / 4u + word] = bound->bindings[i].function;
++        tables.push_back(std::move(table));
++    }
+     if (module.delta) *module.delta = base - module.linkedBase;
+     m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
+     m_functionOverrides.swap(overrides);
+     m_activeAotModules.swap(active);
++    m_aotTables.swap(tables);
+     g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 

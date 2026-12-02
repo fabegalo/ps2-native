@@ -1,0 +1,45 @@
+Load the original rom0 CDVDFSV when EE code binds its SIDs
+
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -143,6 +143,7 @@ namespace ps2x::iop
+         std::vector<std::string> bootModules;
+         size_t bootIndex = 0;
+         bool bootActive = false, bootModulePending = false;
++        bool cdvdfsvRequested = false;
+         std::string bootError;
+     };
+ 
+@@ -272,6 +273,23 @@ namespace ps2x::iop
+         {
+             return true;
+         }
++        if (m_impl->emulator.hasRpcServer(sid)) return true;
++        // CDVDFSV is resident in the console ROM. EE libcdvd HLE never binds it, but libcdvd linked into
++        // code the game loads itself runs natively and binds these SIDs; load the original server once.
++        if (sid >= 0x80000592u && sid <= 0x80000597u && !m_impl->cdvdfsvRequested)
++        {
++            m_impl->cdvdfsvRequested = true;
++            try
++            {
++                const ModuleLoadResult loaded = m_impl->emulator.loadModule("rom0:CDVDFSV", nullptr, 0);
++                m_impl->host.log(loaded.moduleId > 0 ? LogLevel::Info : LogLevel::Warning,
++                                 "[IOP] rom0:CDVDFSV for EE libcdvd bind, module id=" + std::to_string(loaded.moduleId));
++            }
++            catch (const std::exception &error)
++            {
++                m_impl->host.log(LogLevel::Warning, std::string("[IOP] rom0:CDVDFSV unavailable: ") + error.what());
++            }
++        }
+         return m_impl->emulator.hasRpcServer(sid);
+     }
+ 
+@@ -313,6 +331,7 @@ namespace ps2x::iop
+         m_impl->moduleManager.reset();
+         for (auto& service : m_impl->coreServices) service->reset();
+         m_impl->emulator.reboot();
++        m_impl->cdvdfsvRequested = false;
+         m_impl->bootModules = std::move(modules);
+         m_impl->bootIndex = 0;
+         m_impl->bootActive = true;

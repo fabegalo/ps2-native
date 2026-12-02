@@ -1,0 +1,17 @@
+perf(recompiler): raw EE image branch targets stay labels, not function starts
+
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2699,7 +2699,10 @@ namespace ps2recomp
+                             fallthrough = false;
+                         if ((inst.opcode == OPCODE_BNE || inst.opcode == OPCODE_BNEL) && inst.rs == inst.rt)
+                             taken = false;
+-                        if (taken) enqueue(decoder.getBranchTarget(inst), true);
++                        // Branch targets are labels inside the function; making each one a start would split
++                        // a body into basic blocks joined through the dispatcher. Targets outside the
++                        // function become entries through the shared external-entry discovery.
++                        if (taken) enqueue(decoder.getBranchTarget(inst), false);
+                         if (fallthrough || inst.isCall) enqueue(pc + 8, false);
+                     }
+                     else

@@ -39,6 +39,10 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     Vulkan::BufferHandle readback_;
     bool directHwreg_ = false;
     bool localTransfer_ = false;
+    bool hostUpload_ = false;
+    GSTransferSnapshot upload_{};
+    uint64_t uploadBits_ = 0;
+    uint32_t uploadBpp_ = 32;
     uint64_t lastTraceTick_ = ~uint64_t(0);
 
     void readMemory() const {
@@ -114,6 +118,7 @@ public:
         memory_.Reset();
         directHwreg_ = false;
         localTransfer_ = false;
+        hostUpload_ = false;
         writeMemory();
     }
     void submitGsPacket(const uint8_t* data, uint32_t size) override {
@@ -149,6 +154,24 @@ public:
         auto bookkeeping = command;
         if (bookkeeping.direction == 2) bookkeeping.direction = 3;
         memory_.BeginTransfer(bookkeeping);
+        // Host-to-local data reaches VRAM through paraLLEl-GS; the CPU copy is replaced by readMemory()
+        // before anything reads it, so uploads only count transferred pixels.
+        hostUpload_ = command.direction == 0;
+        if (hostUpload_) {
+            upload_ = {};
+            upload_.x = command.trxpos.dsax;
+            upload_.y = command.trxpos.dsay;
+            upload_.totalPixels = uint32_t(command.trxreg.rrw) * command.trxreg.rrh;
+            upload_.direction = upload_.totalPixels ? 0 : 3;
+            uploadBits_ = 0;
+            switch (command.bitbltbuf.dpsm) {
+            case 0x01: case 0x31: uploadBpp_ = 24; break;
+            case 0x02: case 0x0a: case 0x32: case 0x3a: uploadBpp_ = 16; break;
+            case 0x13: case 0x1b: uploadBpp_ = 8; break;
+            case 0x14: case 0x24: case 0x2c: uploadBpp_ = 4; break;
+            default: uploadBpp_ = 32; break;
+            }
+        }
     }
     void UploadImage(const uint8_t* data, uint32_t size) override {
         DeviceLock lock(mutex_);
@@ -165,7 +188,11 @@ public:
             }
         }
         directHwreg_ = false;
-        memory_.UploadImage(data, size);
+        if (!hostUpload_) return memory_.UploadImage(data, size);
+        if (upload_.direction != 0) return;
+        uploadBits_ += uint64_t(size) * 8;
+        upload_.copiedPixels = uint32_t(std::min<uint64_t>(upload_.totalPixels, uploadBits_ / uploadBpp_));
+        if (upload_.copiedPixels == upload_.totalPixels) upload_ = {};
     }
     void Flush() override { DeviceLock lock(mutex_); gpu_.flush(); }
     void Sync(GSSyncReason reason) override {
@@ -273,6 +300,7 @@ public:
     }
     GSTransferSnapshot GetTransferSnapshot() const override {
         DeviceLock lock(mutex_);
+        if (hostUpload_) return upload_;
         auto snapshot = memory_.GetTransferSnapshot();
         if (localTransfer_) snapshot.copiedPixels = snapshot.totalPixels;
         return snapshot;

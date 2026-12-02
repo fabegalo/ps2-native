@@ -1,0 +1,43 @@
+Implement cdvdman sceGetFsvRbuf for original CDVDFSV
+
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -40,6 +40,7 @@ namespace ps2x::iop::detail
+         constexpr uint32_t kCdvdStreamTimeout = 5000u;
+         constexpr uint32_t kCdvdSyncTimeout = 15000u;
+         constexpr uint32_t kCdvdmanVersion = 0x0226u;
++        constexpr uint32_t kFsvReadBufferSize = 0x14000u;
+ 
+         uint32_t alignSectors(uint64_t bytes)
+         {
+@@ -198,6 +199,7 @@ namespace ps2x::iop::detail
+             lastReadTimeout = 0u;
+             interruptEventFlagId = 0;
+             scmdEventFlagId = 0;
++            fsvReadBuffer = 0u;
+             virtualIsoBuilt = false;
+             virtualIsoValid = false;
+             completionCallback.reset();
+@@ -308,6 +310,13 @@ namespace ps2x::iop::detail
+                 cpu.gpr[2]=output[0]==1 ? 1u : 0u;return true;
+             }
+ 
++            case 47: // sceGetFsvRbuf: CDVDMAN's read buffer, which CDVDFSV reads EE requests into
++                // (two slots of 0x9D40 bytes in the ROM CDVDFSV).
++                if (fsvReadBuffer == 0u)
++                    fsvReadBuffer = memory.allocate(kFsvReadBufferSize, 64u);
++                cpu.gpr[2] = fsvReadBuffer;
++                return true;
++
+             case 28: // sceCdStatus
+                 cpu.gpr[2] = kCdvdStatusPause;
+                 return true;
+@@ -874,6 +883,7 @@ namespace ps2x::iop::detail
+         uint32_t lastReadTimeout = 0u;
+         int interruptEventFlagId = 0;
+         int scmdEventFlagId = 0;
++        uint32_t fsvReadBuffer = 0u;
+         uint64_t imageHandle = 0u;
+         bool virtualIsoBuilt = false;
+         bool virtualIsoValid = false;

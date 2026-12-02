@@ -59,6 +59,38 @@ GIF/VIF1/memória VU1). Luta do navio: 41,5 vblank/s, EE 89%, VU1 37%.
 carga externa de 55%; rodadas sob build x360 -j10 deram 48,0 e 42,5 (não
 comparáveis). Restam EE ~89% (código gerado ~45%, SPU2/IOP ~9%, checkpoint/
 despacho ~10%) e a thread VIF1/VU1/GS em ~79%.
+0142: relógio de liberação do IPU também adiado (aplicado antes de todo acesso
+ao IPU) e checkpoint por bloco só serve fromIPU/FQC quando há trabalho. Luta:
+58,4 vblank/s com carga externa de 76%; EE 74%, com 16% esperando o vblank.
+0143 registra game_fps no log de perf. Vídeo da queda do penhasco (IPU/libmpeg):
+0144 entrega handlers DMAC de fromIPU/toIPU no checkpoint (antes só no próximo
+store guest; vídeo travava em ~6 quadros/s); 0145 scratchpad direto em
+Load/Store; 0146 força inline dos acessos de memória no código gerado (MSVC
+não inlinava; recompila o jogo todo, use -j 6 por falta de heap); 0147 cache
+dos registradores fromIPU/toIPU; 0148 cache de overrides por alvo de chamada;
+0149 drena saída IPU em blocos por página; 0150 CSC RGBA32 SIMD (igual bit a
+bit ao escalar em 20k macroblocos). Vídeo: 33–36 → 54–58 vblank/s, imagem
+conferida por captura. Agrupar o serviço IPU por 64 ciclos (+2) foi descartado:
+atrasa a saída um macrobloco (sdk-memory). Blocos defeituosos na queda já
+existiam antes de 0146. Resta checkpoint por bloco (~6%) e libmpeg do jogo.
+
+02/12 Shadow: 0157 faz sceCdSearchFile achar o LSN real no ISO (NICO.DAT era
+lido errado e dava panic em `_iosMallocAlign`); 0158 lê da RAM os imports que o
+linker do jogo religa ("EE AOT code changed"); 0159 traz módulos EE relocáveis.
+`ps2n prepare` acha os arquivos xff2 do disco (KERNEL/MANAGER/GAMECORE.XFF), liga
+cada um offline e traduz como módulo relocável. Endereço de código vira literal +
+delta do módulo; HI16/LO16 são lidos da RAM; o runtime liga o módulo na base que
+o loader escolher. O link offline bate com a RAM capturada; só diferem imports e
+acessos ao .bss. Sem sessão de aprendizado; captura `ee-load` fica para dev.
+0160: VF0 vale (0,0,0,1) em todo contexto EE; threads começavam com VF0=0 e o
+Shadow mandava matrizes zeradas ao VU1 (tela cinza). Decisão do mantenedor
+(02/12): código de módulo EE é conferido só na entrada da função (0161), não
+por instrução. 0162 resolve módulos ligados por tabela densa; 0163 deixa alvos
+de branch como rótulos na imagem crua, em vez de quebrar a função em blocos.
+0164: sceTty* sem host DECI2 respondem como console de varejo. `ps2n` declara
+como entradas do ELF os símbolos ABS que os xff2 importam, preserva entradas
+aprendidas ao reanalisar e não troca scePad2* por stub: só parte da libpad2
+virava HLE e o resto falava com o dbcman nativo; o GoW parava ~100 s na tela legal.
 
 0132 compartilha a entrada de teste existente entre HLE e padman IOP.
 `PS2N_TEST_PAD_INPUT` lê botões hexadecimais ativos em zero de um arquivo;

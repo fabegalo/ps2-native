@@ -48,7 +48,7 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     std::fprintf(stderr, "[EE-hwwatch] %x=%x hit=%d guest:", g_guest, value, hit);
     if (g_runtime) if (const auto* ctx = g_runtime->eeScheduler().currentContext()) {
         std::fprintf(stderr, " pc=%x hi=%llx lo=%llx", ctx->pc, static_cast<unsigned long long>(ctx->hi), static_cast<unsigned long long>(ctx->lo));
-        for (int reg : {2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 29, 31})
+        for (int reg : {2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 29, 31})
             std::fprintf(stderr, " r%d=%x", reg, getRegU32(ctx, reg));
     }
     uint32_t last = 0;

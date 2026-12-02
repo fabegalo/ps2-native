@@ -1,0 +1,60 @@
+Perf log: count latched frames whose sampled pixels changed (game_fps), so a game that misses frames shows up even while guest vblanks stay at 60.
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -415,6 +415,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+     static uint64_t s_lastBlackTick = 0u;
+     static uint32_t s_lastBlackDisplayFbp = 0u;
+     static uint32_t s_lastBlackSourceFbp = 0u;
++    // New images per second: latched frames whose sampled pixels differ from the previous one. A game
++    // that misses frames keeps guest_vps at 60 while this drops.
++    static uint32_t s_distinctFrames = 0u;
++    static uint64_t s_lastFrameHash = 0u;
+     {
+         if (s_perfLog)
+         {
+@@ -433,10 +437,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 const uint64_t audioDrops = spu2AudioLatencyDroppedFrames();
+                 const uint64_t pushed = spu2AudioPushedFrames();
+                 std::fprintf(stderr,
+-                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
++                             "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f game_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
+                              static_cast<unsigned long long>(currentTick),
+                              static_cast<double>(currentTick - s_lastTick) / elapsed,
+                              static_cast<double>(s_hostFrames) / elapsed,
++                             static_cast<double>(s_distinctFrames) / elapsed,
+                              s_blackFrames,
+                              static_cast<unsigned long long>(s_lastBlackTick),
+                              s_lastBlackDisplayFbp,
+@@ -448,6 +453,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+                 s_lastTick = currentTick;
+                 s_hostFrames = 0u;
+                 s_blackFrames = 0u;
++                s_distinctFrames = 0u;
+                 s_lastUnderruns = underruns;
+                 s_lastAudioDrops = audioDrops;
+                 s_lastPushed = pushed;
+@@ -492,6 +498,22 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+         return;
+     }
+ 
++    if (s_perfLog && needsLatch && !s_scratch.empty())
++    {
++        uint64_t hash = 1469598103934665603ull;
++        const size_t words = s_scratch.size() / 4u;
++        const size_t step = std::max<size_t>(1u, words / 4096u);
++        for (size_t i = 0; i < words; i += step)
++        {
++            uint32_t pixel = 0u;
++            std::memcpy(&pixel, s_scratch.data() + i * 4u, sizeof(pixel));
++            hash = (hash ^ pixel) * 1099511628211ull;
++        }
++        if (hash != s_lastFrameHash)
++            ++s_distinctFrames;
++        s_lastFrameHash = hash;
++    }
++
+     if (s_perfLog && needsLatch && !s_scratch.empty() && width != 0u && height != 0u)
+     {
+         bool allBlack = true;

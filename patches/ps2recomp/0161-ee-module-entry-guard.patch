@@ -1,0 +1,40 @@
+perf(recompiler): check EE module code once at function entry
+
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -396,6 +396,9 @@ namespace ps2recomp
+         };
+ 
+         bool lastInstructionWasControlFlow = false;
++        // Module code is checked against its image once, at the function entry: code replaced between calls
++        // (overlays, unloaded modules) stops there without paying a RAM compare per instruction.
++        bool entryGuarded = false;
+ 
+         for (size_t i = 0; i < instructions.size(); ++i)
+         {
+@@ -421,7 +424,12 @@ namespace ps2recomp
+ 
+             try
+             {
+-                if (!cg.m_moduleIdentity.empty()) ss << "    " << cg.instructionGuard(inst);
++                if (!cg.m_moduleIdentity.empty() && !entryGuarded)
++                    if (const std::string guard = cg.instructionGuard(inst); !guard.empty())
++                    {
++                        ss << "    " << guard;
++                        entryGuarded = true;
++                    }
+                 if (inst.hasDelaySlot)
+                 {
+                     const bool hasDecodedDelaySlot =
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -120,7 +120,6 @@ namespace ps2recomp
+             code += " (Delay Slot)\n";
+         }
+ 
+-        code += m_gen.instructionGuard(m_delaySlot);
+         code += m_gen.translateInstruction(m_delaySlot);
+         return code;
+     }

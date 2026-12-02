@@ -6,18 +6,26 @@ import subprocess
 import sys
 
 tool, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-for name, words in (
-    ('branch', (0x10000003, 0, 0xffffffff, 0x0fffffff, 0x2402002a, 0x03e00008, 0)),
-    ('likely', (0x50850003, 0x24020063, 0x03e00008, 0, 0x2402002a, 0x03e00008, 0)),
+# moved: a relocatable module (jal to its own function, lui/addiu of its address) that runs wherever
+# the test places it; live.txt lists the words a loader rewrites.
+for name, words, live in (
+    ('branch', (0x10000003, 0, 0xffffffff, 0x0fffffff, 0x2402002a, 0x03e00008, 0), None),
+    ('likely', (0x50850003, 0x24020063, 0x03e00008, 0, 0x2402002a, 0x03e00008, 0), None),
+    ('moved', (0x0c080004, 0, 0x02000008, 0, 0x3c020020, 0x24420010, 0x03e00008, 0),
+     '2097152 1\n2097168 5\n2097172 6\n'),
 ):
     directory = output / name
     directory.mkdir(parents=True, exist_ok=True)
-    image = struct.pack('<7I', *words)
+    image = struct.pack(f'<{len(words)}I', *words)
     identity = hashlib.sha256(image).hexdigest()
     (directory / 'image.bin').write_bytes(image)
-    (directory / 'config.toml').write_text(
-        '[general]\ninput="image.bin"\noutput="g"\n'
-        f'module_id="{identity}"\n[raw_image]\nload_address=2097152\nentry=2097152\n')
+    general = f'[general]\ninput="image.bin"\noutput="g"\nmodule_id="{identity}"\n'
+    image_table = '[raw_image]\nload_address=2097152\nentry=2097152\n'
+    if live:
+        (directory / 'live.txt').write_text(live)
+        general += 'live_immediates="live.txt"\nentry_points=["entry@0x200000", "entry@0x200010"]\n'
+        image_table += 'relocatable=true\n'
+    (directory / 'config.toml').write_text(general + image_table)
     result = subprocess.run([str(tool), 'config.toml'], cwd=directory,
                             capture_output=True, text=True, timeout=30)
     if result.returncode:

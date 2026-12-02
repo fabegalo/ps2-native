@@ -291,16 +291,32 @@ void install_loaded_code_capture(const std::filesystem::path& content) {
     ps2SetEeMissingCodeHook([content](PS2Runtime& runtime, uint32_t target) {
         auto& scheduler = runtime.eeScheduler();
         const uint8_t* ram = runtime.memory().getRDRAM();
+        const auto directory = content / "ee-load";
+        bool bound = false;
         if (const auto* module = scheduler.executableModule(target, ram)) {
             scheduler.bindAotModule(*module, module->linkedBase, ram);
             std::cerr << "[guest-load:bound] module=" << module->identity << " base=0x" << std::hex
                       << module->linkedBase << " target=0x" << target << std::dec << '\n';
-            return true;
+            // A translated module whose capture files are gone is described again, so ps2n sees
+            // starts a newer reader finds (code pointers) without translating it from scratch.
+            if (std::filesystem::exists(directory / (std::string(module->identity) + ".txt"))) return true;
+            bound = true;
         }
-        if (runtime.memory().isCodeAddress(target)) return false;
+        if (!bound && runtime.memory().isCodeAddress(target)) return false;
         const auto loaded = ps2native::find_loaded_xff(std::span(ram, PS2_RAM_SIZE), target);
-        if (!loaded) return false;
-        const auto directory = content / "ee-load";
+        if (!loaded) return bound;
+        // A module ps2n translated from the disc files binds wherever the game's loader placed it.
+        if (!bound) {
+            for (const auto& section : loaded->code)
+                if (const auto* module = scheduler.relocatableModule(section.address, ram)) {
+                    scheduler.bindAotModule(*module, section.address, ram);
+                    std::cerr << "[guest-load:bound] module=" << module->identity << " base=0x" << std::hex
+                              << section.address << " linked=0x" << module->linkedBase << " target=0x" << target
+                              << std::dec << '\n';
+                    bound = true;
+                }
+            if (bound) return true;
+        }
         ps2native::create_directories(directory);
         for (const auto& section : loaded->code) {
             const std::span image(ram + section.address, section.size);
@@ -313,6 +329,10 @@ void install_loaded_code_capture(const std::filesystem::path& content) {
                     if (!entry) entry = address;
                     functions += std::to_string(address) + '\n';
                 }
+            // Addresses the module stores as code pointers: reached only through indirect jumps.
+            for (const auto address : loaded->pointers)
+                if (inside(address) && !std::binary_search(loaded->functions.begin(), loaded->functions.end(), address))
+                    functions += std::to_string(address) + '\n';
             if (!entry) continue;  // no reachable function in this section
             for (const auto& site : loaded->live)
                 if (inside(site.address)) live += std::to_string(site.address) + ' ' + std::to_string(site.type) + '\n';
@@ -338,7 +358,7 @@ void install_loaded_code_capture(const std::filesystem::path& content) {
                       << std::count(live.begin(), live.end(), '\n') << " imports="
                       << std::count(imports.begin(), imports.end(), '\n') << '\n';
         }
-        return false;
+        return bound;
     });
 }
 

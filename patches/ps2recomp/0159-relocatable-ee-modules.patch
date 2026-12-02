@@ -1,0 +1,604 @@
+Relocatable EE AOT modules: code addresses add a per-module load delta, binding skips relocated words
+
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -50,6 +50,7 @@ namespace ps2recomp
+                     throw std::runtime_error("Raw EE image addresses must be in physical EE RAM");
+                 config.rawBase = static_cast<uint32_t>(base);
+                 config.rawEntry = static_cast<uint32_t>(entry);
++                config.rawRelocatable = toml::find_or<bool>(image, "relocatable", false);
+                 if (config.moduleIdentity.size() != 64 ||
+                     config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos)
+                     throw std::runtime_error("Raw EE images require a lowercase SHA-256 module_id");
+@@ -81,6 +82,8 @@ namespace ps2recomp
+             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
+             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
+             // Raw images captured after the game linked them list the import sites it may relink later.
++            // Kind 1 marks a word the game's loader relocates but whose linked value stays valid relative to
++            // the module (calls inside a relocatable module): translated statically, never compared.
+             if (const auto livePath = toml::find_or<std::string>(general, "live_immediates", ""); !livePath.empty())
+             {
+                 std::ifstream live(livePath);
+@@ -90,7 +93,7 @@ namespace ps2recomp
+                 unsigned kind = 0u;
+                 while (live >> address >> kind)
+                 {
+-                    if (address >= 0x02000000u || (address & 3u) || (kind != 4u && kind != 5u && kind != 6u))
++                    if (address >= 0x02000000u || (address & 3u) || (kind != 1u && kind != 4u && kind != 5u && kind != 6u))
+                         throw std::runtime_error("Invalid live_immediates entry in " + livePath);
+                     config.liveImmediates[static_cast<uint32_t>(address)] = static_cast<uint8_t>(kind);
+                 }
+@@ -337,6 +340,7 @@ namespace ps2recomp
+             toml::table image;
+             image["load_address"] = static_cast<int64_t>(config.rawBase);
+             image["entry"] = static_cast<int64_t>(config.rawEntry);
++            if (config.rawRelocatable) image["relocatable"] = true;
+             data["raw_image"] = image;
+         }
+         data["general"] = general;
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -185,6 +185,8 @@ namespace ps2recomp
+         std::string moduleIdentity;
+         uint32_t rawBase = 0;
+         uint32_t rawEntry = 0;
++        // Linked at rawBase by ps2n; the game may load it anywhere (code addresses add a runtime delta).
++        bool rawRelocatable = false;
+         bool singleFileOutput = false;
+         bool lowMemoryMode = false;
+         uint32_t outputWorkerThreads = 0;
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -70,6 +70,13 @@ namespace ps2recomp
+         BootstrapInfo m_bootstrapInfo;
+         std::string m_moduleIdentity;
+         uint32_t m_moduleBase = 0;
++        bool m_relocatable = false;
++        // Words of the module image its loader rewrites (sorted): skipped when binding checks the image.
++        std::vector<uint32_t> m_relocatedWords;
++        // A guest code address as C++: a literal, or for relocatable modules literal + the module's load delta.
++        std::string codeAddress(uint32_t address, bool lowercase = false) const;
++        // Name of the relocatable module's delta variable; empty otherwise.
++        std::string moduleDelta() const;
+         std::string instructionGuard(const Instruction& instruction) const;
+         bool m_emitInstructionComments = true;
+         RecompilerReporter *m_reporter = nullptr;
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -32,6 +32,17 @@
+ 
+ namespace ps2recomp
+ {
++    std::string CodeGenerator::moduleDelta() const
++    {
++        return m_relocatable ? "g_ps2EeAotDelta_" + m_moduleIdentity : std::string();
++    }
++
++    std::string CodeGenerator::codeAddress(uint32_t address, bool lowercase) const
++    {
++        if (m_relocatable) return fmt::format("(0x{:X}u + {})", address, moduleDelta());
++        return lowercase ? fmt::format("0x{:x}u", address) : fmt::format("0x{:X}u", address);
++    }
++
+     std::string CodeGenerator::instructionGuard(const Instruction& instruction) const
+     {
+         if (m_moduleIdentity.empty() || instruction.liveKind != 0u) return {};
+@@ -44,8 +55,8 @@ namespace ps2recomp
+                 const uint32_t word = uint32_t(p[0]) | uint32_t(p[1]) << 8 |
+                                       uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+                 std::ostringstream code;
+-                code << "ps2CheckEeAotInstruction(rdram, 0x" << std::hex << instruction.address
+-                     << "u, 0x" << word << "u);\n";
++                code << "ps2CheckEeAotInstruction(rdram, " << codeAddress(instruction.address, true)
++                     << ", 0x" << std::hex << word << "u);\n";
+                 return code.str();
+             }
+         throw std::runtime_error("EE module instruction is outside its image");
+@@ -258,7 +269,7 @@ namespace ps2recomp
+         marked.simmediate = kSignedMarker;
+         marked.immediate = kUnsignedMarker;
+         std::string code = InstructionTranslator(*this).translate(marked, {});
+-        const std::string field = fmt::format("((uint32_t)FAST_READ16(0x{:x}u))", inst.address);
++        const std::string field = "((uint32_t)FAST_READ16(" + codeAddress(inst.address, true) + "))";
+         const std::pair<std::string, std::string> markers[] = {
+             {std::to_string(kSignedMarker), "((uint32_t)(int32_t)(int16_t)" + field + ")"},
+             {std::to_string(kUnsignedMarker), field}};
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -132,9 +132,9 @@ namespace ps2recomp
+             return;
+         }
+ 
+-        m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, delayPc());
++        m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
+         m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
+-        m_ss << fmt::format("{}ctx->branch_pc = 0x{:X}u;\n", indent, branchPc());
++        m_ss << fmt::format("{}ctx->branch_pc = {};\n", indent, m_gen.codeAddress(branchPc()));
+ 
+         const std::string code = delaySlotCode();
+         std::istringstream lines(code);
+@@ -157,9 +157,9 @@ namespace ps2recomp
+             return;
+         }
+ 
+-        m_ss << fmt::format("    if (ctx->pc == 0x{:X}u) {{\n", delayPc());
++        m_ss << fmt::format("    if (ctx->pc == {}) {{\n", m_gen.codeAddress(delayPc()));
+         emitDelaySlot("        ");
+-        m_ss << fmt::format("        ctx->pc = 0x{:X}u;\n", fallthroughPc());
++        m_ss << fmt::format("        ctx->pc = {};\n", m_gen.codeAddress(fallthroughPc()));
+ 
+         if (isInternalTarget(fallthroughPc()))
+         {
+@@ -175,7 +175,7 @@ namespace ps2recomp
+ 
+     void ControlFlowEmitter::emitInternalTarget(uint32_t target, uint32_t sourcePc, std::string_view indent)
+     {
+-        m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, target);
++        m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(target));
+         if (target <= sourcePc && !isCallLikeEdge())
+         {
+             m_ss << fmt::format("{}if (runtime->eeCheckpointDue()) {{\n", indent);
+@@ -194,11 +194,11 @@ namespace ps2recomp
+                                                        bool returnOnTransfer)
+     {
+         m_ss << fmt::format(
+-            "{}if (!runtime->dispatchGuestBranch(rdram, ctx, {}, 0x{:X}u, 0x{:X}u, PS2Runtime::GuestBranchKind::{}, \"{}\")) {{\n",
++            "{}if (!runtime->dispatchGuestBranch(rdram, ctx, {}, {}, {}, PS2Runtime::GuestBranchKind::{}, \"{}\")) {{\n",
+             indent,
+             targetExpression,
+-            sourcePc,
+-            returnPc,
++            m_gen.codeAddress(sourcePc),
++            returnPc ? m_gen.codeAddress(returnPc) : std::string("0x0u"),
+             runtimeKind,
+             debugName);
+         if (returnOnTransfer)
+@@ -229,7 +229,7 @@ namespace ps2recomp
+     void ControlFlowEmitter::emitExternalJumpDispatch(uint32_t target, StaticBranchKind kind, std::string_view indent)
+     {
+         const bool isCall = kind == StaticBranchKind::Call;
+-        emitRuntimeBranchDispatch(fmt::format("0x{:X}u", target),
++        emitRuntimeBranchDispatch(m_gen.codeAddress(target),
+                                   branchPc(),
+                                   isCall ? fallthroughPc() : 0u,
+                                   isCall ? "DirectCall" : "DirectJump",
+@@ -260,8 +260,8 @@ namespace ps2recomp
+         {
+             m_ss << indent << "#if defined(PS2X_STRICT_RETURN_DIAGNOSTICS) && PS2X_STRICT_RETURN_DIAGNOSTICS\n";
+             m_ss << indent << "(void)runtime->dispatchGuestBranch(rdram, ctx, " << jumpTargetExpression
+-                 << ", 0x" << fmt::format("{:X}", branchPc())
+-                 << "u, 0u, PS2Runtime::GuestBranchKind::Return, \"JR $ra\");\n";
++                 << ", " << m_gen.codeAddress(branchPc())
++                 << ", 0u, PS2Runtime::GuestBranchKind::Return, \"JR $ra\");\n";
+             m_ss << indent << "return;\n";
+             m_ss << indent << "#else\n";
+             m_ss << indent << "ctx->pc = " << jumpTargetExpression << ";\n";
+@@ -300,7 +300,7 @@ namespace ps2recomp
+         m_ss << indent << "{\n";
+         if (kind == StaticBranchKind::Call)
+         {
+-            m_ss << fmt::format("{}    ctx->pc = 0x{:X}u;\n", indent, fallthroughPc());
++            m_ss << fmt::format("{}    ctx->pc = {};\n", indent, m_gen.codeAddress(fallthroughPc()));
+         }
+         else
+         {
+@@ -316,7 +316,7 @@ namespace ps2recomp
+         }
+         else
+         {
+-            m_ss << fmt::format("{}if (ctx->pc != 0x{:X}u) {{ return; }}\n", indent, fallthroughPc());
++            m_ss << fmt::format("{}if (ctx->pc != {}) {{ return; }}\n", indent, m_gen.codeAddress(fallthroughPc()));
+         }
+ 
+         return true;
+@@ -326,14 +326,16 @@ namespace ps2recomp
+     {
+         if (kind == StaticBranchKind::Call)
+         {
+-            m_ss << fmt::format("    SET_GPR_U32(ctx, 31, 0x{:X}u);\n", fallthroughPc());
++            m_ss << fmt::format("    SET_GPR_U32(ctx, 31, {});\n", m_gen.codeAddress(fallthroughPc()));
+         }
+ 
+         if (m_branchInst.liveKind == 4u)
+         {
+             // An import call the game's linker may retarget: take the target from the jal in RAM.
+-            m_ss << fmt::format("    {{\n        const uint32_t jumpTarget = 0x{:X}u | ((FAST_READ32(0x{:X}u) & 0x3FFFFFFu) << 2);\n",
+-                                (branchPc() + 4u) & 0xF0000000u, branchPc());
++            m_ss << fmt::format("    {{\n        const uint32_t jumpTarget = ({} & 0xF0000000u) | ((FAST_READ32({}) & 0x3FFFFFFu) << 2);\n",
++                                m_gen.m_relocatable ? m_gen.codeAddress(branchPc() + 4u)
++                                                    : fmt::format("0x{:X}u", (branchPc() + 4u) & 0xF0000000u),
++                                m_gen.codeAddress(branchPc()));
+             emitDelaySlot("        ");
+             m_ss << "        ctx->pc = jumpTarget;\n";
+             if (kind == StaticBranchKind::Call)
+@@ -353,7 +355,7 @@ namespace ps2recomp
+             return;
+         }
+ 
+-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", target);
++        m_ss << fmt::format("    ctx->pc = {};\n", m_gen.codeAddress(target));
+ 
+         if (kind == StaticBranchKind::Call && emitRelocationCallIfAvailable(kind, "    "))
+         {
+@@ -379,7 +381,7 @@ namespace ps2recomp
+ 
+         if (kind == RegisterBranchKind::Call && rdReg != 0u)
+         {
+-            m_ss << fmt::format("        SET_GPR_U32(ctx, {}, 0x{:X}u);\n", rdReg, fallthroughPc());
++            m_ss << fmt::format("        SET_GPR_U32(ctx, {}, {});\n", rdReg, m_gen.codeAddress(fallthroughPc()));
+         }
+ 
+         emitDelaySlot("        ");
+@@ -387,7 +389,8 @@ namespace ps2recomp
+ 
+         if (!sortedInternalTargets.empty())
+         {
+-            m_ss << "        switch (jumpTarget) {\n";
++            m_ss << (m_gen.m_relocatable ? "        switch (jumpTarget - " + m_gen.moduleDelta() + ") {\n"
++                                      : std::string("        switch (jumpTarget) {\n"));
+             for (uint32_t target : sortedInternalTargets)
+             {
+                 m_ss << fmt::format("            case 0x{:X}u: goto label_{:x};\n", target, target);
+@@ -488,11 +491,11 @@ namespace ps2recomp
+         {
+             if (m_branchInst.rt == REGIMM_BLTZAL || m_branchInst.rt == REGIMM_BGEZAL)
+             {
+-                unconditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, 0x{:X}u);", fallthroughPc());
++                unconditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, {});", m_gen.codeAddress(fallthroughPc()));
+             }
+             else if (m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL)
+             {
+-                conditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, 0x{:X}u);", fallthroughPc());
++                conditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, {});", m_gen.codeAddress(fallthroughPc()));
+             }
+         }
+ 
+@@ -519,7 +522,7 @@ namespace ps2recomp
+             }
+             else
+             {
+-                m_ss << fmt::format("            ctx->pc = 0x{:X}u;\n", target);
++                m_ss << fmt::format("            ctx->pc = {};\n", m_gen.codeAddress(target));
+                 m_ss << "            return;\n";
+             }
+             m_ss << "        }\n";
+@@ -540,7 +543,7 @@ namespace ps2recomp
+             }
+             else
+             {
+-                m_ss << fmt::format("            ctx->pc = 0x{:X}u;\n", target);
++                m_ss << fmt::format("            ctx->pc = {};\n", m_gen.codeAddress(target));
+                 m_ss << "            return;\n";
+             }
+             m_ss << "        }\n";
+@@ -565,14 +568,14 @@ namespace ps2recomp
+ 
+     void ControlFlowEmitter::emitFinalFallthrough()
+     {
+-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", fallthroughPc());
++        m_ss << fmt::format("    ctx->pc = {};\n", m_gen.codeAddress(fallthroughPc()));
+     }
+ 
+     std::string ControlFlowEmitter::emit()
+     {
+         (void)m_function;
+         emitResumeFromDelaySlotEntry();
+-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", branchPc());
++        m_ss << fmt::format("    ctx->pc = {};\n", m_gen.codeAddress(branchPc()));
+ 
+         if (m_branchInst.opcode == OPCODE_J || m_branchInst.opcode == OPCODE_JAL)
+         {
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -200,7 +200,7 @@ namespace ps2recomp
+ 
+         // The locals body of a function (prologue, resume switch, body), or an empty string when the function has to
+         // stay classic.
+-        std::string buildLocalsBody(const std::vector<Chunk> &chunks, const std::string &switchText, uint32_t functionEnd,
++        std::string buildLocalsBody(const std::vector<Chunk> &chunks, const std::string &switchText, const std::string &functionEnd,
+                                     bool fallsThrough)
+         {
+             static const std::regex labelDef(R"((^|\n)\s*label_\w+\s*:)");
+@@ -239,7 +239,7 @@ namespace ps2recomp
+             std::ostringstream end;
+             end << "    PS2_FLUSH();\n";
+             if (fallsThrough)
+-                end << "    ctx->pc = 0x" << std::hex << functionEnd << std::dec << "u;\n";
++                end << "    ctx->pc = " << functionEnd << ";\n";
+             body += end.str();
+ 
+             std::string p;
+@@ -310,6 +310,7 @@ namespace ps2recomp
+             ss << "#include <ps2_recompiled_stubs.h>\n\n";
+             ss << "#include \"ps2_syscalls.h\"\n";
+             ss << "#include \"ps2_stubs.h\"\n\n";
++            if (cg.m_relocatable) ss << "extern uint32_t " << cg.moduleDelta() << ";\n\n";
+             if (locals)
+             {
+                 ss << "#include \"ps2_cg.h\"\n\n";
+@@ -356,7 +357,8 @@ namespace ps2recomp
+         std::stringstream switchText;
+         if (!resumeTargets.empty())
+         {
+-            switchText << "    switch (ctx->pc) {\n";
++            switchText << (cg.m_relocatable ? "    switch (ctx->pc - " + cg.moduleDelta() + ") {\n"
++                                            : std::string("    switch (ctx->pc) {\n"));
+             for (uint32_t target : resumeTargets)
+             {
+                 switchText << "        case 0x" << std::hex << target << "u: goto label_" << target << ";\n"
+@@ -369,8 +371,7 @@ namespace ps2recomp
+         if (!locals)
+         {
+             ss << switchText.str();
+-            ss << "    ctx->pc = 0x" << std::hex << function.start << "u;\n"
+-               << std::dec;
++            ss << "    ctx->pc = " << cg.codeAddress(function.start, true) << ";\n";
+             ss << "\n";
+         }
+         // classic mode writes straight to ss; locals mode collects the same text in chunks, rewritten after the loop
+@@ -483,8 +484,7 @@ namespace ps2recomp
+ 
+                         if (gifDmaKickPlan.completesAt(i))
+                         {
+-                            gif << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
+-                                << std::dec;
++                            gif << "    ctx->pc = " << cg.codeAddress(inst.address, true) << ";\n";
+                             gif << "    " << gifDmaKickCall(gifDmaKickPlan) << "\n";
+                             gifDmaKickPlan = {};
+                         }
+@@ -502,7 +502,7 @@ namespace ps2recomp
+                     std::string text;
+                     if (!locals || beforeBranch || code.find("runtime->") != std::string::npos || chunkNeedsSync(code))
+                     {
+-                        text = "    ctx->pc = 0x" + hex(inst.address) + "u;\n";
++                        text = "    ctx->pc = " + cg.codeAddress(inst.address, true) + ";\n";
+                     }
+                     text += "    " + code;
+                     if (inst.isMmio)
+@@ -530,7 +530,8 @@ namespace ps2recomp
+ 
+         if (locals)
+         {
+-            const std::string body = buildLocalsBody(chunks, switchText.str() + "    ctx->pc = 0x" + hex(function.start) + "u;\n\n", function.end,
++            const std::string body = buildLocalsBody(chunks, switchText.str() + "    ctx->pc = " + cg.codeAddress(function.start, true) + ";\n\n",
++                                                     cg.codeAddress(function.end, true),
+                                                      !instructions.empty() && !lastInstructionWasControlFlow);
+             if (!body.empty())
+             {
+@@ -545,8 +546,7 @@ namespace ps2recomp
+         // Fallthrough with no terminating branch: publish the next PC so the EE dispatcher does not re-enter this function.
+         if (!instructions.empty() && !lastInstructionWasControlFlow)
+         {
+-            ss << "    ctx->pc = 0x" << std::hex << function.end << "u;\n"
+-               << std::dec;
++            ss << "    ctx->pc = " << cg.codeAddress(function.end, true) << ";\n";
+         }
+ 
+         ss << "}\n";
+diff --git a/ps2xRecomp/src/lib/special_translator.cpp b/ps2xRecomp/src/lib/special_translator.cpp
+--- a/ps2xRecomp/src/lib/special_translator.cpp
++++ b/ps2xRecomp/src/lib/special_translator.cpp
+@@ -41,8 +41,8 @@ namespace ps2recomp
+         case SPECIAL_JALR:
+             return fmt::format("// JALR ${}, ${} - Handled by branch logic", inst.rd, inst.rs);
+         case SPECIAL_SYSCALL:
+-            return fmt::format("ctx->pc = 0x{:X}u;\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
+-                               inst.address + 4u,
++            return fmt::format("ctx->pc = {};\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
++                               m_codeGenerator.codeAddress(inst.address + 4u),
+                                (inst.raw >> 6) & 0xFFFFFu);
+         case SPECIAL_BREAK:
+             return fmt::format("runtime->handleBreak(rdram, ctx);");
+diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_table_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
+@@ -162,10 +162,27 @@ namespace ps2recomp
+             module << "\n};\nconst EeAotBinding bindings[] = {\n";
+             for (const auto& range : compact(entries, image->address))
+                 module << '{' << range.first * 4u << "u," << range.count << "u," << range.name << "},\n";
+-            module << "};\n}\nextern const EeAotModule g_ps2EeAot_" << cg.m_moduleIdentity << " = {\n\""
++            module << "};\n";
++            if (cg.m_relocatable)
++            {
++                module << "const uint32_t relocated[] = {\n";
++                for (const uint32_t address : cg.m_relocatedWords)
++                {
++                    if (address < image->address || uint64_t(address) + 4 > uint64_t(image->address) + image->size)
++                        throw std::runtime_error("EE module relocation outside its image");
++                    module << address - image->address << "u,";
++                }
++                module << "0u};\n}\nuint32_t " << cg.moduleDelta() << " = 0;\n";
++            }
++            else
++                module << "}\n";
++            module << "extern const EeAotModule g_ps2EeAot_" << cg.m_moduleIdentity << " = {\n\""
+                    << cg.m_moduleIdentity << "\"," << image->address << "u,"
+                    << cg.m_bootstrapInfo.entry - image->address << "u,image,sizeof(image),bindings,"
+-                   << "sizeof(bindings)/sizeof(bindings[0])};\n";
++                   << "sizeof(bindings)/sizeof(bindings[0])";
++            if (cg.m_relocatable)
++                module << ",&" << cg.moduleDelta() << ",relocated," << cg.m_relocatedWords.size() << "u";
++            module << "};\n";
+             return module.str();
+         }
+ 
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -1052,6 +1052,10 @@ namespace ps2recomp
+             m_codeGenerator->setReporter(&m_reporter);
+             m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
+             m_codeGenerator->m_moduleBase = m_config.rawBase;
++            m_codeGenerator->m_relocatable = m_config.rawRelocatable;
++            for (const auto &[address, kind] : m_config.liveImmediates)
++                m_codeGenerator->m_relocatedWords.push_back(address);
++            std::sort(m_codeGenerator->m_relocatedWords.begin(), m_codeGenerator->m_relocatedWords.end());
+             std::unordered_map<uint32_t, std::string> relocationCallNames;
+             relocationCallNames.reserve(m_relocations.size());
+             for (const auto &reloc : m_relocations)
+diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/ee_aot.h
+--- a/ps2xRuntime/include/runtime/ee_aot.h
++++ b/ps2xRuntime/include/runtime/ee_aot.h
+@@ -16,6 +16,9 @@ struct EeAotBinding
+ };
+ 
+ // Flat images have no relocation records; offsets describe bindings at linkedBase only.
++// Relocatable images were linked at linkedBase by ps2n and may be loaded anywhere by the game: their code
++// adds *delta (load base - linkedBase) to every code address, and binding does not compare the words their
++// loader rewrites (relocated: sorted image offsets).
+ struct EeAotModule
+ {
+     const char* identity;
+@@ -25,6 +28,9 @@ struct EeAotModule
+     size_t imageSize;
+     const EeAotBinding* bindings;
+     size_t bindingCount;
++    uint32_t* delta = nullptr;
++    const uint32_t* relocated = nullptr;
++    size_t relocatedCount = 0;
+ };
+ 
+ inline void ps2CheckEeAotInstruction(const uint8_t* ram, uint32_t address, uint32_t expected)
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -289,14 +289,16 @@ public:
+     std::optional<PS2Runtime::RecompiledFunction> functionOverride(uint32_t address) const {
+         const auto found = m_functionOverrides.find(address);
+         if (found != m_functionOverrides.end()) return found->second;
+-        for (const auto* module : m_activeAotModules)
+-            if (address >= module->linkedBase && uint64_t(address) < uint64_t(module->linkedBase) + module->imageSize)
++        for (const auto& [module, base] : m_activeAotModules)
++            if (address >= base && uint64_t(address) < uint64_t(base) + module->imageSize)
+                 return PS2Runtime::RecompiledFunction(nullptr);
+         return std::nullopt;
+     }
+ 
+     void registerAotModule(const EeAotModule& module);
+     const EeAotModule* executableModule(uint32_t entry, const uint8_t* ram) const;
++    // The relocatable module whose image (relocated words aside) is in RAM at `base`, if any.
++    const EeAotModule* relocatableModule(uint32_t base, const uint8_t* ram) const;
+     void bindAotModule(const EeAotModule& module, uint32_t base, const uint8_t* ram);
+     void setExecutableArguments(std::vector<std::string> arguments);
+     void writeExecutableArguments(uint8_t* ram, uint32_t address, const std::string& defaultPath) const;
+@@ -442,7 +444,7 @@ private:
+     PS2Runtime &m_runtime;
+     std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> m_functionOverrides;
+     std::vector<const EeAotModule*> m_aotModules;
+-    std::vector<const EeAotModule*> m_activeAotModules;
++    std::vector<std::pair<const EeAotModule*, uint32_t>> m_activeAotModules;  // module, bound base
+     std::optional<std::vector<std::string>> m_executableArguments;
+     uint8_t *m_rdram = nullptr;
+     std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -114,10 +114,30 @@ namespace
+             end = uint64_t(binding.offset) + uint64_t(binding.count) * 4;
+             if (end > module.imageSize) throw std::runtime_error("EE AOT binding outside its image");
+         }
++        if (!module.delta && (module.relocated || module.relocatedCount))
++            throw std::runtime_error("Flat EE AOT module lists relocated words");
++        for (size_t i = 0; i < module.relocatedCount; ++i)
++            if (!module.relocated || (module.relocated[i] & 3u) || module.relocated[i] > module.imageSize - 4 ||
++                (i && module.relocated[i] <= module.relocated[i - 1]))
++                throw std::runtime_error("Invalid EE AOT relocated words");
+         if (!moduleContainsBinding(module, module.linkedBase + module.entryOffset))
+             throw std::runtime_error("EE AOT module entry has no native binding");
+     }
+ 
++    // The image at `base` in RAM, skipping the words the game's loader rewrites.
++    bool imageMatches(const EeAotModule& module, const uint8_t* ram, uint32_t base)
++    {
++        if (!ram || (base & 3u) || base > PS2_RAM_SIZE - module.imageSize) return false;
++        size_t at = 0;
++        for (size_t i = 0; i <= module.relocatedCount; ++i)
++        {
++            const size_t next = i < module.relocatedCount ? module.relocated[i] : module.imageSize;
++            if (std::memcmp(ram + base + at, module.image + at, next - at) != 0) return false;
++            at = next + 4;
++        }
++        return true;
++    }
++
+     void validateExecutableArguments(const std::vector<std::string>& arguments)
+     {
+         if (arguments.size() > 16) throw std::runtime_error("EE executable has more than 16 arguments");
+@@ -149,7 +169,7 @@ const EeAotModule* EeScheduler::executableModule(uint32_t entry, const uint8_t*
+     const EeAotModule* result = nullptr;
+     if (!ram) return nullptr;
+     for (const auto* module : m_aotModules)
+-        if (moduleContainsBinding(*module, entry) &&
++        if (!module->delta && moduleContainsBinding(*module, entry) &&
+             std::memcmp(ram + module->linkedBase, module->image, module->imageSize) == 0)
+         {
+             if (result) throw std::runtime_error("Ambiguous EE AOT executable in RAM");
+@@ -158,28 +178,42 @@ const EeAotModule* EeScheduler::executableModule(uint32_t entry, const uint8_t*
+     return result;
+ }
+ 
++const EeAotModule* EeScheduler::relocatableModule(uint32_t base, const uint8_t* ram) const
++{
++    const EeAotModule* result = nullptr;
++    for (const auto* module : m_aotModules)
++        if (module->delta && imageMatches(*module, ram, base))
++        {
++            if (result) throw std::runtime_error("Ambiguous relocatable EE AOT module in RAM");
++            result = module;
++        }
++    return result;
++}
++
+ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const uint8_t* ram)
+ {
+     if (std::find(m_aotModules.begin(), m_aotModules.end(), &module) == m_aotModules.end())
+         throw std::runtime_error("EE AOT module is not registered in this console");
+     validateAotModule(module);
+-    if (base != module.linkedBase)
++    if (base != module.linkedBase && !module.delta)
+         throw std::runtime_error("Flat EE AOT module has no relocation records for the requested base");
+-    if (!ram || std::memcmp(ram + base, module.image, module.imageSize) != 0)
++    if (!imageMatches(module, ram, base))
+         throw std::runtime_error("EE AOT module differs from live RAM");
+     auto overrides = m_functionOverrides;
+     auto active = m_activeAotModules;
+-    const auto overlaps = [&](const EeAotModule* previous) {
+-        return uint64_t(previous->linkedBase) < uint64_t(base) + module.imageSize &&
+-               uint64_t(base) < uint64_t(previous->linkedBase) + previous->imageSize;
++    // A module has one delta, so binding it elsewhere unbinds its previous base too.
++    const auto replaced = [&](const std::pair<const EeAotModule*, uint32_t>& previous) {
++        return previous.first == &module ||
++               (uint64_t(previous.second) < uint64_t(base) + module.imageSize &&
++                uint64_t(base) < uint64_t(previous.second) + previous.first->imageSize);
+     };
+-    for (const auto* previous : active)
+-        if (overlaps(previous))
++    for (const auto& previous : active)
++        if (replaced(previous))
+             std::erase_if(overrides, [&](const auto& binding) {
+-                return binding.first >= previous->linkedBase &&
+-                       uint64_t(binding.first) < uint64_t(previous->linkedBase) + previous->imageSize;
++                return binding.first >= previous.second &&
++                       uint64_t(binding.first) < uint64_t(previous.second) + previous.first->imageSize;
+             });
+-    std::erase_if(active, overlaps);
++    std::erase_if(active, replaced);
+     // Holes in the new image must not resolve to another executable's dense table.
+     std::erase_if(overrides, [&](const auto& binding) {
+         return binding.first >= base && uint64_t(binding.first) < uint64_t(base) + module.imageSize;
+@@ -187,7 +221,8 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+     for (size_t i = 0; i < module.bindingCount; ++i)
+         for (uint32_t word = 0; word < module.bindings[i].count; ++word)
+             overrides.insert_or_assign(base + module.bindings[i].offset + word * 4u, module.bindings[i].function);
+-    active.push_back(&module);
++    active.emplace_back(&module, base);
++    if (module.delta) *module.delta = base - module.linkedBase;
+     m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
+     m_functionOverrides.swap(overrides);
+     m_activeAotModules.swap(active);

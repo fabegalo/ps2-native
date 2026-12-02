@@ -1,0 +1,85 @@
+Rebuild the EE kernel snapshot at most once per millisecond
+
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -391,7 +391,11 @@ public:
+     void bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram);
+ 
+     [[nodiscard]] EeKernelSnapshot snapshot() const;
++    // Marks the kernel snapshot stale; it is rebuilt at most once per kSnapshotInterval on the executor,
++    // before it idles, and on demand when snapshot() is called from the executor (or with none running).
+     void publishSnapshot();
++    void buildSnapshot();
++    void flushSnapshot();
+ 
+ private:
+     struct ScheduledEvent
+@@ -498,4 +502,6 @@ private:
+     mutable std::mutex m_snapshotMutex;
+     EeKernelSnapshot m_snapshot;
+     uint64_t m_snapshotSequence = 0;
++    bool m_snapshotDirty = false;
++    std::chrono::steady_clock::time_point m_lastSnapshotBuild{};
+ };
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1829,12 +1829,32 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+ 
+ EeKernelSnapshot EeScheduler::snapshot() const
+ {
++    // The executor (or a caller with no executor running) may refresh it; other threads read the published copy.
++    if (m_executorThread == std::thread::id{} || m_executorThread == std::this_thread::get_id())
++        const_cast<EeScheduler *>(this)->flushSnapshot();
+     std::lock_guard lock(m_snapshotMutex);
+     return m_snapshot;
+ }
+ 
+ void EeScheduler::publishSnapshot()
+ {
++    // Kernel calls in tight guest loops (semaphore polling) made rebuilding on every change dominate the EE.
++    constexpr auto kSnapshotInterval = std::chrono::milliseconds(1);
++    m_snapshotDirty = true;
++    if (std::chrono::steady_clock::now() - m_lastSnapshotBuild >= kSnapshotInterval)
++        buildSnapshot();
++}
++
++void EeScheduler::flushSnapshot()
++{
++    if (m_snapshotDirty)
++        buildSnapshot();
++}
++
++void EeScheduler::buildSnapshot()
++{
++    m_snapshotDirty = false;
++    m_lastSnapshotBuild = std::chrono::steady_clock::now();
+     EeKernelSnapshot next{};
+     next.sequence = ++m_snapshotSequence;
+     next.eeCycle = m_eeCycle;
+@@ -2106,6 +2126,8 @@ void EeScheduler::processPendingEvents()
+         }
+     }
+     processDueDeadlines();
++    if (m_snapshotDirty)
++        publishSnapshot();
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
+     if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
+@@ -2166,6 +2188,7 @@ void EeScheduler::processDueDeadlines()
+ 
+             if (now < pacingDeadline)
+             {
++                flushSnapshot();
+                 m_eventCv.wait_until(lock, pacingDeadline, [this]()
+                                      { return !m_events.empty() ||
+                                               m_stopRequested.load(std::memory_order_acquire); });
+@@ -2378,6 +2401,7 @@ void EeScheduler::waitForEvent()
+     }
+     const uint64_t timerCycles = m_runtime.memory().cyclesUntilNextEeTimerInterrupt();
+     const bool hasTimerDeadline = timerCycles != std::numeric_limits<uint64_t>::max();
++    flushSnapshot();
+     if (m_deadlines.empty() && !hasTimerDeadline)
+     {
+         m_eventCv.wait(lock, [this]()

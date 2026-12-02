@@ -1,0 +1,163 @@
+ps2xRecomp: honour live_immediates; import sites the game's linker rewrites read their field from RAM
+
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -42,6 +42,9 @@ namespace ps2recomp
+         uint8_t mmiFunction;    // Function within MMI type
+         uint8_t pmfhlVariation; // For PMFHL instructions
+         uint8_t vuFunction;     // For VU instructions
++        // Import site the game's own linker rewrites at run time (ELF relocation type:
++        // 4 = R_MIPS_26 jal target, 5 = HI16, 6 = LO16); its field is read from RAM.
++        uint8_t liveKind = 0;
+ 
+         bool isMmio = false;
+         uint32_t mmioAddress = 0;
+@@ -193,6 +196,7 @@ namespace ps2recomp
+         std::vector<std::string> stubImplementations;
+         std::vector<std::string> entryPointHints;
+         std::unordered_map<uint32_t, uint32_t> mmioByInstructionAddress;
++        std::unordered_map<uint32_t, uint8_t> liveImmediates; // address -> relocation type
+         std::vector<JumpTable> jumpTables;
+     };
+ 
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -80,6 +80,23 @@ namespace ps2recomp
+             config.patchSyscalls = toml::find_or<bool>(general, "patch_syscalls", config.patchSyscalls);
+             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
+             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
++            // Raw images captured after the game linked them list the import sites it may relink later.
++            if (const auto livePath = toml::find_or<std::string>(general, "live_immediates", ""); !livePath.empty())
++            {
++                std::ifstream live(livePath);
++                if (!live)
++                    throw std::runtime_error("Cannot read live_immediates file " + livePath);
++                uint64_t address = 0u;
++                unsigned kind = 0u;
++                while (live >> address >> kind)
++                {
++                    if (address >= 0x02000000u || (address & 3u) || (kind != 4u && kind != 5u && kind != 6u))
++                        throw std::runtime_error("Invalid live_immediates entry in " + livePath);
++                    config.liveImmediates[static_cast<uint32_t>(address)] = static_cast<uint8_t>(kind);
++                }
++                if (!live.eof())
++                    throw std::runtime_error("Malformed live_immediates file " + livePath);
++            }
+ 
+             if (general.contains("stubs") && general.at("stubs").is_array())
+             {
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -2302,6 +2302,9 @@ namespace ps2recomp
+ 
+                 Instruction inst = m_decoder->decodeInstruction(address, rawInstruction, !m_config.lowMemoryMode);
+ 
++                if (const auto live = m_config.liveImmediates.find(address); live != m_config.liveImmediates.end())
++                    inst.liveKind = live->second;
++
+                 auto mmioIt = m_config.mmioByInstructionAddress.find(address);
+                 if (mmioIt != m_config.mmioByInstructionAddress.end())
+                 {
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -34,7 +34,7 @@ namespace ps2recomp
+ {
+     std::string CodeGenerator::instructionGuard(const Instruction& instruction) const
+     {
+-        if (m_moduleIdentity.empty()) return {};
++        if (m_moduleIdentity.empty() || instruction.liveKind != 0u) return {};
+         // The original image is authoritative even when decoding applied a configured patch.
+         for (const auto& section : m_sections)
+             if (section.data && instruction.address >= section.address &&
+@@ -244,12 +244,34 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateInstruction(const Instruction &inst)
+     {
+-        return InstructionTranslator(*this).translate(inst, {});
++        return translateInstruction(inst, {});
+     }
+ 
+     std::string CodeGenerator::translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint)
+     {
+-        return InstructionTranslator(*this).translate(inst, memoryHint);
++        if (inst.liveKind != 5u && inst.liveKind != 6u)
++            return InstructionTranslator(*this).translate(inst, memoryHint);
++        // A HI16/LO16 import site: translate with marker immediates, then read the field the game's
++        // linker last wrote. Markers are outside the 16-bit range, so they cannot occur otherwise.
++        constexpr uint32_t kSignedMarker = 0x7EADBEEFu, kUnsignedMarker = 0x7EADBEEDu;
++        Instruction marked = inst;
++        marked.simmediate = kSignedMarker;
++        marked.immediate = kUnsignedMarker;
++        std::string code = InstructionTranslator(*this).translate(marked, {});
++        const std::string field = fmt::format("((uint32_t)FAST_READ16(0x{:x}u))", inst.address);
++        const std::pair<std::string, std::string> markers[] = {
++            {std::to_string(kSignedMarker), "((uint32_t)(int32_t)(int16_t)" + field + ")"},
++            {std::to_string(kUnsignedMarker), field}};
++        bool replaced = false;
++        for (const auto &[marker, expression] : markers)
++            for (size_t at = code.find(marker); at != std::string::npos; at = code.find(marker, at + expression.size()))
++            {
++                code.replace(at, marker.size(), expression);
++                replaced = true;
++            }
++        if (!replaced || code.find("7eadbee") != std::string::npos || code.find("7EADBEE") != std::string::npos)
++            throw std::runtime_error(fmt::format("unsupported live immediate instruction at 0x{:x}", inst.address));
++        return code;
+     }
+ 
+     std::string CodeGenerator::translateSpecialInstruction(const Instruction &inst)
+diff --git a/ps2xRecomp/src/lib/gif_dma_kick_analyzer.cpp b/ps2xRecomp/src/lib/gif_dma_kick_analyzer.cpp
+--- a/ps2xRecomp/src/lib/gif_dma_kick_analyzer.cpp
++++ b/ps2xRecomp/src/lib/gif_dma_kick_analyzer.cpp
+@@ -163,7 +163,7 @@ namespace ps2recomp
+     MemoryAccessHint resolveMemoryAccessHint(const Instruction &inst, const ConstantRegisterState &constants)
+     {
+         MemoryAccessHint hint{};
+-        if (!isDirectMemoryAccess(inst))
++        if (!isDirectMemoryAccess(inst) || inst.liveKind != 0u)
+             return hint;
+ 
+         uint32_t base = 0u;
+@@ -180,6 +180,13 @@ namespace ps2recomp
+         uint32_t lhs = 0u;
+         uint32_t rhs = 0u;
+ 
++        if (inst.liveKind == 5u || inst.liveKind == 6u)
++        {
++            // The game's linker may rewrite the immediate, so the result is not a compile-time constant.
++            constants.invalidate(inst.rt);
++            return;
++        }
++
+         switch (inst.opcode)
+         {
+         case OPCODE_LUI:
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -329,6 +329,21 @@ namespace ps2recomp
+             m_ss << fmt::format("    SET_GPR_U32(ctx, 31, 0x{:X}u);\n", fallthroughPc());
+         }
+ 
++        if (m_branchInst.liveKind == 4u)
++        {
++            // An import call the game's linker may retarget: take the target from the jal in RAM.
++            m_ss << fmt::format("    {{\n        const uint32_t jumpTarget = 0x{:X}u | ((FAST_READ32(0x{:X}u) & 0x3FFFFFFu) << 2);\n",
++                                (branchPc() + 4u) & 0xF0000000u, branchPc());
++            emitDelaySlot("        ");
++            m_ss << "        ctx->pc = jumpTarget;\n";
++            if (kind == StaticBranchKind::Call)
++                emitExternalRegisterCallDispatch("jumpTarget", "        ");
++            else
++                emitRuntimeBranchDispatch("jumpTarget", branchPc(), 0u, "IndirectJump", "J", "        ", true);
++            m_ss << "    }\n";
++            return;
++        }
++
+         emitDelaySlot("    ");
+ 
+         const uint32_t target = buildAbsoluteJumpTarget(m_branchInst.address, m_branchInst.target);

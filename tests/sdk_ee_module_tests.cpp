@@ -1,5 +1,6 @@
 #include "branch/fixture.h"
 #include "likely/fixture.h"
+#include "moved/fixture.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
@@ -196,6 +197,10 @@ static void argument_tests(PS2Runtime& runtime) {
 
 int main() {
     try {
+        // Thread and handler contexts start from R5900Context{}; COP2 code relies on VF0 = (0,0,0,1).
+        alignas(16) float vf0[4];
+        _mm_store_ps(vf0, R5900Context{}.vu0_vf[0]);
+        require(vf0[0] == 0.0f && vf0[1] == 0.0f && vf0[2] == 0.0f && vf0[3] == 1.0f, "Fresh EE context VF0 is not (0,0,0,1)");
         auto runtime = std::make_unique<PS2Runtime>();
         require(runtime->memory().initialize(), "Fixture RAM initialization");
         auto* ram = runtime->memory().getRDRAM();
@@ -249,13 +254,6 @@ int main() {
             changed = std::string_view(error.what()).find("EE AOT code changed") != std::string_view::npos;
         }
         require(changed && getRegU32(&context, 2) == 5, "Modified entry executed stale native code");
-        reset(branch_module());
-        ram[branch_module().linkedBase + 4] = 1;
-        changed = false;
-        try { execute(branch_module(), *runtime); } catch (const std::runtime_error& error) {
-            changed = std::string_view(error.what()).find("EE AOT code changed") != std::string_view::npos;
-        }
-        require(changed, "Modified NOP delay slot executed stale native code");
         reset(likely_module());
         SET_GPR_U32(&context, 4, 1);
         SET_GPR_U32(&context, 5, 2);
@@ -267,6 +265,34 @@ int main() {
         SET_GPR_U32(&context, 5, 1);
         execute(likely_module(), *runtime);
         require(getRegU32(&context, 2) == 42, "Taken likely branch lost its native continuation");
+        // A relocatable module placed where the game's loader would put it, with that loader's
+        // relocations applied: bound there by content, it calls its own function and reads its address.
+        const auto& moved = moved_module();
+        scheduler.registerAotModule(moved);
+        const auto place = [&](uint32_t base) {
+            std::memset(ram + moved.linkedBase, 0, moved.imageSize);
+            std::memcpy(ram + base, moved.image, moved.imageSize);
+            const uint32_t function = base + 0x10;
+            const uint32_t words[] = {0x0c000000u | (function >> 2), 0x3c020000u | ((function + 0x8000u) >> 16),
+                                      0x24420000u | (function & 0xffffu)};
+            std::memcpy(ram + base, &words[0], 4);
+            std::memcpy(ram + base + 0x10, &words[1], 8);
+        };
+        for (const uint32_t base : {0x300000u, 0x417ff0u}) {
+            place(base);
+            require(!scheduler.executableModule(base, ram), "Relocatable module matched as a flat executable");
+            require(scheduler.relocatableModule(base, ram) == &moved, "Relocated image was not recognized");
+            scheduler.bindAotModule(moved, base, ram);
+            require(!runtime->hasFunction(0x300000u + 0x417ff0u - base), "Binding at a new base kept the old one");
+            context = {};
+            context.pc = base;
+            SET_GPR_U32(&context, 16, 0x1000);  // the outer function returns through $s0: jal reused $ra
+            execute(moved, *runtime);
+            require(getRegU32(&context, 2) == base + 0x10, "Relocated module lost its load address");
+        }
+        ram[0x417ff0u + 0x18] ^= 1;
+        require(!scheduler.relocatableModule(0x417ff0u, ram), "Relocatable image with changed code was recognized");
+        rejects([&] { scheduler.bindAotModule(moved, 0x417ff0u, ram); }, "Changed relocatable image was bound");
         argument_tests(*runtime);
         require(second->memory().initialize(), "Second fixture RAM initialization");
         second->eeScheduler().writeExecutableArguments(second->memory().getRDRAM(), 0x4000, "default");

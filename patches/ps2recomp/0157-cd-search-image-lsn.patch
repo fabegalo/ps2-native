@@ -1,0 +1,132 @@
+sceCdSearchFile: report the CD image's own LSN for files on the image; loose host files get LSNs past the image
+
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+@@ -12,6 +12,7 @@ namespace
+         uint32_t sizeBytes = 0;
+         uint32_t baseLbn = 0;
+         uint32_t sectors = 0;
++        bool onImage = false; // a file of the CD image itself, read from the image at its own LSN
+     };
+ 
+     std::unordered_map<std::string, CdFileEntry> g_cdFilesByKey;
+@@ -322,6 +323,73 @@ namespace
+         }
+     }
+ 
++    // Finds a path in the CD image's ISO9660 directory tree. Guest libcdvd linked into game code
++    // reads through the IOP by LSN, so the search result must carry the file's real LSN.
++    bool findCdImageFile(const std::string &ps2Path, uint32_t &lsnOut, uint32_t &sizeOut)
++    {
++        const std::filesystem::path image = getCdImagePath();
++        if (image.empty())
++            return false;
++        std::ifstream file(image, std::ios::binary);
++        const auto readAt = [&](uint64_t lsn, uint8_t *dst, size_t size)
++        {
++            file.clear();
++            file.seekg(static_cast<std::streamoff>(lsn * kCdSectorSize), std::ios::beg);
++            return file.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(size)).good();
++        };
++        const auto le32 = [](const uint8_t *p)
++        { return static_cast<uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24)); };
++        uint8_t pvd[kCdSectorSize];
++        if (!file.is_open() || !readAt(16u, pvd, sizeof(pvd)) || pvd[0] != 1u || std::memcmp(pvd + 1, "CD001", 5) != 0)
++            return false;
++        uint32_t lsn = le32(pvd + 156 + 2), size = le32(pvd + 156 + 10);
++        bool directory = true;
++        const std::string path = toLowerAscii(normalizeCdPathNoPrefix(ps2Path));
++        for (size_t begin = 0u; begin < path.size();)
++        {
++            const size_t end = std::min(path.find('/', begin), path.size());
++            const std::string wanted = path.substr(begin, end - begin);
++            begin = end + 1u;
++            if (wanted.empty() || wanted == ".")
++                continue;
++            if (!directory || size == 0u || size > (1u << 20))
++                return false;
++            std::vector<uint8_t> dir(size);
++            if (!readAt(lsn, dir.data(), dir.size()))
++                return false;
++            bool found = false;
++            for (size_t off = 0u; off + 33u <= dir.size();)
++            {
++                const uint8_t length = dir[off];
++                if (length == 0u)
++                {
++                    off = (off / kCdSectorSize + 1u) * kCdSectorSize;
++                    continue;
++                }
++                if (length < 33u || off + length > dir.size())
++                    return false;
++                const uint8_t nameLength = dir[off + 32u];
++                if (nameLength <= length - 33u &&
++                    toLowerAscii(stripIsoVersionSuffix(std::string(reinterpret_cast<const char *>(&dir[off + 33u]), nameLength))) == wanted)
++                {
++                    lsn = le32(&dir[off + 2u]);
++                    size = le32(&dir[off + 10u]);
++                    directory = (dir[off + 25u] & 2u) != 0u;
++                    found = true;
++                    break;
++                }
++                off += length;
++            }
++            if (!found)
++                return false;
++        }
++        if (directory)
++            return false;
++        lsnOut = lsn;
++        sizeOut = size;
++        return true;
++    }
++
+     bool registerCdFile(const std::string &ps2Path, CdFileEntry &entryOut)
+     {
+         const std::string key = cdPathKey(ps2Path);
+@@ -339,6 +407,21 @@ namespace
+             return true;
+         }
+ 
++        uint32_t imageLsn = 0u, imageSize = 0u;
++        if (findCdImageFile(ps2Path, imageLsn, imageSize))
++        {
++            CdFileEntry entry;
++            entry.hostPath = getCdImagePath();
++            entry.sizeBytes = imageSize;
++            entry.baseLbn = imageLsn;
++            entry.sectors = sectorsForBytes(imageSize);
++            entry.onImage = true;
++            g_cdFilesByKey.emplace(key, entry);
++            entryOut = entry;
++            g_lastCdError = 0;
++            return true;
++        }
++
+         const std::filesystem::path root = getCdRootPath();
+         std::filesystem::path path = cdHostPath(ps2Path);
+         std::error_code ec;
+@@ -386,6 +469,13 @@ namespace
+             return false;
+         }
+ 
++        // Loose host files get LSNs past the image so they never shadow real disc sectors.
++        if (uint64_t imageSectors = 0u; tryGetCdImageTotalSectors(imageSectors) && imageSectors >= g_nextPseudoLbn &&
++                                        imageSectors < 0xFFFFFFFFu)
++        {
++            g_nextPseudoLbn = static_cast<uint32_t>(imageSectors) + 1u;
++        }
++
+         CdFileEntry entry;
+         entry.hostPath = path;
+         entry.sizeBytes = static_cast<uint32_t>(std::min<uint64_t>(sizeBytes, 0xFFFFFFFFu));
+@@ -437,7 +527,7 @@ namespace
+         for (const auto &[key, entry] : g_cdFilesByKey)
+         {
+             const uint32_t endLbn = entry.baseLbn + entry.sectors;
+-            if (lbn < entry.baseLbn || lbn >= endLbn)
++            if (entry.onImage || lbn < entry.baseLbn || lbn >= endLbn)
+             {
+                 continue;
+             }

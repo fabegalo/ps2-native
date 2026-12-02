@@ -1,0 +1,48 @@
+fix(runtime): sceTty* behave as a retail console without a DECI2 host
+
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
+@@ -37,23 +37,38 @@ namespace ps2_stubs
+         TODO_NAMED("sceResetttyinit", rdram, ctx, runtime);
+     }
+ 
++    // The TTY rides on DECI2, which only a development host provides. A retail console has no such host:
++    // the channel stays closed, writes go to the host log and reads return nothing.
+     void sceTtyHandler(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        TODO_NAMED("sceTtyHandler", rdram, ctx, runtime);
++        (void)rdram;
++        (void)runtime;
++        setReturnS32(ctx, 0);
+     }
+ 
+     void sceTtyInit(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        TODO_NAMED("sceTtyInit", rdram, ctx, runtime);
++        (void)rdram;
++        (void)runtime;
++        setReturnS32(ctx, 0);
+     }
+ 
+     void sceTtyRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        TODO_NAMED("sceTtyRead", rdram, ctx, runtime);
++        (void)rdram;
++        (void)runtime;
++        setReturnS32(ctx, 0);
+     }
+ 
+     void sceTtyWrite(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        TODO_NAMED("sceTtyWrite", rdram, ctx, runtime);
++        const int32_t length = static_cast<int32_t>(getRegU32(ctx, 5));
++        if (length > 0)
++        {
++            const std::string text = readPs2CStringBounded(rdram, runtime, getRegU32(ctx, 4),
++                                                           static_cast<uint32_t>(std::min(length, 1024)));
++            PS2_IF_AGRESSIVE_LOGS({ RUNTIME_LOG("PS2 tty: " << sanitizeForLog(text)); });
++        }
++        setReturnS32(ctx, length > 0 ? length : 0);
+     }
+ }
