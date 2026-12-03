@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Run the pinned ps2autotests EE programs through ps2n (PS2Recomp AOT) and compare with hardware output.
+
+Fetches the hash-locked archive once (out/dependencies), never runs archive scripts, prepares each ELF as
+its own native program with `ps2n prepare <elf>`, runs it under a timeout and diffs stdout's
+"-- TEST BEGIN" ... "-- TEST END" block against the reference .expected file (ISC, unknownbrackets).
+"""
+import argparse
+import difflib
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TESTS = ("alu", "branch", "branchdelay", "lsu", "lsudelay", "muldiv")
+
+
+def fetch(lock):
+    archive = ROOT / "out/dependencies/ps2autotests.tar.gz"
+    if archive.exists():
+        data = archive.read_bytes()
+    else:
+        with urllib.request.urlopen(lock["url"], timeout=30) as response:
+            data = response.read(8 << 20)
+    if hashlib.sha256(data).hexdigest() != lock["sha256"]:
+        raise RuntimeError("ps2autotests archive hash mismatch")
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if not archive.exists():
+        archive.write_bytes(data)
+    target = ROOT / "out/ps2autotests"
+    prefix = "ps2autotests-" + lock["commit"] + "/"
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for name, expected in lock["files"].items():
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise RuntimeError("unsafe locked path " + name)
+            content = tar.extractfile(prefix + name).read()
+            if hashlib.sha256(content).hexdigest() != expected:
+                raise RuntimeError("test input hash mismatch: " + name)
+            path = target / name
+            if not path.exists() or path.read_bytes() != content:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+    return target
+
+
+def block(text):
+    lines = text.replace("\r\n", "\n").split("\n")
+    try:
+        begin = lines.index("-- TEST BEGIN")
+    except ValueError:
+        return None
+    end = lines.index("-- TEST END", begin) if "-- TEST END" in lines[begin:] else len(lines)
+    return lines[begin:end + 1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tests", nargs="*", default=DEFAULT_TESTS, help="names under tests/cpu/ee")
+    parser.add_argument("--ps2n", type=Path, default=ROOT / "out/build/candidate/ps2n.exe")
+    parser.add_argument("--timeout", type=int, default=60)
+    options = parser.parse_args()
+    lock = json.loads((ROOT / "deps.lock.json").read_text(encoding="utf-8"))["ps2autotests"]
+    tests = fetch(lock) / "tests/cpu/ee"
+    games = ROOT / "out/build/games"
+    failed = 0
+    for name in options.tests:
+        elf = tests / (name + ".elf")
+        game = games / ("elf-" + name + "elf")
+        log = ROOT / "out/ps2autotests" / (name + ".prepare.log")
+        if not (game / "game.txt").exists():
+            with open(log, "wb") as out:
+                if subprocess.run([options.ps2n, "prepare", elf], stdout=out, stderr=subprocess.STDOUT).returncode:
+                    print(f"{name}: PREPARE FAILED (see {log})"); failed += 1; continue
+        elif subprocess.run([options.ps2n, "build", game], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            print(f"{name}: BUILD FAILED"); failed += 1; continue
+        exe = next(p for p in (ROOT / "out/build/candidate", ROOT / "out/build")
+                   if (p / f"ps2n-game-elf-{name}elf.exe").exists()) / f"ps2n-game-elf-{name}elf.exe"
+        try:
+            # Same arguments as `ps2n run`: the original IOP firmware serves fileio/tty for the program.
+            meta = dict(line.split("=", 1) for line in (game / "game.txt").read_text(encoding="utf-8").splitlines() if "=" in line)
+            args = [exe, name + ".elf", game / "disc.iso"]
+            if meta.get("rom0"):
+                args += ["--firmware"] + [meta[k] for k in ("rom0", "rom0_sha256", "console_profile", "nvm", "nvm_sha256")]
+            args += ["--state-root", ROOT / "out/build/console"]
+            result = subprocess.run(args, cwd=game / "cd", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=options.timeout)
+        except subprocess.TimeoutExpired as error:
+            result = error
+        stdout = (result.stdout or b"").decode(errors="replace")
+        (ROOT / "out/ps2autotests" / (name + ".stdout")).write_text(stdout, encoding="utf-8")
+        expected = block((tests / (name + ".expected")).read_text(encoding="utf-8"))
+        actual = block(stdout)
+        if actual == expected:
+            print(f"{name}: PASS ({len(expected)} lines)")
+            continue
+        failed += 1
+        if actual is None:
+            print(f"{name}: FAIL, no test output")
+        else:
+            diff = list(difflib.unified_diff(expected, actual, "expected", "actual", lineterm="", n=0))
+            print(f"{name}: FAIL, {sum(l.startswith('-') and not l.startswith('---') for l in diff)} line(s) differ")
+            print("\n".join(diff[:20]))
+    print(f"{len(options.tests) - failed}/{len(options.tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

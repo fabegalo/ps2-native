@@ -1,7 +1,7 @@
 // ps2n: prepares a PS2 disc with the pinned PS2Recomp tools and runs the
 // resulting native executable, which links the PS2Recomp runtime unchanged.
 //
-//   ps2n prepare <disc.bin|.cue|.iso>   extract, analyze, recompile, build
+//   ps2n prepare <disc.bin|.cue|.iso|program.elf>   extract, analyze, recompile, build
 //   ps2n run <game-id|game-dir>          run; learn missing entry points
 //   ps2n play <disc>                     prepare when needed, then run
 #include "ps2native/disc.hpp"
@@ -738,7 +738,31 @@ Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs:
     return game;
 }
 
+// A standalone ELF (such as a ps2autotests program) is prepared like a disc whose only file is
+// that ELF; its empty disc image makes any raw sector read fail visibly.
+Game prepare_elf(const fs::path& input) {
+    Game game;
+    game.id = "elf-" + game_id(path_utf8(input.filename()));
+    game.dir = games_root() / game.id;
+    game.elf = path_utf8(input.filename());
+    std::cout << "Preparing " << path_utf8(input) << " (" << game.id << ") in " << path_utf8(game.dir) << "\n";
+    ps2native::create_directories(game.dir / "cd");
+    fs::copy_file(input, game.dir / "cd" / input.filename(), fs::copy_options::overwrite_existing);
+    std::ofstream(game.dir / "disc.iso", std::ios::binary | std::ios::trunc);
+    game.cd_image = path_utf8(game.dir / "disc.iso");
+    analyze(game);
+    write_text(game.dir / "game.txt", "id=" + game.id + "\nelf=" + game.elf + "\ncd_image=" + game.cd_image + "\n");
+    ensure_prepared(game, true);
+    std::cout << "Prepared " << path_utf8(game_executable(game)) << "\n";
+    return game;
+}
+
 Game prepare(const fs::path& input) {
+    {
+        auto extension = path_utf8(input.extension());
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (extension == ".elf") return prepare_elf(input);
+    }
     const auto image = disc_image(input);
     DiscImage disc(image);
     const auto boot = disc.boot_path();
@@ -896,7 +920,7 @@ int run(Game game) {
 }
 
 int usage() {
-    std::cerr << "Usage: ps2n prepare <disc.bin|.cue|.iso>\n"
+    std::cerr << "Usage: ps2n prepare <disc.bin|.cue|.iso|program.elf>\n"
                  "       ps2n use-bios <ROM0> <console-profile> <NVM>\n"
                  "       ps2n prepare-bios <ROM0> <console-profile> <NVM>\n"
                  "       ps2n bios <ROM0> <console-profile> <NVM>\n"

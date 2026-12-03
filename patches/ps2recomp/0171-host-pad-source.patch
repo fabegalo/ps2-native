@@ -1,0 +1,89 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_pad_host.h b/ps2xRuntime/include/runtime/ps2_pad_host.h
+new file mode 100644
+index 0000000..223f43e
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_pad_host.h
+@@ -0,0 +1,19 @@
++#ifndef PS2_PAD_HOST_H
++#define PS2_PAD_HOST_H
++
++#include <cstdint>
++
++// Optional host controller source consulted before the built-in raylib input. The reader fills
++// DualShock 2 state for a port (buttons active-low, sticks RX/RY/LX/LY, the twelve pressure bytes
++// in packet order) and returns false when no host controller is on that port.
++struct PS2HostPadState
++{
++    uint16_t buttons = 0xFFFFu;
++    uint8_t sticks[4] = {0x80, 0x80, 0x80, 0x80};
++    uint8_t pressure[12] = {};
++};
++using PS2HostPadReader = bool (*)(int port, PS2HostPadState &state);
++using PS2HostPadRumble = void (*)(int port, uint8_t small, uint8_t large);
++void ps2SetHostPad(PS2HostPadReader reader, PS2HostPadRumble rumble);
++
++#endif
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 7b6098a..7b6948e 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,4 +1,5 @@
+ #include "runtime/ps2_pad.h"
++#include "runtime/ps2_pad_host.h"
+ #include "ps2_host_backend.h"
+ #include "Kernel/Stubs/Pad.h"
+ #include <cstring>
+@@ -24,6 +25,16 @@ namespace
+     constexpr uint16_t PAD_L1 = 0x0400u;
+     constexpr uint16_t PAD_R2 = 0x0200u;
+     constexpr uint16_t PAD_L2 = 0x0100u;
++    constexpr unsigned kPressureBits[] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
++
++    PS2HostPadReader g_hostReader = nullptr;
++    PS2HostPadRumble g_hostRumble = nullptr;
++}
++
++void ps2SetHostPad(PS2HostPadReader reader, PS2HostPadRumble rumble)
++{
++    g_hostReader = reader;
++    g_hostRumble = rumble;
+ }
+ 
+ bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
+@@ -34,6 +45,18 @@ bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
+     uint16_t btns = 0xFFFFu;
+     uint8_t axes[4] = {kPadStickCenter, kPadStickCenter, kPadStickCenter, kPadStickCenter};
+     const bool overridden = ps2_stubs::getPadOverrideState(btns, axes[2], axes[3], axes[0], axes[1]);
++    PS2HostPadState host;
++    if (!overridden && g_hostReader && g_hostReader(port, host))
++    {
++        std::memset(data, 0, 32);
++        data[0] = 0x01;
++        data[1] = kPadAnalogMarker;
++        data[2] = static_cast<uint8_t>(host.buttons & 0xFF);
++        data[3] = static_cast<uint8_t>(host.buttons >> 8);
++        std::memcpy(data + 4, host.sticks, sizeof host.sticks);
++        std::memcpy(data + 8, host.pressure, sizeof host.pressure);
++        return true;
++    }
+     if (!overridden && port != 0 && !IsGamepadAvailable(port)) return false;
+ 
+     std::memset(data, 0, 32);
+@@ -128,14 +151,15 @@ bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
+ 
+     data[2] = static_cast<uint8_t>(btns & 0xFF);
+     data[3] = static_cast<uint8_t>(btns >> 8);
+-    constexpr unsigned pressureBits[] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
+     for (unsigned i = 0; i < 12; ++i)
+-        data[8 + i] = (btns & (1u << pressureBits[i])) ? 0 : 255;
++        data[8 + i] = (btns & (1u << kPressureBits[i])) ? 0 : 255;
+     return true;
+ }
+ 
+ void PSPadBackend::setRumble(int port, int slot, uint8_t small, uint8_t large)
+ {
++    if (port >= 0 && port < 2 && slot == 0 && g_hostRumble)
++        g_hostRumble(port, small, large);
+     if (port >= 0 && port < 2 && slot == 0 && IsGamepadAvailable(port))
+         SetGamepadVibration(port, large / 255.0f, small ? 1.0f : 0.0f, 0.1f);
+ }

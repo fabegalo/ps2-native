@@ -2291,6 +2291,43 @@
           "ps2xTest/src/code_generator_tests.cpp": "4148e587b849637b77311e7a6297b0efad04e8ac29dc303ceb6b73295b72362d"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0169-vu0-macro-vi-fields.patch",
+        "sha256": "68de41d2a148a20c3422bf7d08b1968cb65255ce7ea3d6d45aef41e4458a3bd7",
+        "base_files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "3c53137677f538b86e31ba7bb7f2a7459d49bf0e605bce000c95aadb8c86d43c",
+          "ps2xTest/src/code_generator_tests.cpp": "4148e587b849637b77311e7a6297b0efad04e8ac29dc303ceb6b73295b72362d"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "c9eb67b7c1bbca10c7a91f6751cb43ee45460097097ec639fdec31e7574729d7",
+          "ps2xTest/src/code_generator_tests.cpp": "91f9f940c79739fa5ee7d69ed3e29a6c03334ff08d4567c5c0765a5ab1e876ef"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0170-iop-sysmem-256-byte-blocks.patch",
+        "sha256": "d390c081a22e38dab3ae2309808f18620d745324252a87e0be45648b918b0dbf",
+        "base_files": {
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "ed307ea6b776006ea534486719aa729fed7f3bc2bc1fa2f3e847c7f4734dadf6"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "d26a6dc96f1834470ad157ce23cc578a8cead72029779f9165ca54044ff5e99c"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0171-host-pad-source.patch",
+        "sha256": "8b412f30ae70a0e4ae3e937495f1269869b13f7e55ac1476b3c9d70bf9287146",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_pad_host.h": "",
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "ec5c02ffcc84ba42b852ced699f3ac3b37f600e68a36a649d7396fba45f2da16"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_pad_host.h": "4c4e5698653fdbae3d7d632e6b7f582de4ba645d6cea0d412484ec6d894e4cd4",
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "97486b75459a31744c0bb71f5fd563a4d9c2cc726cb7aaf3b39e9401c99e87cc"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
@@ -2411,5 +2448,26 @@
       "archive": "out/dependencies/sse2neon.tar.gz",
       "tree_sha256": "92633eefad6b6c43212c62d737abfad192320f8c824036fad77d32396ec3fb77"
     }
-  ]
+  ],
+  "ps2autotests": {
+    "url": "https://codeload.github.com/unknownbrackets/ps2autotests/tar.gz/97469ffbed8631277b94e28d01dabd702aa97ef3",
+    "commit": "97469ffbed8631277b94e28d01dabd702aa97ef3",
+    "sha256": "8a5a903040248101c93328eb6e0ffb1ef100d73eab33d4d3ae4221dc62f73919",
+    "license": "ISC",
+    "files": {
+      "tests/cpu/ee/alu.elf": "b4e9bc2478a10b74d984b748cf4ae183798af1222c8ac5cfa61d2a76aff04dd6",
+      "tests/cpu/ee/alu.expected": "ca8e2f3e76df48f98b2ebc89b4d1181dd5b407e76e6bae642cfec5a933223c76",
+      "tests/cpu/ee/branch.elf": "fbc57e977c550563c1566be4adaf1edd7cbf264f943b7324292be337b98d7144",
+      "tests/cpu/ee/branch.expected": "7f4bb21fc5d7f9b1770c27bda44433d1f489c0bb8f01745ed7ea1cc6346770bc",
+      "tests/cpu/ee/branchdelay.elf": "1c99fe9222f074f9c446703a2c7fe9e38e29acefb32028929cf09eae2005ce3b",
+      "tests/cpu/ee/branchdelay.expected": "384bf461cc28bfaccff88bf5f2dbf19c0a57ae3be133efe0801d997d4ee22a5a",
+      "tests/cpu/ee/lsu.elf": "445125524fb50a27608048fc7ed7c3a6635b951fbc343b351bf7ff1cd2e0b90f",
+      "tests/cpu/ee/lsu.expected": "d93c552adf6d8ce54da9e1525eccbb80e72c83721677742769a20dcf9e0e4175",
+      "tests/cpu/ee/lsudelay.elf": "105c198bfc5c11ecf00a8407b7c3a2439415265da6af64bac500c4691cafd1b6",
+      "tests/cpu/ee/lsudelay.expected": "7677f172943a7848aa13a093650fc44bcf5b6686e5fc58efd85cb034b172e5e5",
+      "tests/cpu/ee/muldiv.elf": "648091382a4ee43d8fe38852a4ff75b04979bb21ca018729e57515da5a835f9c",
+      "tests/cpu/ee/muldiv.expected": "6774818b963c6e65abf9ec287d56eb2c79d90127c97d3c60c3023cad8ddbb38e",
+      "LICENSE.md": "46d9b612667d324da59b8a7bb0adf3be40f6a3eff68ade1b246d667181564edf"
+    }
+  }
 }

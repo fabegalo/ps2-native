@@ -9,6 +9,7 @@
 #include "parallel_gs.h"
 #include "pcsx2_gs_dump.h"
 #include "pad_test_input.h"
+#include "sdl_pad.h"
 #include "runtime/host_devices.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ee_missing_code.h"
@@ -503,6 +504,10 @@ int run_game(int argc, char** argv) {
         } else if (std::getenv("PS2N_PERF_TRACE")) {
             diagnostics = std::jthread([&](std::stop_token stop) { trace_progress(runtime, stop); });
         }
+        struct SdlPad {
+            SdlPad() { ps2native::host::startSdlPad(); }
+            ~SdlPad() { ps2native::host::stopSdlPad(); }
+        } sdlPad;
         std::jthread padInput;
         if (const char* inputPath = std::getenv("PS2N_TEST_PAD_INPUT")) {
             if (!*inputPath) throw std::runtime_error("PS2N_TEST_PAD_INPUT requires a file path");
