@@ -1,65 +1,85 @@
 <div align="center">
 
-<img src="docs/assets/ps2-native-banner.webp" alt="ps2-native â€” banner de recompilaÃ§Ã£o nativa do PlayStation 2" width="100%" />
+<img src="docs/assets/ps2-native-banner.webp" alt="ps2-native — banner de recompilação nativa do PlayStation 2" width="100%" />
 
 # ps2-native
 
-**Projeto aberto de pesquisa para executar software original do PlayStation 2 por recompilaÃ§Ã£o nativa antecipada (AOT).**
+**Projeto aberto de pesquisa para executar software original do PlayStation 2 por recompilação nativa antecipada (AOT).**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/fabegalo/ps2-native/build.yml?branch=main&label=CI)](https://github.com/fabegalo/ps2-native/actions/workflows/build.yml)
 [![Experimental](https://img.shields.io/badge/estado-experimental-orange)](STATUS.md)
-[![LicenÃ§a](https://img.shields.io/badge/licen%C3%A7a-BSD--3--Clause%20%2B%20GPL--3.0-blue)](docs/LICENSE-DECISION.md)
+[![Licença](https://img.shields.io/badge/licen%C3%A7a-BSD--3--Clause%20%2B%20GPL--3.0-blue)](docs/LICENSE-DECISION.md)
 
-[English](README.md) Â· [PortuguÃªs (Brasil)](README.pt-BR.md) Â· [Estado atual](STATUS.md) Â· [DocumentaÃ§Ã£o](docs/README.md) Â· [Como contribuir](CONTRIBUTING.md)
+[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Estado atual](STATUS.md) · [Documentação](docs/README.md) · [Como contribuir](CONTRIBUTING.md)
 
 </div>
 
-> **Software experimental de pesquisa, nÃ£o um launcher de PS2 jogÃ¡vel.** O projeto analisa e recompila um subconjunto verificado de cÃ³digo do PS2 e executa parte do firmware original num runtime AOT/nativo offline que recusa explicitamente traduÃ§Ãµes ausentes. Ainda **nÃ£o** completa o boot do Browser original nem executa jogos comerciais. CI aprovada nÃ£o comprova jogabilidade ou compatibilidade funcional em cada plataforma.
+> **Experimental, mas já roda jogos comerciais.** God of War, Shadow of the Colossus e Super Bust-A-Move iniciam a partir do disco do próprio usuário, são recompilados antecipadamente e rodam de forma nativa, com imagem, som e controle. A compatibilidade ainda é restrita, a velocidade varia por cena e nada aqui é um lançamento. CI aprovada não comprova jogabilidade em cada plataforma.
 
-## O que Ã© o ps2-native?
+## O que é o ps2-native?
 
-O objetivo Ã© executar a **BIOS/interface e os jogos originais do PlayStation 2** em computadores modernos, seguindo o modelo do x360-native: cÃ³digo original traduzido estaticamente (**AOT**) e serviÃ§os de sistema implementados por **HLE nativo**. InstruÃ§Ãµes de EE/R5900, IOP/R3000A e VU0/VU1 que executarem devem estar compiladas para o host. GS, DMA, SPU2, controles, memÃ³ria e temporizaÃ§Ã£o continuam necessÃ¡rios no runtime compartilhado.
+O objetivo é executar os **jogos e a BIOS/Browser originais do PlayStation 2** em computadores modernos, seguindo o modelo do x360-native: o código do jogo é traduzido estaticamente (**AOT**) para código nativo e o resto do console vem de um runtime compartilhado com serviços HLE nativos. Cada jogo passa pelo mesmo fluxo genérico (**Importar → Preparar → Jogar**), não por um port individual: quando um título novo falha, a correção vai para o componente compartilhado.
 
-Interpretadores sÃ£o restritos a binÃ¡rios de validaÃ§Ã£o, fora dos executÃ¡veis de produÃ§Ã£o. MÃ³dulos dinÃ¢micos exigem preparaÃ§Ã£o AOT offline; HLE pode fornecer serviÃ§os de BIOS/kernel e IOP sem interpretar instruÃ§Ãµes. Isso nÃ£o autoriza recriar as telas da BIOS ou ignorar efeitos convidados. Esta Ã© a polÃ­tica de execuÃ§Ã£o exigida; nÃ£o Ã© uma afirmaÃ§Ã£o de implementaÃ§Ã£o completa ou gameplay validado.
+## O que já roda
 
-O **Browser original do PlayStation 2** e as telas de configuraÃ§Ã£o do sistema sÃ£o alvos prÃ³prios. O launcher desktop de gerenciamento oferece **Importar â†’ Preparar â†’ Jogar** por mÃ³dulos nativos verificados, usando a toolchain local configurada. TraduÃ§Ãµes e serviÃ§os ausentes param explicitamente; o launcher nÃ£o substitui os menus da Sony por imitaÃ§Ãµes.
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/god-of-war-title.png" alt="Tela de título do God of War rodando nativamente" /></td>
+<td width="50%"><img src="docs/assets/screens/god-of-war-intro.png" alt="Abertura do God of War rodando nativamente" /></td>
+</tr>
+<tr>
+<td><b>God of War</b> (SCUS-97399): menu, abertura e a fase do navio jogáveis; perto de 60 VBlank/s na maior parte das cenas numa RTX 4070.</td>
+<td>A abertura, renderizada pelo paraLLEl-GS com a VU1 no microVU do PCSX2.</td>
+</tr>
+<tr>
+<td><img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Gameplay do Shadow of the Colossus rodando nativamente" /></td>
+<td><img src="docs/assets/screens/super-bust-a-move.png" alt="Gameplay do Super Bust-A-Move rodando nativamente" /></td>
+</tr>
+<tr>
+<td><b>Shadow of the Colossus</b> (SCUS-97472): chega ao gameplay, inclusive com os módulos que o próprio jogo liga; as correções das macros do VU0 acabaram com os artefatos.</td>
+<td><b>Super Bust-A-Move</b> (SLUS-20115): título, menus e partidas em velocidade total.</td>
+</tr>
+</table>
+
+As imagens vêm dos executáveis nativos que o `ps2n` gera a partir dos discos do próprio usuário (Windows x64, modo Fidelity). Jogos, firmware e traduções geradas nunca são distribuídos.
 
 ## Estado atual
 
-| Subsistema | Demonstrado | Ainda falta |
+| Subsistema | Hoje | Ainda falta |
 |---|---|---|
-| **AOT nativo** | AnÃ¡lise ELF32/MIPS validada, descoberta conservadora de fluxo, geraÃ§Ã£o de C++ e testes sintÃ©ticos de ponta a ponta | TraduÃ§Ã£o abrangente de jogos comerciais e cÃ³digo dinÃ¢mico |
-| **Emotion Engine** | SemÃ¢ntica parcial R5900, memÃ³ria/TLB, boot de hardware e execuÃ§Ã£o AOT/nativa offline | CPU completa, temporizaÃ§Ã£o e exceÃ§Ãµes precisas |
-| **IOP e firmware** | Boot parcial R3000A, registradores de hardware, NVM externa, flags SIF e VBLANK | Boot completo da BIOS/Browser, interrupÃ§Ãµes, DMA SIF e serviÃ§os restantes |
-| **GrÃ¡ficos** | Controle GS/GIF, temporizaÃ§Ã£o e um caminho limitado de pacotes GIF PATH3 | RenderizaÃ§Ã£o de framebuffer, GS/VU/VIF completos e grÃ¡ficos de jogos |
-| **Jogos e experiÃªncia** | Biblioteca desktop, preparaÃ§Ã£o de mÃ³dulos nativos, ferramentas tÃ©cnicas e fixtures sintÃ©ticos | Jogos jogÃ¡veis, instaladores e Releases pÃºblicas |
+| **EE (R5900)** | Recompilação estática pelo [PS2Recomp](https://github.com/ran-j/PS2Recomp) com ~170 patches versionados; código que o jogo carrega ou religa é capturado e preparado como módulo nativo | Cobrir mais jogos; saída dos ps2autotests para ELF iniciado sem disco |
+| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; VU1 no microVU do PCSX2 (x86-64), opcionalmente em thread própria (`PS2N_VU1_THREAD=1`, recomendado), com o interpretador do PCSX2 nas demais plataformas | Caminho nativo da VU1 no ARM64 |
+| **Gráficos** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) em Vulkan (modos Fidelity e Enhanced), GS em thread própria, PATH1/2/3 e vídeo IPU | D3D12/Metal; ajuste de velocidade por cena |
+| **IOP, som e dispositivos** | ps2xIOP com HLE e módulos originais do disco, SPU2 do PCSX2 a 48 kHz, CDVD/DVD-9, memory cards compartilhados, IPU | Mais serviços do IOP; certificar áudio e saves |
+| **Controle** | DualShock 2 pelo SDL3 (botões, analógicos, pressão, vibração, conectar com o jogo aberto), teclado como reserva | Remapeamento no launcher |
+| **BIOS / Browser** | OSDSYS original preparado e iniciado no mesmo runtime | Completar o boot do Browser e o ciclo sistema → jogo → sistema |
 
-**O registro atualizado e baseado em evidÃªncias fica em [STATUS.md](STATUS.md).** Ele separa execuÃ§Ãµes de firmware real, hipÃ³teses de diagnÃ³stico, resultados da CI e funcionalidades ausentes. Os detalhes de cada marco ficam nos [relatÃ³rios tÃ©cnicos](docs/README.md), sem serem copiados para este README a cada mudanÃ§a.
+**O registro atualizado e baseado em evidências fica em [STATUS.md](STATUS.md)**; o trabalho ativo está na [próxima tarefa](docs/NEXT-TASK.md).
 
 ## Como funciona
 
-1. Carregar e validar firmware fornecido pelo usuÃ¡rio ou um executÃ¡vel MIPS obtido legalmente. Isolar cada revisÃ£o/regiÃ£o de BIOS e seus recursos correspondentes.
-2. Analisar cÃ³digo comprovadamente alcanÃ§Ã¡vel e gerar blocos AOT em C++20 somente com semÃ¢ntica suportada.
-3. Executar os artefatos AOT preparados com os serviÃ§os HLE nativos necessÃ¡rios. CÃ³digo ausente exige preparaÃ§Ã£o offline e diagnÃ³stico preciso; nÃ£o hÃ¡ fallback interpretado permitido no produto.
-4. Melhorar a fidelidade ao hardware com evidÃªncias tÃ©cnicas, testes sintÃ©ticos reproduzÃ­veis e observaÃ§Ãµes documentadas de execuÃ§Ãµes de firmware real. OperaÃ§Ãµes nÃ£o implementadas nunca devem retornar sucesso silencioso.
+1. `ps2n prepare` lê um disco obtido legalmente, confere a revisão da BIOS/NVM, extrai o ELF de boot e os módulos que conseguir achar e analisa o código alcançável.
+2. O PS2Recomp traduz o código EE para C++20; os patches do projeto e a análise genérica cobrem delay slots, tabelas de salto, módulos relocáveis e instruções macro do VU0.
+3. O código gerado vira um executável nativo por jogo, ligado ao runtime compartilhado (HLE de kernel/IOP, GS, VU1, SPU2, IPU, dispositivos).
+4. Durante o jogo, código que o primeiro build não viu é reportado, vira ponto de entrada e é recompilado automaticamente. Nada é pulado em silêncio.
 
-**Performance-first, correctness-preserving:** otimizar recompilador, CPU, memÃ³ria e grÃ¡ficos preservando o comportamento do console. Um futuro modo grÃ¡fico aprimorado deverÃ¡ preservar lÃ³gica, fÃ­sica e sincronizaÃ§Ã£o dos jogos.
+**Desempenho primeiro, sem perder fidelidade:** otimizar o gargalo medido sem remover efeitos nem mudar lógica, física ou temporização.
 
 ## Compilar e testar
 
-Requisitos: **CMake 3.21+**, **compilador C++20** e **Ninja** (ou gerador nativo compatÃ­vel). NÃ£o hÃ¡ SDK externo obrigatÃ³rio nem exigÃªncia de instruÃ§Ãµes AVX.
+Requisitos: **CMake 3.21+**, **compilador C++20** e **Ninja** (ou gerador nativo compatível). Não há SDK externo obrigatório nem exigência de instruções AVX.
 
 ```sh
 git submodule update --init external/ps2recomp
 pwsh scripts/apply-sdk-patches.ps1
-cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF
+cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
 cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
 
-No Windows, tambÃ©m Ã© possÃ­vel usar o gerador Visual Studio do CMake; em builds com vÃ¡rias configuraÃ§Ãµes, usar `--config Release` para compilar e testar.
+No Windows, também é possível usar o gerador Visual Studio do CMake; em builds com várias configurações, usar `--config Release` para compilar e testar.
 
-O GitHub Actions compila e testa **Windows x86-64/ARM64, Linux x86-64/ARM64 (incluindo a arquitetura do Steam Deck) e macOS Intel/Apple Silicon**. Compilar nos seis alvos nÃ£o comprova que os jogos de PS2 funcionam neles.
+O GitHub Actions compila e testa **Windows x86-64/ARM64, Linux x86-64/ARM64 (incluindo a arquitetura do Steam Deck) e macOS Intel/Apple Silicon**. Compilar nos seis alvos não comprova que os jogos de PS2 funcionam neles.
 
 ### Ferramentas de desenvolvimento
 
@@ -70,22 +90,22 @@ A execução usa o submódulo fixado do [PS2Recomp](https://github.com/ran-j/PS2
 ./out/build/ps2n play seu-disco.cue
 ```
 
-`ps2n play` mantém cada jogo preparado em `out/build/games/<id>` e recompila automaticamente quando o runtime reporta um entry point ausente. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
+Defina `PS2N_VU1_THREAD=1` antes do `ps2n play` para rodar VIF1/VU1 e a saída do GS em thread própria; é a configuração das imagens acima. `ps2n play` mantém cada jogo preparado em `out/build/games/<id>` e recompila automaticamente quando o runtime reporta um entry point ausente. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
 
 Caminho experimental de firmware: `ps2n prepare-bios <ROM0> <perfil-do-console> <NVM>` prepara o ELF OSDSYS original, validando revisão/perfil/NVM; `ps2n bios` com os mesmos argumentos também o inicia. Para payloads compactados suportados, a primeira execução captura e verifica a saída do loader original, prepara o módulo OSDSYS descompactado por hash e o relança automaticamente; as seguintes o reutilizam. A revisão validada entra no programa principal original, no mesmo runtime, e aguarda a conclusão do reinício IOP; isso ainda **não** completa o boot do Browser. Os originais permanecem somente para leitura.
 
 Selecione o firmware do console para os jogos com `ps2n use-bios <ROM0> <perfil-do-console> <NVM>`; o launcher passa o BIOS/perfil/NVM selecionado ao preparo e ao Play. Os jogos compartilham os cartões em `console/mc0` e `console/mc1` dentro de `PS2N_DATA_DIR` (por padrão, ao lado do diretório de jogos da CLI); `PS2N_CONSOLE_STATE_ROOT` substitui esse local. Cada cartão usa uma imagem `.ps2n-card.raw` comum aos serviços de arquivos e ao SIO2. Pastas de saves existentes são importadas no primeiro uso e preservadas. Um cartão antigo por jogo com conteúdo exige migração explícita antes de trocar a raiz; ele nunca é mesclado ou excluído silenciosamente. A integração do SECRMAN original permanece experimental e ainda não comprova autenticação do cartão nem gameplay.
 
-ROM0, ROM1/ROM2, NVM, jogos e traduÃ§Ãµes proprietÃ¡rias geradas **nÃ£o sÃ£o fornecidos**. Mantenha esses arquivos localmente e nÃ£o os publique no repositÃ³rio. A correspondÃªncia BIOS/NVM deve ser validada, nÃ£o presumida pelo nome.
+ROM0, ROM1/ROM2, NVM, jogos e traduções proprietárias geradas **não são fornecidos**. Mantenha esses arquivos localmente e não os publique no repositório. A correspondência BIOS/NVM deve ser validada, não presumida pelo nome.
 
 ## Roadmap
 
-A direÃ§Ã£o Ã© **AOT genÃ©rico de EE/IOP/VU + serviÃ§os HLE nativos â†’ BIOS/Browser original e jogos, com GS/DMA/SPU2, controles e temporizaÃ§Ã£o fiÃ©is â†’ launcher multiplataforma e velocidade original medida**. BIOS e jogos sÃ£o alvos obrigatÃ³rios; concluir o boot de hardware nÃ£o Ã© prÃ©-requisito para avanÃ§ar no caminho de um jogo. Isso nÃ£o Ã© uma promessa de compatibilidade nem um cronograma de lanÃ§amento. Acompanhe a [prÃ³xima tarefa de engenharia](docs/NEXT-TASK.md) para o trabalho ativo.
+A direção é **AOT genérico de EE/IOP/VU + serviços HLE nativos → BIOS/Browser original e jogos, com GS/DMA/SPU2, controles e temporização fiéis → launcher multiplataforma e velocidade original medida**. BIOS e jogos são alvos obrigatórios; concluir o boot de hardware não é pré-requisito para avançar no caminho de um jogo. Isso não é uma promessa de compatibilidade nem um cronograma de lançamento. Acompanhe a [próxima tarefa de engenharia](docs/NEXT-TASK.md) para o trabalho ativo.
 
-## ContribuiÃ§Ã£o e documentaÃ§Ã£o
+## Contribuição e documentação
 
-ContribuiÃ§Ãµes devem incluir testes focados e evidÃªncias, manter um nÃºcleo Ãºnico em C++20 para todas as plataformas e evitar hacks por jogo, fallbacks silenciosos e cÃ³pias desnecessÃ¡rias. Consulte [CONTRIBUTING.md](CONTRIBUTING.md), [arquitetura](docs/ARCHITECTURE.md), [documentaÃ§Ã£o tÃ©cnica](docs/README.md) e [status](STATUS.md).
+Contribuições devem incluir testes focados e evidências, manter um núcleo único em C++20 para todas as plataformas e evitar hacks por jogo, fallbacks silenciosos e cópias desnecessárias. Consulte [CONTRIBUTING.md](CONTRIBUTING.md), [arquitetura](docs/ARCHITECTURE.md), [documentação técnica](docs/README.md) e [status](STATUS.md).
 
-## LicenÃ§a
+## Licença
 
-O cÃ³digo original conserva **[BSD-3-Clause](LICENSE)**. O [kernel HLE compilado diretamente do PS2Recomp](licenses/PS2Recomp/NOTICE) usa **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; binÃ¡rios combinados devem cumprir a GPL-3.0, incluindo o cÃ³digo-fonte correspondente. PCSX2 continua como referÃªncia de comportamento. Firmware, jogos, NVM especÃ­fica de aparelho e traduÃ§Ãµes proprietÃ¡rias nÃ£o estÃ£o incluÃ­dos. Veja as [decisÃµes de licenciamento](docs/LICENSE-DECISION.md).
+O código original conserva **[BSD-3-Clause](LICENSE)**. O [kernel HLE compilado diretamente do PS2Recomp](licenses/PS2Recomp/NOTICE) usa **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; binários combinados devem cumprir a GPL-3.0, incluindo o código-fonte correspondente. Os componentes SPU2 e microVU do PCSX2 compilados nos jogos também são GPL-3.0. Firmware, jogos, NVM específica de aparelho e traduções proprietárias não estão incluídos. Veja as [decisões de licenciamento](docs/LICENSE-DECISION.md).

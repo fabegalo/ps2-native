@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/ps2-native-banner.webp" alt="ps2-native â€” PlayStation 2 native recompilation banner" width="100%" />
+<img src="docs/assets/ps2-native-banner.webp" alt="ps2-native — PlayStation 2 native recompilation banner" width="100%" />
 
 # ps2-native
 
@@ -10,40 +10,60 @@
 [![Experimental](https://img.shields.io/badge/status-experimental-orange)](STATUS.md)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause%20%2B%20GPL--3.0-blue)](docs/LICENSE-DECISION.md)
 
-[English](README.md) Â· [PortuguÃªs (Brasil)](README.pt-BR.md) Â· [Current status](STATUS.md) Â· [Documentation](docs/README.md) Â· [Contributing](CONTRIBUTING.md)
+[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Current status](STATUS.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
-> **Experimental research software, not a playable PS2 launcher.** The project can analyze and recompile a verified subset of PS2 code and execute part of original firmware using an offline AOT/native runtime that explicitly refuses missing translations. It does **not** complete the original Browser boot or run commercial games. Passing CI does not prove gameplay or platform-level runtime compatibility.
+> **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow, speed varies by scene and nothing here is a release. Passing CI does not prove gameplay on every platform.
 
 ## What is ps2-native?
 
-The goal is to execute the **original PlayStation 2 BIOS/interface and games** on modern computers, following the x360-native model: original code translated statically (**AOT**) and system services implemented through **native HLE**. Executed EE/R5900, IOP/R3000A and VU0/VU1 instructions must be compiled for the host. GS, DMA, SPU2, controls, memory and timing remain necessary in the shared runtime.
+The goal is to run the **original PlayStation 2 games and BIOS/Browser** on modern computers, following the x360-native model: the game's code is translated statically (**AOT**) into native code, and the rest of the console is provided by a shared runtime with native HLE services. Each game is one generic pipeline (**Import → Prepare → Play**), not a per-game port: when a new title fails, the fix goes into the shared component.
 
-Interpreters are restricted to validation binaries, outside production executables. Dynamic modules require offline AOT preparation; HLE may supply BIOS/kernel and IOP services without interpreting instructions. This does not authorize fabricated BIOS screens or omitted guest effects. This is the required execution policy, not a claim of complete implementation or validated gameplay.
+## What runs today
 
-The **original PlayStation 2 Browser** and system configuration screens are targets in their own right. The desktop management launcher provides **Import â†’ Prepare â†’ Play** through verified native modules, using the configured local toolchain. Missing translations and services stop explicitly; the launcher does not replace Sony's menus with imitations.
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screens/god-of-war-title.png" alt="God of War title screen running natively" /></td>
+<td width="50%"><img src="docs/assets/screens/god-of-war-intro.png" alt="God of War opening cinematic running natively" /></td>
+</tr>
+<tr>
+<td><b>God of War</b> (SCUS-97399): menu, opening and the ship level playable; close to 60 VBlank/s in most scenes on an RTX 4070.</td>
+<td>The opening cinematic, rendered by paraLLEl-GS with VU1 on the PCSX2 microVU.</td>
+</tr>
+<tr>
+<td><img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Shadow of the Colossus gameplay running natively" /></td>
+<td><img src="docs/assets/screens/super-bust-a-move.png" alt="Super Bust-A-Move gameplay running natively" /></td>
+</tr>
+<tr>
+<td><b>Shadow of the Colossus</b> (SCUS-97472): reaches gameplay, including the overlay modules the game links itself; VU0 macro fixes removed the rendering artifacts.</td>
+<td><b>Super Bust-A-Move</b> (SLUS-20115): title, menus and matches at full speed.</td>
+</tr>
+</table>
+
+Screenshots are from the native executables built by `ps2n` from the user's own discs (Windows x64, Fidelity mode). Games, firmware and generated translations are never distributed.
 
 ## Current status
 
-| Subsystem | Demonstrated | Still missing |
+| Subsystem | Today | Still missing |
 |---|---|---|
-| **Native AOT** | Validated ELF32/MIPS analysis, conservative control-flow discovery, generated C++ and synthetic end-to-end execution | Broad commercial-game translation and dynamic-code coverage |
-| **Emotion Engine** | Partial R5900 semantics, memory/TLB, hardware boot and offline AOT/native execution | Full CPU behavior, precise timing and exceptions |
-| **IOP and firmware** | Partial R3000A boot, hardware registers, external NVM support, SIF flags and VBLANK | Complete BIOS/Browser boot, full interrupts, SIF DMA and peripheral services |
-| **Graphics** | GS/GIF control registers, timing and a limited GIF PATH3 packet path | Framebuffer rendering, full GS/VU/VIF and game graphics |
-| **Games and user experience** | Desktop library, native-module preparation, developer tools and synthetic fixtures | Playable games, installers and public releases |
+| **EE (R5900)** | [PS2Recomp](https://github.com/ran-j/PS2Recomp) static recompilation with ~170 versioned patches; code the game loads or relinks itself is captured and prepared as native modules | Wider game coverage; ps2autotests output for ELFs started without a disc |
+| **VU0 / VU1** | VU0 macro mode translated with the EE; VU1 on the PCSX2 microVU (x86-64), optionally on its own thread (`PS2N_VU1_THREAD=1`, recommended), with the PCSX2 interpreter elsewhere | VU1 native path for ARM64 |
+| **Graphics** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) on Vulkan (Fidelity and Enhanced modes), GS on its own thread, PATH1/2/3 and IPU video | D3D12/Metal; per-scene speed tuning |
+| **IOP, sound and devices** | ps2xIOP with HLE and original disc modules, PCSX2 SPU2 at 48 kHz, CDVD/DVD-9, shared memory cards, IPU | More IOP services; audio and save certification |
+| **Input** | DualShock 2 through SDL3 (buttons, sticks, analog pressure, rumble, hotplug), keyboard fallback | Remapping in the launcher |
+| **BIOS / Browser** | Original OSDSYS prepared and started in the same runtime | Completing Browser boot and the system → game → system cycle |
 
-**The maintained, evidence-based record is [STATUS.md](STATUS.md).** It distinguishes real firmware runs, diagnostic assumptions, CI results and missing functionality. Milestone-specific findings remain in [technical reports](docs/README.md); they are not copied into this README after every change.
+**The maintained, evidence-based record is [STATUS.md](STATUS.md)**; active work is in [the next engineering task](docs/NEXT-TASK.md).
 
 ## How it works
 
-1. Load and validate user-supplied firmware or a legally obtained MIPS executable. Keep each BIOS revision, region and its matching resources isolated.
-2. Analyze provably reachable code and emit C++20 AOT blocks for instructions with supported semantics.
-3. Execute prepared AOT artifacts with the necessary native HLE services. Missing code requires offline preparation and a precise diagnostic; interpreter fallback is not permitted in the product.
-4. Improve hardware fidelity using technical evidence, reproducible synthetic tests and documented real-firmware observations. Unsupported operations must not silently succeed.
+1. `ps2n prepare` reads a legally obtained disc, verifies the BIOS/NVM revision, extracts the boot ELF and the overlay modules it can find, and analyzes reachable code.
+2. PS2Recomp translates the EE code to C++20; the project's patches and generic analysis cover delay slots, jump tables, relocatable modules and VU0 macro instructions.
+3. The generated code is compiled into one native executable per game, linked with the shared runtime (kernel/IOP HLE, GS, VU1, SPU2, IPU, devices).
+4. While playing, code the first build did not see is reported, added as an entry point and recompiled automatically. Nothing is silently skipped.
 
-**Performance-first, correctness-preserving:** optimize the recompilation, CPU, memory and graphics paths without sacrificing console behavior. Any future enhanced rendering mode must preserve game logic, physics and synchronization.
+**Performance-first, correctness-preserving:** optimize the measured bottleneck without dropping effects or changing game logic, physics or timing.
 
 ## Build and test
 
@@ -52,7 +72,7 @@ Requirements: **CMake 3.21+**, a **C++20 compiler** and **Ninja** (or a supporte
 ```sh
 git submodule update --init external/ps2recomp
 pwsh scripts/apply-sdk-patches.ps1
-cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF
+cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
 cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
@@ -70,7 +90,7 @@ Execution uses the pinned [PS2Recomp](https://github.com/ran-j/PS2Recomp) submod
 ./out/build/ps2n play your-disc.cue
 ```
 
-`ps2n play` keeps each prepared game under `out/build/games/<id>` and recompiles automatically when the runtime reports a missing entry point. The first preparation takes several minutes; compatibility depends on PS2Recomp and on the game.
+Set `PS2N_VU1_THREAD=1` before `ps2n play` to run VIF1/VU1 and GS output on their own thread; it is the configuration used for the screenshots above. `ps2n play` keeps each prepared game under `out/build/games/<id>` and recompiles automatically when the runtime reports a missing entry point. The first preparation takes several minutes; compatibility depends on PS2Recomp and on the game.
 
 Experimental firmware path: `ps2n prepare-bios <ROM0> <console-profile> <NVM>` prepares the original OSDSYS ELF with revision/profile/NVM checks; `ps2n bios` with the same arguments also starts it. For supported packed payloads, the first run captures and verifies the original loader output, prepares the decompressed OSDSYS module by content hash, and relaunches automatically; later runs reuse it. The verified revision enters its original main program in the same runtime and waits for IOP reboot completion; it still does **not** complete Browser boot. Originals remain read-only.
 
@@ -80,7 +100,7 @@ The user's original ROM0, ROM1/ROM2, NVM, games and generated proprietary transl
 
 ## Roadmap
 
-The direction is **generic EE/IOP/VU AOT + native HLE services â†’ original BIOS/Browser and games, with faithful GS/DMA/SPU2, controls and timing â†’ cross-platform launcher and measured original speed**. BIOS and games are required targets; completing hardware boot is not a prerequisite for progress on a game path. This is a technical direction, not a release schedule or a compatibility promise. Follow [the next engineering task](docs/NEXT-TASK.md) for active work.
+The direction is **generic EE/IOP/VU AOT + native HLE services → original BIOS/Browser and games, with faithful GS/DMA/SPU2, controls and timing → cross-platform launcher and measured original speed**. BIOS and games are required targets; completing hardware boot is not a prerequisite for progress on a game path. This is a technical direction, not a release schedule or a compatibility promise. Follow [the next engineering task](docs/NEXT-TASK.md) for active work.
 
 ## Contributing and documentation
 
@@ -88,4 +108,4 @@ Contributions should include focused tests and evidence, keep a shared C++20 cor
 
 ## License
 
-Original ps2-native code retains **[BSD-3-Clause](LICENSE)**. The directly compiled [PS2Recomp HLE kernel](licenses/PS2Recomp/NOTICE) is **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; combined binaries must comply with GPL-3.0, including corresponding source. PCSX2 remains a behavioral reference. Firmware, games, device-specific NVM and proprietary translated code are not included. See [licensing decisions](docs/LICENSE-DECISION.md).
+Original ps2-native code retains **[BSD-3-Clause](LICENSE)**. The directly compiled [PS2Recomp HLE kernel](licenses/PS2Recomp/NOTICE) is **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; combined binaries must comply with GPL-3.0, including corresponding source. The PCSX2 SPU2 and microVU components compiled into the games are GPL-3.0 as well. Firmware, games, device-specific NVM and proprietary translated code are not included. See [licensing decisions](docs/LICENSE-DECISION.md).
