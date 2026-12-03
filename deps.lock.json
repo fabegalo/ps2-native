@@ -2263,6 +2263,34 @@
           "ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp": "1ddca01c2884b26c4c81a2f7d846cf1128bae2176d19fb42b31c85801f46e9d5"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0166-vu0-random-register.patch",
+        "sha256": "99de950ded21739697079b28438d2415afea7100eb44fd9674aa26ece29cf089",
+        "base_files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "f9dc6204089b5447d6b9c21e275a5bcbfc65ca677c6783903ecc20604b47e640",
+          "ps2xTest/src/code_generator_tests.cpp": "d051a7893221a3f3b6a1d2c396e792996285ef25727c354ae54231b6a791fcc4"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "be9c18b584ed67014e6fb038628d771f3f8ed0727cd357afc05687a85efc33fd",
+          "ps2xTest/src/code_generator_tests.cpp": "5331052adb28b9c32c7300229fa8ecd593daf38c035677ff71a0a490e406788d"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0168-vu0-macro-memory-and-clip.patch",
+        "sha256": "b30399ee6e70b91eca949c2cf7ee8b89b4e3de19217be95a3aa9d8da3440775b",
+        "base_files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "be9c18b584ed67014e6fb038628d771f3f8ed0727cd357afc05687a85efc33fd",
+          "ps2xRecomp/src/lib/vu_translator.cpp": "d0a9ced0d2cfd19ce6038ae32d41dd6bba795b9ef830daa2669f5dafd2e5191f",
+          "ps2xTest/src/code_generator_tests.cpp": "5331052adb28b9c32c7300229fa8ecd593daf38c035677ff71a0a490e406788d"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/vu_translation_helpers.cpp": "3c53137677f538b86e31ba7bb7f2a7459d49bf0e605bce000c95aadb8c86d43c",
+          "ps2xRecomp/src/lib/vu_translator.cpp": "05e84588834bc7724643e00580b48b751cdcd2da8a7b5e3dfe614b88a8b2d8dd",
+          "ps2xTest/src/code_generator_tests.cpp": "4148e587b849637b77311e7a6297b0efad04e8ac29dc303ceb6b73295b72362d"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

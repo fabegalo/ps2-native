@@ -225,7 +225,10 @@ public:
         info.dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
         info.dst_access = VK_ACCESS_2_TRANSFER_READ_BIT;
         info.high_resolution_scanout = enhanced_;
-        info.force_progressive = enhanced_;
+        // A frame-mode interlaced game (INT=1, FFMD=0) draws every line each frame; scanning out half of
+        // them per field combs on motion, and two circuits blended over one buffer are field-blur filters.
+        info.force_progressive = true;
+        info.anti_blur = true;
         auto scanout = gpu_.vsync(info);
         PresentationFrame frame;
         if (scanout.image) {
