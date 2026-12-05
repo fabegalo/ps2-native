@@ -1,0 +1,27 @@
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+@@ -2,6 +2,7 @@
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
+ #include <algorithm>
++#include <cstdio>
+ #include <memory>
+ #include <mutex>
+ #include <stdexcept>
+@@ -79,8 +80,14 @@
+     const auto address = IopMemory::physicalAddress(cpu.pc);
+     const auto* entry = find(address);
+     if (!entry || !entry->execute) return std::nullopt;
+-    if (memory.read32(address) != entry->instruction)
+-        throw std::runtime_error("IOP AOT code changed; offline preparation required");
++    const auto word = memory.read32(address);
++    if (word != entry->instruction) {
++        char message[256];
++        std::snprintf(message, sizeof(message),
++            "IOP AOT code changed: pc=0x%08x base=0x%08x source=0x%08x expected=0x%08x actual=0x%08x; offline preparation required",
++            cpu.pc, entry->base, entry->source, entry->instruction, word);
++        throw std::runtime_error(message);
++    }
+     return entry->execute(cpu, memory, entry->base);
+ }
+ 

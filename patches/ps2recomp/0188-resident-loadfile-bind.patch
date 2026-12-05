@@ -1,0 +1,100 @@
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -145,21 +145,22 @@
+         bool bootActive = false, bootModulePending = false;
+         bool cdvdfsvRequested = false;
+         bool fileioRequested = false;
+-
+-        // FILEIO is resident in the ROM: ps2sdk fio/printf in a program that never reboots the IOP binds
+-        // it directly, and the original server answers through IOMAN.
+-        void ensureRomFileio()
+-        {
+-            fileioRequested = true;
++        bool loadfileRequested = false;
++
++        // Disc/ELF startup can bind ROM-resident services without performing a complete IOP boot.
++        void ensureRomService(std::string_view module, bool& requested)
++        {
++            requested = true;
++            const std::string path = "rom0:" + std::string(module);
+             try
+             {
+-                const ModuleLoadResult loaded = emulator.loadModule("rom0:FILEIO", nullptr, 0);
++                const ModuleLoadResult loaded = emulator.loadModule(path, nullptr, 0);
+                 host.log(loaded.moduleId > 0 ? LogLevel::Info : LogLevel::Warning,
+-                         "[IOP] rom0:FILEIO for EE fileio bind, module id=" + std::to_string(loaded.moduleId));
++                         "[IOP] " + path + " for EE resident bind, module id=" + std::to_string(loaded.moduleId));
+             }
+             catch (const std::exception &error)
+             {
+-                host.log(LogLevel::Warning, std::string("[IOP] rom0:FILEIO unavailable: ") + error.what());
++                host.log(LogLevel::Warning, "[IOP] " + path + " unavailable: " + error.what());
+             }
+         }
+         std::string bootError;
+@@ -180,6 +181,7 @@
+         m_impl->bootIndex = 0;
+         m_impl->bootActive = m_impl->bootModulePending = false;
+         m_impl->bootError.clear();
++        m_impl->fileioRequested = m_impl->loadfileRequested = m_impl->cdvdfsvRequested = false;
+         m_impl->moduleManager.reset();
+         m_impl->loadOutcomes.clear();
+         m_impl->loggedLoadPaths.clear();
+@@ -296,23 +298,13 @@
+         // code the game loads itself runs natively and binds these SIDs; load the original server once.
+         if (sid == 0x80000001u && !m_impl->fileioRequested)
+         {
+-            m_impl->ensureRomFileio();
++            m_impl->ensureRomService("FILEIO", m_impl->fileioRequested);
+             return m_impl->emulator.hasRpcServer(sid);
+         }
++        if (sid == 0x80000006u && !m_impl->loadfileRequested)
++            m_impl->ensureRomService("LOADFILE", m_impl->loadfileRequested);
+         if (sid >= 0x80000592u && sid <= 0x80000597u && !m_impl->cdvdfsvRequested)
+-        {
+-            m_impl->cdvdfsvRequested = true;
+-            try
+-            {
+-                const ModuleLoadResult loaded = m_impl->emulator.loadModule("rom0:CDVDFSV", nullptr, 0);
+-                m_impl->host.log(loaded.moduleId > 0 ? LogLevel::Info : LogLevel::Warning,
+-                                 "[IOP] rom0:CDVDFSV for EE libcdvd bind, module id=" + std::to_string(loaded.moduleId));
+-            }
+-            catch (const std::exception &error)
+-            {
+-                m_impl->host.log(LogLevel::Warning, std::string("[IOP] rom0:CDVDFSV unavailable: ") + error.what());
+-            }
+-        }
++            m_impl->ensureRomService("CDVDFSV", m_impl->cdvdfsvRequested);
+         return m_impl->emulator.hasRpcServer(sid);
+     }
+ 
+@@ -346,15 +338,15 @@
+                 service->onSifTransfer(transfer);
+             }
+         }
+-        // A native SIFCMD bind (0x80000009) of FILEIO (0x80000001) from a program started without its
+-        // own IOP modules: load the ROM server first; the EE retries the bind until it is registered.
+-        if (!m_impl->fileioRequested && transfer.kind == SifTransferKind::SetDma &&
++        // Native binds use the same resident servers as the EE API; an unregistered SID still retries.
++        if ((!m_impl->fileioRequested || !m_impl->loadfileRequested) && transfer.kind == SifTransferKind::SetDma &&
+             transfer.phase == SifTransferPhase::AfterCopy && transfer.size == 64u)
+         {
+             uint32_t packet[16]{};
+             if (m_impl->emulator.readMemory(transfer.destinationAddress, packet, sizeof(packet)) &&
+-                (packet[0] & 0xffu) == 64u && packet[2] == 0x80000009u && packet[8] == 0x80000001u)
+-                m_impl->ensureRomFileio();
++                (packet[0] & 0xffu) == 64u && packet[2] == 0x80000009u &&
++                (packet[8] == 0x80000001u || packet[8] == 0x80000006u))
++                (void)canBindRpc(packet[8]);
+         }
+         m_impl->emulator.onSifTransfer(transfer);
+         const auto request = m_impl->emulator.takeResetRequest();
+@@ -365,7 +357,7 @@
+         for (auto& service : m_impl->coreServices) service->reset();
+         m_impl->emulator.reboot();
+         m_impl->cdvdfsvRequested = false;
+-        m_impl->fileioRequested = false;
++        m_impl->fileioRequested = m_impl->loadfileRequested = false;
+         m_impl->bootModules = std::move(modules);
+         m_impl->bootIndex = 0;
+         m_impl->bootActive = true;

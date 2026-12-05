@@ -1,0 +1,16 @@
+--- a/ps2xRecomp/src/lib/special_translator.cpp
++++ b/ps2xRecomp/src/lib/special_translator.cpp
+@@ -124,10 +124,11 @@
+             return fmt::format("if (GPR_U64(ctx, {}) == 0) SET_GPR_U64(ctx, {}, GPR_U64(ctx, {}));", inst.rt, inst.rd, inst.rs);
+         case SPECIAL_MOVN:
+             return fmt::format("if (GPR_U64(ctx, {}) != 0) SET_GPR_U64(ctx, {}, GPR_U64(ctx, {}));", inst.rt, inst.rd, inst.rs);
++        // The context stores funnel shifts in bits; architectural SA is a four-bit byte count.
+         case SPECIAL_MFSA:
+-            return fmt::format("SET_GPR_U32(ctx, {}, ctx->sa);", inst.rd);
++            return fmt::format("SET_GPR_U32(ctx, {}, (ctx->sa >> 3) & 0xF);", inst.rd);
+         case SPECIAL_MTSA:
+-            return fmt::format("ctx->sa = GPR_U32(ctx, {}) & 0x7F;", inst.rs);
++            return fmt::format("ctx->sa = (GPR_U32(ctx, {}) & 0xF) << 3;", inst.rs);
+         case SPECIAL_DADD:
+             return fmt::format(
+                 "{{ int64_t a = (int64_t)GPR_S64(ctx, {}); "

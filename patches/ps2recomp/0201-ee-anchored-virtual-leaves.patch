@@ -1,0 +1,39 @@
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -1834,6 +1834,26 @@
+                        firstWord != 0u;
+             };
+ 
++            auto hasAnchoredPointerRun = [&](size_t candidateIndex)
++            {
++                // A contiguous pointer triplet with two ordinary methods also anchors
++                // a longer virtual leaf, even after unreachable epilogue/padding code.
++                uint32_t firstWord = 0;
++                if (!ReadWordByAddress(sections, candidates[candidateIndex].target, firstWord) || firstWord == 0u)
++                    return false;
++                const auto isRun = [&](size_t first)
++                {
++                    if (first + 2u >= candidates.size() ||
++                        candidates[first + 2u].sourceOffset - candidates[first].sourceOffset != 2u * sizeof(uint32_t))
++                        return false;
++                    for (size_t index = first; index <= first + 2u; ++index)
++                        if (index != candidateIndex && !candidates[index].hasConservativeShape) return false;
++                    return true;
++                };
++                return isRun(candidateIndex) || (candidateIndex >= 1u && isRun(candidateIndex - 1u)) ||
++                       (candidateIndex >= 2u && isRun(candidateIndex - 2u));
++            };
++
+             for (size_t index = 0; index < candidates.size(); ++index)
+             {
+                 if (candidates[index].hasConservativeShape)
+@@ -1849,7 +1869,8 @@
+                 }
+ 
+                 const bool hasConservativeAnchor = dedicatedPointerSection || hasClassDescriptorShape(index) ||
+-                                                   hasAlternatingPointerIdShape(index) || hasNonvirtualMemberPointerShape(index);
++                                                   hasAlternatingPointerIdShape(index) || hasNonvirtualMemberPointerShape(index) ||
++                                                   hasAnchoredPointerRun(index);
+                 if ((hasConservativeAnchor && LooksLikeCallableEntry(sections, candidates[index].target, true, true)) ||
+                     isPeriodicTableEntry(index))
+                 {

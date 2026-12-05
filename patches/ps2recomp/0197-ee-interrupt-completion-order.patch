@@ -1,0 +1,73 @@
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -19,6 +19,12 @@
+ 
+ namespace
+ {
++    bool interruptInvocationActive(const GuestThread& thread)
++    {
++        return std::any_of(thread.invocations.begin(), thread.invocations.end(),
++            [](const GuestInvocation& invocation) { return invocation.kind == GuestInvocationKind::Interrupt; });
++    }
++
+     constexpr int KE_OK = 0;
+     constexpr int KE_ERROR = -1;
+     constexpr int KE_ILLEGAL_PRIORITY = -403;
+@@ -636,7 +642,7 @@
+         }
+         try
+         {
+-            m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
++            m_insideInterrupt = interruptInvocationActive(*running);
+             m_guestExecuting.store(true, std::memory_order_release);
+             function(m_rdram, &context, &m_runtime);
+             m_guestExecuting.store(false, std::memory_order_release);
+@@ -674,7 +680,7 @@
+         }
+ 
+         processPendingEvents();
+-        if (m_rescheduleRequested && m_currentThreadId != 0)
++        if (m_rescheduleRequested && m_currentThreadId != 0 && !interruptInvocationActive(*currentThread()))
+         {
+             GuestThread *preempted = currentThread();
+             assert(preempted != nullptr);
+@@ -741,6 +747,11 @@
+     }
+ 
+     const GuestThread *running = currentThread();
++    if (running && interruptInvocationActive(*running))
++    {
++        renewTimeSlice();
++        return false;
++    }
+     if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
+     {
+         m_rescheduleRequested = true;
+@@ -2165,6 +2176,7 @@
+     }
+     GuestThread *self = currentThread();
+     assert(self != nullptr);
++    if (interruptInvocationActive(*self)) return;
+     enqueueReady(*self, !m_timeSliceExpired);
+     m_currentThreadId = 0;
+     m_rescheduleRequested = false;
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+@@ -184,7 +184,7 @@
+             return true;
+         }
+         GuestInvocation invocation{};
+-        invocation.kind = GuestInvocationKind::RpcCallback; invocation.tag = token;
++        invocation.kind = GuestInvocationKind::Interrupt; invocation.tag = token;
+         invocation.context.pc = call.endFunction;
+         SET_GPR_U32(&invocation.context, 4, call.endParameter);
+         SET_GPR_U32(&invocation.context, 28, call.gp);
+@@ -199,7 +199,7 @@
+     {
+         auto& pending = runtime->memory().transferState()->pendingApiRpc;
+         for (const auto& [client, call] : pending) {
+-            runtime->eeScheduler().cancelPendingInvocation(GuestInvocationKind::RpcCallback, call.token);
++            runtime->eeScheduler().cancelPendingInvocation(GuestInvocationKind::Interrupt, call.token);
+             std::lock_guard lock(g_rpc_mutex);
+             if (const auto state = g_rpc_clients.find(client); state != g_rpc_clients.end()) state->second.busy = false;
+         }

@@ -21,6 +21,19 @@ def tree_hash(directory, excluded=()):
     return digest.hexdigest()
 
 
+def apply_component_patch(root, directory, entry, excluded):
+    patch = entry['patch']
+    if tree_hash(directory, excluded) != patch['base_tree_sha256']:
+        raise RuntimeError(f"Component patch base mismatch: {directory}; preserving existing files")
+    args = ['git', '-c', 'core.autocrlf=false', 'apply', '--directory',
+            entry['directory'], str(root / patch['file'])]
+    subprocess.run(args + ['--check'], cwd=root, check=True)
+    subprocess.run(args, cwd=root, check=True)
+    if tree_hash(directory, excluded) != entry['tree_sha256']:
+        subprocess.run(args + ['--reverse'], cwd=root, check=True)
+        raise RuntimeError(f"Component patch result mismatch: {directory}; restored base")
+
+
 def main(root=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Verify without downloading or writing')
@@ -31,13 +44,20 @@ def main(root=None):
     directories = {(root / entry['directory']).resolve() for entry in entries}
     for entry in entries:
         directory = root / entry['directory']
+        if 'patch' in entry:
+            patch = entry['patch']
+            if hashlib.sha256((root / patch['file']).read_bytes()).hexdigest() != patch['sha256']:
+                raise RuntimeError(f"Component patch hash mismatch: {patch['file']}")
         excluded = tuple(Path(item) for item in entry.get('excluded_directories', []))
         for item in excluded:
             if item.is_absolute() or '..' in item.parts or (directory / item).resolve() not in directories:
                 raise RuntimeError('Excluded device directory must have its own locked entry')
         if directory.exists():
             if tree_hash(directory, excluded) != entry['tree_sha256']:
-                raise RuntimeError(f"Modified or incomplete component: {directory}; preserving existing files")
+                if 'patch' in entry and not args.check:
+                    apply_component_patch(root, directory, entry, excluded)
+                else:
+                    raise RuntimeError(f"Modified or incomplete component: {directory}; preserving existing files")
             print(f"Verified {entry['name']}")
             continue
         if args.check:
@@ -86,6 +106,8 @@ def main(root=None):
                         raise RuntimeError('Unsafe archive path')
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(source.extractfile(member).read())
+        if 'patch' in entry:
+            apply_component_patch(root, directory, entry, excluded)
         if tree_hash(directory, excluded) != entry['tree_sha256']:
             raise RuntimeError(f"Extracted component differs from locked source: {directory}")
         print(f"Prepared {entry['name']}")

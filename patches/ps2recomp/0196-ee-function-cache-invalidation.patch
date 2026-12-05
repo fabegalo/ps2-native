@@ -1,0 +1,37 @@
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -283,9 +283,7 @@
+ 
+     // Native bindings survive kernel-object reset and belong to this console instance.
+     // Mutation occurs during preparation or on the EE executor.
+-    void setFunctionOverride(uint32_t address, PS2Runtime::RecompiledFunction function) {
+-        m_functionOverrides.insert_or_assign(address, function);
+-    }
++    void setFunctionOverride(uint32_t address, PS2Runtime::RecompiledFunction function);
+     std::optional<PS2Runtime::RecompiledFunction> functionOverride(uint32_t address) const {
+         const auto found = m_functionOverrides.find(address);
+         if (found != m_functionOverrides.end()) return found->second;
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -238,6 +238,12 @@
+     g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 
++void EeScheduler::setFunctionOverride(uint32_t address, PS2Runtime::RecompiledFunction function)
++{
++    m_functionOverrides.insert_or_assign(address, function);
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
++}
++
+ void EeScheduler::setExecutableArguments(std::vector<std::string> arguments)
+ {
+     validateExecutableArguments(arguments);
+@@ -270,6 +276,8 @@
+ EeScheduler::EeScheduler(PS2Runtime &runtime)
+     : m_runtime(runtime)
+ {
++    // Allocators may reuse a destroyed console's scheduler address.
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 
+ EeScheduler::~EeScheduler()

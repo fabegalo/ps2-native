@@ -1,0 +1,32 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1580,9 +1580,27 @@
+     {
+         return existing->second;
+     }
++    constexpr uint32_t kInvocationStackSize = 0x4000u;
++    // Finished callbacks no longer own their cached stack; keep live and queued contexts isolated.
++    for (auto it = m_invocationStackTops.begin(); it != m_invocationStackTops.end(); ++it)
++    {
++        const auto previous = m_threads.find(static_cast<int32_t>(it->first >> 32u));
++        const uint32_t previousDepth = static_cast<uint32_t>(it->first);
++        if (previous != m_threads.end() && previous->second.invocations.size() > previousDepth)
++            continue;
++        const uint32_t top = it->second;
++        if (std::any_of(m_pendingInvocations.begin(), m_pendingInvocations.end(), [top](const GuestInvocation &pending) {
++                const uint32_t sp = getRegU32(&pending.context, 29);
++                return sp <= top && top - sp < kInvocationStackSize;
++            }))
++            continue;
++        auto slot = m_invocationStackTops.extract(it);
++        slot.key() = key;
++        m_invocationStackTops.insert(std::move(slot));
++        return top;
++    }
+     // Interrupt and callback invocations run on kernel stacks, as on the
+     // console; the top of user RAM is where games place their main stack.
+-    constexpr uint32_t kInvocationStackSize = 0x4000u;
+     const uint32_t base = m_runtime.kernelMalloc(kInvocationStackSize, 16u);
+     const uint32_t top = base != 0u ? base + kInvocationStackSize
+                                     : m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);

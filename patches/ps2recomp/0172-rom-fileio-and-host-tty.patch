@@ -1,0 +1,96 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+index 78a99aa..f8a1900 100644
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+@@ -5,6 +5,7 @@
+ #include "../services/iop_rpc.h"
+ 
+ #include <algorithm>
++#include <cstdio>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -192,6 +193,17 @@ namespace ps2x::iop::detail
+         }
+ 
+         const uint32_t file = openFile(a0);
++        // No TTY device is registered on a retail IOP, so stdout/stderr writes have no driver. Like
++        // PCSX2, hand them to the host's own stdout/stderr so console output of test programs is visible.
++        if (file == 0u && ordinal == 7u && (a0 == 1u || a0 == 2u) && a2 <= 0x10000u)
++        {
++            FILE *stream = a0 == 1u ? stdout : stderr;
++            for (uint32_t i = 0; i < a2; ++i)
++                std::fputc(m_memory.read8(a1 + i), stream);
++            std::fflush(stream);
++            setV0(a2);
++            return true;
++        }
+         if (file == 0u) return fail(kEBADF);
+         const Device &device = *deviceOf(file);
+         const uint32_t mode = m_memory.read32(file);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 2ad06ac..34cd3bf 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -144,6 +144,24 @@ namespace ps2x::iop
+         size_t bootIndex = 0;
+         bool bootActive = false, bootModulePending = false;
+         bool cdvdfsvRequested = false;
++        bool fileioRequested = false;
++
++        // FILEIO is resident in the ROM: ps2sdk fio/printf in a program that never reboots the IOP binds
++        // it directly, and the original server answers through IOMAN.
++        void ensureRomFileio()
++        {
++            fileioRequested = true;
++            try
++            {
++                const ModuleLoadResult loaded = emulator.loadModule("rom0:FILEIO", nullptr, 0);
++                host.log(loaded.moduleId > 0 ? LogLevel::Info : LogLevel::Warning,
++                         "[IOP] rom0:FILEIO for EE fileio bind, module id=" + std::to_string(loaded.moduleId));
++            }
++            catch (const std::exception &error)
++            {
++                host.log(LogLevel::Warning, std::string("[IOP] rom0:FILEIO unavailable: ") + error.what());
++            }
++        }
+         std::string bootError;
+     };
+ 
+@@ -276,6 +294,11 @@ namespace ps2x::iop
+         if (m_impl->emulator.hasRpcServer(sid)) return true;
+         // CDVDFSV is resident in the console ROM. EE libcdvd HLE never binds it, but libcdvd linked into
+         // code the game loads itself runs natively and binds these SIDs; load the original server once.
++        if (sid == 0x80000001u && !m_impl->fileioRequested)
++        {
++            m_impl->ensureRomFileio();
++            return m_impl->emulator.hasRpcServer(sid);
++        }
+         if (sid >= 0x80000592u && sid <= 0x80000597u && !m_impl->cdvdfsvRequested)
+         {
+             m_impl->cdvdfsvRequested = true;
+@@ -323,6 +346,16 @@ namespace ps2x::iop
+                 service->onSifTransfer(transfer);
+             }
+         }
++        // A native SIFCMD bind (0x80000009) of FILEIO (0x80000001) from a program started without its
++        // own IOP modules: load the ROM server first; the EE retries the bind until it is registered.
++        if (!m_impl->fileioRequested && transfer.kind == SifTransferKind::SetDma &&
++            transfer.phase == SifTransferPhase::AfterCopy && transfer.size == 64u)
++        {
++            uint32_t packet[16]{};
++            if (m_impl->emulator.readMemory(transfer.destinationAddress, packet, sizeof(packet)) &&
++                (packet[0] & 0xffu) == 64u && packet[2] == 0x80000009u && packet[8] == 0x80000001u)
++                m_impl->ensureRomFileio();
++        }
+         m_impl->emulator.onSifTransfer(transfer);
+         const auto request = m_impl->emulator.takeResetRequest();
+         if (!request) return;
+@@ -332,6 +365,7 @@ namespace ps2x::iop
+         for (auto& service : m_impl->coreServices) service->reset();
+         m_impl->emulator.reboot();
+         m_impl->cdvdfsvRequested = false;
++        m_impl->fileioRequested = false;
+         m_impl->bootModules = std::move(modules);
+         m_impl->bootIndex = 0;
+         m_impl->bootActive = true;

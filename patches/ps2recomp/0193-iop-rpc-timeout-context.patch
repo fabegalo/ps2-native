@@ -1,0 +1,19 @@
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -445,7 +445,15 @@
+             {
+                 std::ostringstream out;
+                 out << "[IOP] RPC server thread did not reply: sid=0x" << std::hex << request.sid
+-                    << " function=0x" << request.function;
++                    << " function=0x" << request.function << " mode=0x" << request.mode;
++                if (const auto* thread = m_kernel.findThread(callThread)) {
++                    out << " thread=" << std::dec << callThread << " state=" << int(thread->state)
++                        << " wait=" << thread->waitId << std::hex << " bits=0x" << thread->waitBits
++                        << " pc=0x" << thread->cpu.pc << " ra=0x" << thread->cpu.gpr[31]
++                        << " sp=0x" << thread->cpu.gpr[29];
++                    for (unsigned reg : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 16u, 17u, 18u, 19u})
++                        out << " r" << std::dec << reg << "=0x" << std::hex << thread->cpu.gpr[reg];
++                }
+                 throw std::runtime_error(out.str());
+             }
+             returnPointer = call.result;

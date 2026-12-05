@@ -1,0 +1,330 @@
+--- a/gs/gs_renderer.hpp
++++ b/gs/gs_renderer.hpp
+@@ -533,6 +533,7 @@
+ 	bool enable_timestamps = false;
+ 
+ 	Vulkan::ImageHandle vsync_last_fields[4];
++	uint32_t vsync_last_phase = 0;
+ 	Vulkan::ImageHandle fastmad_deinterlace(Vulkan::CommandBuffer &cmd, const VSyncInfo &vsync);
+ 
+ 	// Slangmosh
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -5105,9 +5105,20 @@
+ 
+ 	if (!info.skip_deinterlace && should_deinterlace)
+ 	{
+-		for (int i = 3; i >= 1; i--)
+-			vsync_last_fields[i] = std::move(vsync_last_fields[i - 1]);
++		if (vsync_last_fields[0] &&
++		    (vsync_last_fields[0]->get_width() != merged->get_width() ||
++		     vsync_last_fields[0]->get_height() != merged->get_height()))
++			for (auto &field : vsync_last_fields)
++				field.reset();
++
++		// A host may miss fields. Preserve the last opposite-parity field for weaving.
++		if (vsync_last_fields[0] && vsync_last_phase == info.phase)
++			vsync_last_fields[2] = std::move(vsync_last_fields[0]);
++		else
++			for (int i = 3; i >= 1; i--)
++				vsync_last_fields[i] = std::move(vsync_last_fields[i - 1]);
+ 		vsync_last_fields[0] = std::move(merged);
++		vsync_last_phase = info.phase;
+ 
+ 		// Fill in holes for the first frames.
+ 		if (!vsync_last_fields[1])
+--- a/dump/gs_dump_generator.hpp
++++ b/dump/gs_dump_generator.hpp
+@@ -14,6 +14,8 @@
+ {
+ public:
+ 	bool init(const char *path, uint32_t vram_size, GSInterface &iface);
++	// Takes ownership of output, including on failure.
++	bool init_file(FILE *output, uint32_t vram_size, GSInterface &iface);
+ 
+ 	void write_register(RegisterAddr addr, uint64_t payload);
+ 
+--- a/dump/gs_dump_parser.hpp
++++ b/dump/gs_dump_parser.hpp
+@@ -40,6 +40,8 @@
+ {
+ public:
+ 	bool open(const char *path, uint32_t vram_size, GSInterface *iface);
++	// Takes ownership of input, including on failure.
++	bool open_file(FILE *input, uint32_t vram_size, GSInterface *iface);
+ 	bool open_raw(const char *path, uint32_t vram_size, GSInterface *iface);
+ 	bool iterate_until_vsync(bool high_res_scanout = false, bool conservative_crtc = false);
+ 	ScanoutResult consume_vsync_result();
+--- a/dump/gs_dump_generator.cpp
++++ b/dump/gs_dump_generator.cpp
+@@ -186,7 +186,12 @@
+ 
+ bool GSDumpGenerator::init(const char *path, uint32_t vram_size, GSInterface &iface)
+ {
+-	file.reset(fopen(path, "wb"));
++	return init_file(fopen(path, "wb"), vram_size, iface);
++}
++
++bool GSDumpGenerator::init_file(FILE *output, uint32_t vram_size, GSInterface &iface)
++{
++	file.reset(output);
+ 	if (!file)
+ 		return false;
+ 
+--- a/dump/gs_dump_parser.cpp
++++ b/dump/gs_dump_parser.cpp
+@@ -68,9 +68,14 @@
+ 
+ bool GSDumpParser::open(const char *path, uint32_t vram_size_, GSInterface *iface_)
+ {
++	return open_file(fopen(path, "rb"), vram_size_, iface_);
++}
++
++bool GSDumpParser::open_file(FILE *input, uint32_t vram_size_, GSInterface *iface_)
++{
+ 	iface = iface_;
+ 	vram_size = vram_size_;
+-	file.reset(fopen(path, "rb"));
++	file.reset(input);
+ 	if (!file)
+ 		return false;
+ 
+--- a/tools/gs_dump_replayer.cpp
++++ b/tools/gs_dump_replayer.cpp
+@@ -14,11 +14,90 @@
+ #include "gs_dump_generator.hpp"
+ #include "cli_parser.hpp"
+ #include "timer.hpp"
++#include "fence.hpp"
+ #include <stdlib.h>
++#include <filesystem>
++#include <fstream>
++#include <vector>
+ 
+ using namespace Vulkan;
+ using namespace ParallelGS;
+ using namespace Util;
++
++
++static uint64_t hash_bytes(const void *data, size_t size, bool rgb = false)
++{
++	uint64_t hash = 14695981039346656037ull;
++	auto *bytes = static_cast<const uint8_t *>(data);
++	for (size_t i = 0; i < size; i++)
++		if (!rgb || (i & 3) != 3)
++			hash = (hash ^ bytes[i]) * 1099511628211ull;
++	return hash;
++}
++
++static bool verify_frame(Device &device, GSInterface &iface, ScanoutResult result, unsigned pass, unsigned frame, const std::string &output_path)
++{
++	uint64_t rgb = 0;
++	uint32_t width = 0, height = 0;
++	if (result.image)
++	{
++		width = result.image->get_width();
++		height = result.image->get_height();
++		BufferCreateInfo info = {};
++		info.size = size_t(width) * height * 4;
++		info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++		info.domain = BufferDomain::CachedHost;
++		auto buffer = device.create_buffer(info);
++		if (!buffer) return false;
++		auto cmd = device.request_command_buffer();
++		cmd->image_barrier(*result.image, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++		                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
++		                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
++		cmd->copy_image_to_buffer(*buffer, *result.image, 0, {}, {width, height, 1},
++		                          0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
++		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
++		             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
++		Fence fence;
++		device.submit(cmd, &fence);
++		if (!fence) return false;
++		fence->wait();
++		auto *pixels = device.map_host_buffer(*buffer, MEMORY_ACCESS_READ_BIT);
++		if (!pixels) return false;
++		rgb = hash_bytes(pixels, info.size, true);
++		if (!output_path.empty() && pass == 0 && frame == 2)
++		{
++			auto path = std::filesystem::u8path(output_path);
++			if (std::filesystem::exists(path))
++			{
++				LOGE("Frame output already exists.\n");
++				device.unmap_host_buffer(*buffer, MEMORY_ACCESS_READ_BIT);
++				return false;
++			}
++			std::ofstream file(path, std::ios::binary);
++			file << "P6\n" << width << " " << height << "\n255\n";
++			std::vector<uint8_t> row(size_t(width) * 3);
++			auto *rgba = static_cast<const uint8_t *>(pixels);
++			for (uint32_t y = 0; y < height; y++)
++			{
++				for (uint32_t x = 0; x < width; x++)
++					for (unsigned c = 0; c < 3; c++)
++						row[x * 3 + c] = rgba[(size_t(y) * width + x) * 4 + c];
++				file.write(reinterpret_cast<const char *>(row.data()), row.size());
++			}
++			file.close();
++			if (!file)
++			{
++				device.unmap_host_buffer(*buffer, MEMORY_ACCESS_READ_BIT);
++				return false;
++			}
++		}
++		device.unmap_host_buffer(*buffer, MEMORY_ACCESS_READ_BIT);
++	}
++	auto vram = hash_bytes(iface.map_vram_read(0, 4 * 1024 * 1024), 4 * 1024 * 1024);
++	LOGI("Verify pass=%u frame=%u size=%ux%u rgb=%016llx vram=%016llx\n", pass, frame, width, height,
++	     static_cast<unsigned long long>(rgb), static_cast<unsigned long long>(vram));
++	return true;
++}
+ 
+ static void print_help()
+ {
+@@ -27,6 +106,7 @@
+ 		"\t[--strided]\n"
+ 		"\t[--full]\n"
+ 		"\t[--iterations <count>]\n"
++		"\t[--verify] [--timestamps] [--frame-output <frame.ppm>]\n"
+ 		"\t[--high-res-scanout]\n"
+ 		"\t[--ssaa-textures]\n"
+ 		"\t[--conservative-crtc]\n"
+@@ -35,13 +115,14 @@
+ 
+ int main(int argc, char **argv)
+ {
+-	std::string dump_path;
++	std::string dump_path, frame_output;
+ 	DebugMode debug_mode;
+ 	debug_mode.feedback_render_target = true;
+ 	debug_mode.draw_mode = DebugMode::DrawDebugMode::None;
+ 	unsigned total_iterations = 1;
+ 	bool high_res_scanout = false;
+ 	bool conservative_crtc = false;
++	bool verify = false, timestamps = false;
+ 	GSOptions opts = {};
+ 
+ 	CLICallbacks cbs;
+@@ -50,6 +131,9 @@
+ 	cbs.add("--strided", [&](CLIParser &) { debug_mode.draw_mode = DebugMode::DrawDebugMode::Strided; });
+ 	cbs.add("--full", [&](CLIParser &) { debug_mode.draw_mode = DebugMode::DrawDebugMode::Full; });
+ 	cbs.add("--iterations", [&](CLIParser &parser) { total_iterations = parser.next_uint(); });
++	cbs.add("--frame-output", [&](CLIParser &parser) { frame_output = parser.next_string(); verify = true; });
++	cbs.add("--verify", [&](CLIParser &) { verify = true; });
++	cbs.add("--timestamps", [&](CLIParser &) { timestamps = true; });
+ 	cbs.add("--high-res-scanout", [&](CLIParser &) { high_res_scanout = true; });
+ 	cbs.add("--ssaa-textures", [&](CLIParser &) { opts.super_sampled_textures = true; });
+ 	cbs.add("--disable-sampler-feedback", [&](CLIParser &) { debug_mode.disable_sampler_feedback = true; });
+@@ -66,9 +150,9 @@
+ 	if (cli_parser.is_ended_state())
+ 		return EXIT_SUCCESS;
+ 
+-	if (dump_path.empty())
+-	{
+-		LOGE("Must provide dump.\n");
++	if (dump_path.empty() || total_iterations < 2)
++	{
++		LOGE("Must provide dump and at least two iterations.\n");
+ 		print_help();
+ 		return EXIT_FAILURE;
+ 	}
+@@ -98,30 +182,61 @@
+ 		iface.set_debug_mode(debug_mode);
+ 		device.begin_renderdoc_capture();
+ 	}
++	if (timestamps)
++	{
++		debug_mode.feedback_render_target = use_rdoc;
++		debug_mode.timestamps = true;
++		iface.set_debug_mode(debug_mode);
++	}
+ 
+ 	GSDumpParser parser;
+-	if (!parser.open(argv[1], 4 * 1024 * 1024, &iface))
++	if (!parser.open(dump_path.c_str(), 4 * 1024 * 1024, &iface))
+ 		return EXIT_FAILURE;
+ 
+ 	unsigned iterations = 0;
+ 	uint64_t start_ns = 0;
+ 	unsigned vsyncs = 0;
++	uint64_t replay_ns = 0, wait_ns = 0, restore_ns = 0;
++	double warm_gpu[int(TimestampType::Count)] = {};
+ 
+ 	do
+ 	{
+-		do
+-		{
++		unsigned frames = 0;
++		auto replay_start = Util::get_current_time_nsecs();
++		while (parser.iterate_until_vsync(high_res_scanout, conservative_crtc))
++		{
++			++frames;
++			if (verify && !verify_frame(device, iface, parser.consume_vsync_result(), iterations, frames, frame_output))
++				return EXIT_FAILURE;
+ 			LOGI("Running frame ...\n");
+ 			if (iterations > 0)
+ 				vsyncs++;
+-		} while (parser.iterate_until_vsync(high_res_scanout, conservative_crtc));
++		}
++		auto replay_end = Util::get_current_time_nsecs();
++		iface.flush();
++		device.wait_idle();
++		auto wait_end = Util::get_current_time_nsecs();
++		if (timestamps)
++		{
++			iface.flush(); // Collect timestamp queries completed by the wait above.
++			if (iterations == 0)
++				for (int i = 0; i < int(TimestampType::Count); i++)
++					warm_gpu[i] = iface.get_accumulated_timestamps(TimestampType(i));
++		}
+ 
+ 		if (!parser.restart())
+ 		{
+ 			LOGE("Failed to rewind capture.\n");
+-			break;
+-		}
+-
++			return EXIT_FAILURE;
++		}
++
++		auto restore_end = Util::get_current_time_nsecs();
++		if (iterations > 0)
++		{
++			replay_ns += replay_end - replay_start;
++			wait_ns += wait_end - replay_end;
++			restore_ns += restore_end - wait_end;
++		}
+ 		HeapBudget budget[VK_MAX_MEMORY_HEAPS] = {};
+ 		device.get_memory_budget(budget);
+ 
+@@ -136,11 +251,29 @@
+ 		if (iterations == 0)
+ 			start_ns = Util::get_current_time_nsecs();
+ 	} while (++iterations < total_iterations);
++	device.wait_idle();
+ 	uint64_t end_ns = Util::get_current_time_nsecs();
++	if (!frame_output.empty() && !std::filesystem::exists(std::filesystem::u8path(frame_output)))
++		return EXIT_FAILURE;
++	if (vsyncs == 0)
++	{
++		LOGE("Capture has no replayable VBlanks.\n");
++		return EXIT_FAILURE;
++	}
++	LOGI("Measured VBlanks: %u (%u passes, first pass excluded)\n", vsyncs, iterations);
+ 
+ 	double total_time = double(end_ns - start_ns) * 1e-9;
+ 	LOGI("Total time per VBlank: %.3f ms\n", 1e3 * total_time / double(vsyncs));
+ 
++	LOGI("Replay CPU/submit: %.3f ms, wait: %.3f ms, restore: %.3f ms per VBlank\n",
++	     double(replay_ns) * 1e-6 / vsyncs, double(wait_ns) * 1e-6 / vsyncs, double(restore_ns) * 1e-6 / vsyncs);
++	if (timestamps)
++	{
++		for (int i = 0; i < int(TimestampType::Count); i++)
++			LOGI("GPU category %d: %.3f ms per VBlank\n", i,
++			     1e3 * (iface.get_accumulated_timestamps(TimestampType(i)) - warm_gpu[i]) / vsyncs);
++	}
++	if (verify) LOGI("Verification readbacks enabled; this run is not a benchmark.\n");
+ 	LOGI("Done!\n");
+ 
+ 	if (use_rdoc)

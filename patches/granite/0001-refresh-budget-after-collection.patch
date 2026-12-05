@@ -1,0 +1,14 @@
+--- a/vulkan/memory_allocator.cpp
++++ b/vulkan/memory_allocator.cpp
+@@ -637,9 +637,8 @@
+ 			LOGW("Will exceed memory budget, cleaning up ...\n");
+ 			log_heap_index();
+ 			heap.garbage_collect(device);
+-		}
+-
+-		get_memory_budget_nolock(budgets);
++			get_memory_budget_nolock(budgets);
++		}
+ 		if (budgets[heap_index].device_usage + size >= budgets[heap_index].budget_size)
+ 		{
+ 			LOGW("Even after garbage collection, we will exceed budget ...\n");

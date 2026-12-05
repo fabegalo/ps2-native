@@ -1,0 +1,75 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2681,22 +2681,59 @@
+         // A bounds-checked switch: SLTIU/BEQZ/LUI/SLL/ADDIU/ADDU/LW/JR. The branch delay slot
+         // either constructs the table base or (independentDelay) is an unrelated ALU instruction
+         // that runs on both paths and writes none of the switch registers.
+-        const auto matchWordTable = [&](uint32_t pc, bool independentDelay) {
+-            const uint32_t span = independentDelay ? 32u : 28u;
++        const auto matchWordTable = [&](uint32_t pc, bool independentDelay, bool hoistedShift = false) {
++            const uint32_t span = hoistedShift ? 24u : independentDelay ? 32u : 28u;
+             if (pc < base + span) return;
+-            std::array<Instruction, 8> pattern;
++            std::array<Instruction, 8> pattern{};
+             Instruction delay{};
+             for (uint32_t i = 0, slot = 0; slot <= span / 4u; ++slot) {
+                 const uint32_t address = pc - span + slot * 4u;
+                 if (!m_rawReachable[(address - base) / 4]) return;
+                 const Instruction decoded = decoder.decodeInstruction(address, readWord(address), false);
+                 if (independentDelay && slot == 2u) delay = decoded;
+-                else pattern[i++] = decoded;
++                else {
++                    if (hoistedShift && i == 3u) ++i;
++                    pattern[i++] = decoded;
++                }
+             }
+             const auto& bound = pattern[0]; const auto& guard = pattern[1];
+             const auto& high = pattern[2]; const auto& shift = pattern[3];
+             const auto& low = pattern[4]; const auto& sum = pattern[5];
+             const auto& load = pattern[6]; const auto& jump = pattern[7];
++            if (hoistedShift) {
++                if (high.opcode != OPCODE_LUI || !high.rt ||
++                    sum.opcode != OPCODE_SPECIAL || sum.function != SPECIAL_ADDU) return;
++                const uint32_t scaled = sum.rs == high.rt ? sum.rt : sum.rt == high.rt ? sum.rs : 0u;
++                if (!scaled || scaled == high.rt || scaled == bound.rs || scaled == bound.rt) return;
++                const uint32_t tracked = (1u << scaled) | (1u << bound.rs);
++                uint32_t begin = base;
++                for (uint32_t start : starts)
++                    if (start <= pc - span) begin = std::max(begin, start);
++                bool found = false;
++                uint32_t address = pc - span;
++                while (address >= begin + 4u) {
++                    address -= 4u;
++                    if (!m_rawReachable[(address - base) / 4u]) return;
++                    const uint32_t raw = readWord(address);
++                    const auto candidate = decoder.decodeInstruction(address, raw, false);
++                    if (candidate.opcode == OPCODE_SPECIAL && candidate.function == SPECIAL_SLL &&
++                        !candidate.rs && candidate.sa == 2u && candidate.rd == scaled && candidate.rt == bound.rs) {
++                        // A definition in a call delay slot must survive the subsequent callee too.
++                        if (address >= base + 4u && m_rawReachable[(address - base) / 4u - 1u]) {
++                            const uint32_t previous = readWord(address - 4u);
++                            if (IsControlTransfer(previous) &&
++                                (!IsCallInstruction(previous) || (tracked & kCalleePreservedGprMask) != tracked)) return;
++                        }
++                        pattern[3] = candidate;
++                        found = true;
++                        break;
++                    }
++                    if (WritesGpr(raw, scaled) || WritesGpr(raw, bound.rs)) return;
++                    if (IsControlTransfer(raw) &&
++                        (!IsCallInstruction(raw) || (tracked & kCalleePreservedGprMask) != tracked)) return;
++                }
++                if (!found) return;
++            }
+             if (bound.opcode != OPCODE_SLTIU || !bound.rt || !bound.rs || bound.rt == bound.rs ||
+                 !bound.immediate || bound.immediate > 1000u ||
+                 guard.opcode != OPCODE_BEQ || guard.rs != bound.rt || guard.rt ||
+@@ -2747,6 +2784,7 @@
+         const auto enqueueWordTable = [&](uint32_t pc) {
+             matchWordTable(pc, false);
+             matchWordTable(pc, true);
++            matchWordTable(pc, false, true);
+         };
+         while (true)
+         {

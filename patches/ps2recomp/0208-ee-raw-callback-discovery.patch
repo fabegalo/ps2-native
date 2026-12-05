@@ -1,0 +1,164 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -502,6 +502,7 @@
+     bool HasReachableReturnByControlFlow(const ps2recomp::Section &section,
+                                          uint32_t startOffset);
+     bool IsControlTransfer(uint32_t raw);
++    bool FollowsControlTransfer(const std::vector<ps2recomp::Section> &sections, uint32_t address);
+ 
+     bool LooksLikeCallableEntry(const std::vector<ps2recomp::Section> &sections,
+                                 uint32_t address,
+@@ -961,7 +962,8 @@
+                                               uint32_t firstInstructionOffset,
+                                               uint32_t trackedGprs,
+                                               uint32_t regionBegin,
+-                                              uint32_t regionEnd)
++                                              uint32_t regionEnd,
++                                              const std::vector<uint8_t> *reachableWords = nullptr)
+     {
+         // Retail EE code also uses t0-t3 as extended call arguments for localhelpers.
+         constexpr uint32_t kArgumentMask =
+@@ -972,7 +974,9 @@
+         auto enqueue = [&](uint32_t offset, uint32_t registers)
+         {
+             if (registers != 0 && offset >= regionBegin &&
+-                offset + MIPS_INSTRUCTION_SIZE <= regionEnd)
++                offset + MIPS_INSTRUCTION_SIZE <= regionEnd &&
++                (!reachableWords || (offset / MIPS_INSTRUCTION_SIZE < reachableWords->size() &&
++                (*reachableWords)[offset / MIPS_INSTRUCTION_SIZE])))
+             {
+                 worklist.push_back({offset, registers});
+             }
+@@ -1167,7 +1171,8 @@
+                                        uint32_t regionBegin,
+                                        uint32_t regionEnd,
+                                        bool consumedByCurrentCall,
+-                                       std::unordered_set<uint32_t> &starts)
++                                       std::unordered_set<uint32_t> &starts,
++                                       const std::vector<uint8_t> *reachableWords = nullptr)
+     {
+         const bool materializedAsCodePointer =
+             consumedByCurrentCall ||
+@@ -1175,12 +1180,32 @@
+                                                  firstUseOffset,
+                                                  1u << valueReg,
+                                                  regionBegin,
+-                                                 regionEnd);
++                                                 regionEnd,
++                                                 reachableWords);
++
++        // Flat images need actual pointer consumption, not merely a code-like constant.
++        if (reachableWords)
++        {
++            uint32_t firstRaw = 0;
++            if (!materializedAsCodePointer || !ReadWordByAddress(sections, target, firstRaw) || firstRaw == 0)
++                return false;
++            uint32_t boundary = target;
++            while (!FollowsControlTransfer(sections, boundary))
++            {
++                // Alignment NOPs may separate an entry from the preceding basic block.
++                uint32_t paddingRaw = 0;
++                if (boundary < MIPS_INSTRUCTION_SIZE ||
++                    !ReadWordByAddress(sections, boundary - MIPS_INSTRUCTION_SIZE, paddingRaw) || paddingRaw != 0)
++                    return false;
++                boundary -= MIPS_INSTRUCTION_SIZE;
++            }
++        }
+ 
+         if (!LooksLikeCallableEntry(sections,
+                                     target,
+                                     materializedAsCodePointer,
+-                                    materializedAsCodePointer,
++                                    // Long-leaf probes rely on ELF code/data section boundaries.
++                                    materializedAsCodePointer && reachableWords == nullptr,
+                                     materializedAsCodePointer))
+         {
+             return false;
+@@ -1191,7 +1216,8 @@
+     }
+ 
+     void ScanMaterializedCodeAddresses(const std::vector<ps2recomp::Section> &sections,
+-                                       std::unordered_set<uint32_t> &starts)
++                                       std::unordered_set<uint32_t> &starts,
++                                       const std::vector<uint8_t> *reachableWords = nullptr)
+     {
+         for (const auto &section : sections)
+         {
+@@ -1217,6 +1243,8 @@
+             for (uint32_t offset = 0; offset + MIPS_INSTRUCTION_SIZE <= section.size;
+                  offset += MIPS_INSTRUCTION_SIZE)
+             {
++                if (reachableWords && (offset / MIPS_INSTRUCTION_SIZE >= reachableWords->size() ||
++                    !(*reachableWords)[offset / MIPS_INSTRUCTION_SIZE])) continue;
+                 uint32_t upperRaw = 0;
+                 if (!ReadSectionWord(section, offset, upperRaw) || OPCODE(upperRaw) != OPCODE_LUI)
+                 {
+@@ -1244,7 +1272,9 @@
+                 auto enqueue = [&](uint32_t nextOffset, uint32_t aliases)
+                 {
+                     if (aliases != 0 && nextOffset >= regionBegin &&
+-                        nextOffset + MIPS_INSTRUCTION_SIZE <= regionEnd)
++                        nextOffset + MIPS_INSTRUCTION_SIZE <= regionEnd &&
++                        (!reachableWords || (nextOffset / MIPS_INSTRUCTION_SIZE < reachableWords->size() &&
++                            (*reachableWords)[nextOffset / MIPS_INSTRUCTION_SIZE])))
+                     {
+                         worklist.push_back({nextOffset, aliases});
+                     }
+@@ -1331,7 +1361,7 @@
+                                                       regionBegin,
+                                                       regionEnd,
+                                                       false,
+-                                                      starts);
++                                                      starts, reachableWords);
+ 
+                         // Keep following the data-slot base as well: one function
+                         // can load several callbacks from the same descriptor.
+@@ -1350,7 +1380,7 @@
+                                                       regionBegin,
+                                                       regionEnd,
+                                                       false,
+-                                                      starts);
++                                                      starts, reachableWords);
+                         continue;
+                     }
+ 
+@@ -1373,7 +1403,7 @@
+                                                           currentIsCall &&
+                                                               valueReg >= GPR_A0 &&
+                                                               valueReg <= GPR_A3,
+-                                                          starts);
++                                                          starts, reachableWords);
+                             continue;
+                         }
+                         if (hasDelay)
+@@ -2718,8 +2748,18 @@
+             matchWordTable(pc, false);
+             matchWordTable(pc, true);
+         };
+-        while (!pending.empty())
+-        {
++        while (true)
++        {
++            if (pending.empty())
++            {
++                // Reuse ELF callback discovery only from proven reachable instructions.
++                // Newly found callbacks may register more callbacks, so drain to a fixed point.
++                auto discovered = starts;
++                ScanMaterializedCodeAddresses(m_sections, discovered, &m_rawReachable);
++                for (uint32_t candidate : discovered)
++                    if (!starts.contains(candidate)) enqueue(candidate, true);
++                if (pending.empty()) break;
++            }
+             uint32_t pc = pending.back(); pending.pop_back();
+             while (valid(pc) && !traversed[(pc - base) / 4])
+             {
+@@ -2765,7 +2805,7 @@
+             }
+         }
+         // No section metadata exists in a flat image. Translate only reachable code;
+-        // Other indirect entries use the existing entry-point learning path.
++        // Indirect entries without static evidence still use the existing learning path.
+         std::vector<uint32_t> ordered;
+         for (uint32_t start : starts)
+             if (valid(start) && m_rawReachable[(start - base) / 4]) ordered.push_back(start);

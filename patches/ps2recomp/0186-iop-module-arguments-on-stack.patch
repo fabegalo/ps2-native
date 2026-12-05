@@ -1,0 +1,156 @@
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -150,7 +150,7 @@
+             bootState = BootState::Inactive;
+             bootPriority = 0;
+             bootCallbackIndex = bootCallbackArgument = 0;
+-            asyncThread = asyncModule = asyncArguments = 0;
++            asyncThread = asyncModule = 0;
+             nextModuleId = 1;
+             totalCycles = cycle;
+             spu2Cycle = cycle;
+@@ -616,6 +616,23 @@
+             return static_cast<uint32_t>(totalInstructions - start);
+         }
+ 
++        void stageModuleArguments(CpuState& cpu, const Module& module,
++                                  std::span<const uint8_t> arguments, uint32_t stackBase)
++        {
++            uint32_t argc = 0;
++            const auto bytes = IopModuleLoader::buildStartArguments(module.name, arguments, 0u, argc).size();
++            const uint32_t sp = cpu.gpr[29];
++            if (sp < stackBase || bytes + kStackGuardBytes + 32u + 15u > sp - stackBase)
++                throw std::runtime_error("IOP module arguments exceed the initializer stack");
++            const uint32_t argv = (sp - static_cast<uint32_t>(bytes)) & ~15u;
++            const auto block = IopModuleLoader::buildStartArguments(module.name, arguments, argv, argc);
++            if (!writeRam(argv, block.data(), block.size()))
++                throw std::runtime_error("Cannot stage IOP module arguments on the initializer stack");
++            cpu.gpr[4] = argc;
++            cpu.gpr[5] = argv;
++            cpu.gpr[29] = argv - 32u;
++        }
++
+         uint32_t callFunction(uint32_t address,
+                               uint32_t a0,
+                               uint32_t a1,
+@@ -623,7 +640,9 @@
+                               uint32_t a3,
+                               uint32_t gp,
+                               uint32_t budget = kMaxCallInstructions,
+-                              bool requireReturn = false)
++                              bool requireReturn = false,
++                              const Module* startingModule = nullptr,
++                              std::span<const uint8_t> arguments = {})
+         {
+             struct CallDepthGuard
+             {
+@@ -640,9 +659,11 @@
+             cpu.gpr[6] = a2;
+             cpu.gpr[7] = a3;
+             cpu.gpr[28] = gp;
++            uint32_t stackBase = kCallStackBase;
+             if (depth < kCallStackCapacity)
+             {
+                 const uint32_t stackTop = kCallStackLimit - depth * kCallStackSize;
++                stackBase = stackTop - kCallStackSize;
+                 cpu.gpr[29] = stackTop - 32u;
+             }
+             else if (activeCpu && activeCpu->gpr[29] > kCallStackBase + kStackGuardBytes)
+@@ -657,6 +678,7 @@
+                 cpu.gpr[29] = kCallStackBase - 32u;
+             }
+             cpu.gpr[31] = kCallReturnSentinel;
++            if (startingModule) stageModuleArguments(cpu, *startingModule, arguments, stackBase);
+             runCpu(cpu, budget, requireReturn);
+             if (requireReturn && cpu.pc != kCallReturnSentinel)
+             {
+@@ -1047,6 +1069,18 @@
+         ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize, bool deferred = false)
+         {
+             ModuleLoadResult result{true, -1, -1};
++            Module module;
++            module.path = std::move(path);
++            const size_t slash = module.path.find_last_of("/\\:");
++            module.name = slash == std::string::npos ? module.path : module.path.substr(slash + 1u);
++            const std::span<const uint8_t> rawArguments(static_cast<const uint8_t*>(arguments),
++                                                       arguments ? argumentSize : 0u);
++            uint32_t argc = 0;
++            const auto argumentBytes = IopModuleLoader::buildStartArguments(module.name, rawArguments, 0u, argc).size();
++            if (argumentBytes + kStackGuardBytes + 64u + 15u > kCallStackSize) {
++                log(LogLevel::Error, "[IOP] module arguments exceed the initializer stack");
++                return result;
++            }
+             const IopImageLoadResult loaded = IopModuleLoader::load(image, memory);
+             if (!loaded)
+             {
+@@ -1060,11 +1094,7 @@
+                 log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
+             imports.forgetDecodedStubs();
+ 
+-            Module module;
+             module.id = nextModuleId++;
+-            module.path = std::move(path);
+-            const size_t slash = module.path.find_last_of("/\\:");
+-            module.name = slash == std::string::npos ? module.path : module.path.substr(slash + 1u);
+             module.base = loaded.base;
+             module.size = loaded.size;
+             module.entry = loaded.entry;
+@@ -1086,33 +1116,18 @@
+                           << " base=0x" << std::hex << loaded.base;
+                 log(LogLevel::Info, nativeLog.str());
+             }
+-            // Module entries take (argc, argv); drivers such as CRI ADX read their configuration
+-            // ("spucore=1", thread priorities) from argv and silently fall back to defaults otherwise.
+-            const std::span<const uint8_t> rawArguments(static_cast<const uint8_t *>(arguments),
+-                                                        arguments ? argumentSize : 0u);
+-            uint32_t argc = 0u;
+-            const size_t argvBytes = IopModuleLoader::buildStartArguments(module.name, rawArguments, 0u, argc).size();
+-            uint32_t args = allocate(static_cast<uint32_t>(argvBytes), 16u);
+-            if (args)
+-            {
+-                const std::vector<uint8_t> argv = IopModuleLoader::buildStartArguments(module.name, rawArguments, args, argc);
+-                writeRam(args, argv.data(), argv.size());
+-            }
+-            else
+-            {
+-                argc = 0u;
+-            }
++            // The loader owns argv on its stack; a temporary heap block leaves false holes in sysmem.
+             if (deferred) {
+                 asyncModule = module.id;
+-                asyncArguments = args;
+                 modules[module.id] = std::move(module);
+-                startNativeCall(modules[asyncModule].entry, modules[asyncModule].gp, argumentSize, args);
++                startNativeCall(modules[asyncModule].entry, modules[asyncModule].gp, 0u, 0u);
++                auto* thread = kernel.findThread(asyncThread);
++                stageModuleArguments(thread->cpu, modules[asyncModule], rawArguments, thread->stackBase);
+                 return {true, static_cast<int32_t>(asyncModule), std::numeric_limits<int32_t>::min()};
+             }
+             const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
+-            const uint32_t startResult = callFunction(module.entry, argc, args, 0u, 0u, module.gp);
+-            if (args)
+-                freeAllocation(args);
++            const uint32_t startResult = callFunction(module.entry, 0u, 0u, 0u, 0u, module.gp,
++                                                      kMaxCallInstructions, false, &module, rawArguments);
+             module.resident = startResult == 0u || startResult == 2u;
+             result.moduleId = module.id;
+             result.startResult = static_cast<int32_t>(startResult);
+@@ -1156,8 +1171,7 @@
+             if (!start) return std::nullopt;
+             ModuleLoadResult result{true, static_cast<int32_t>(asyncModule), static_cast<int32_t>(*start)};
+             modules.at(asyncModule).resident = *start == 0u || *start == 2u;
+-            if (asyncArguments) freeAllocation(asyncArguments);
+-            asyncArguments = asyncModule = 0;
++            asyncModule = 0;
+             std::ostringstream out;
+             out << "[IOP-BOOT] initializer completed id=" << result.moduleId << " start=" << result.startResult;
+             log(LogLevel::Info, out.str());
+@@ -1243,7 +1257,7 @@
+         uint32_t bootPriority = 0;
+         size_t bootCallbackIndex = 0;
+         uint32_t bootCallbackArgument = 0;
+-        uint32_t asyncThread = 0, asyncModule = 0, asyncArguments = 0;
++        uint32_t asyncThread = 0, asyncModule = 0;
+         bool aotOnly = false;
+         bool servicingDmaInterrupts = false;
+         bool servicingGuestCallbacks = false;

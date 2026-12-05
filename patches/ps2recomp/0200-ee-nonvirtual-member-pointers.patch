@@ -1,0 +1,38 @@
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -1821,11 +1821,24 @@
+                        (candidateIndex + 2u < count && isRun(candidateIndex, candidateIndex + 1u, candidateIndex + 2u));
+             };
+ 
++            auto hasNonvirtualMemberPointerShape = [&](size_t candidateIndex)
++            {
++                // GCC 2.x encodes {signed short thisDelta, signed short index, function}.
++                // Index -1 names a nonvirtual method; zero and positive indices do not.
++                const uint32_t offset = candidates[candidateIndex].sourceOffset;
++                uint32_t descriptor = 0, firstWord = 0;
++                return offset >= sizeof(uint32_t) &&
++                       ReadSectionWord(section, offset - sizeof(uint32_t), descriptor) &&
++                       (descriptor >> 16u) == 0xFFFFu &&
++                       ReadWordByAddress(sections, candidates[candidateIndex].target, firstWord) &&
++                       firstWord != 0u;
++            };
++
+             for (size_t index = 0; index < candidates.size(); ++index)
+             {
+                 if (candidates[index].hasConservativeShape)
+                 {
+-                    const bool clustered = dedicatedPointerSection ||
++                    const bool clustered = dedicatedPointerSection || hasNonvirtualMemberPointerShape(index) ||
+                                            hasConservativeNeighborWithin(index, kClusterDistanceBytes) ||
+                                            isPeriodicTableEntry(index);
+                     if (clustered)
+@@ -1835,7 +1848,8 @@
+                     continue;
+                 }
+ 
+-                const bool hasConservativeAnchor = dedicatedPointerSection || hasClassDescriptorShape(index) || hasAlternatingPointerIdShape(index);
++                const bool hasConservativeAnchor = dedicatedPointerSection || hasClassDescriptorShape(index) ||
++                                                   hasAlternatingPointerIdShape(index) || hasNonvirtualMemberPointerShape(index);
+                 if ((hasConservativeAnchor && LooksLikeCallableEntry(sections, candidates[index].target, true, true)) ||
+                     isPeriodicTableEntry(index))
+                 {

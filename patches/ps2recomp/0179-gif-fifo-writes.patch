@@ -1,0 +1,28 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -8,6 +8,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdlib>
++#include <cstdio>
+ #include <deque>
+ #include <functional>
+ #include <iostream>
+@@ -1656,6 +1657,17 @@
+         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+         ps2vif1worker::sync(*this);
+         processVIF1Data(fifoData, sizeof(fifoData));
++        return;
++    }
++    if (!scratch && (physAddr & 0xFFFFF000u) == 0x10006000u) // GIF_FIFO and its page mirrors
++    {
++        alignas(16) uint8_t fifoData[16];
++        _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
++        static const bool trace = std::getenv("PS2N_GIF_TRACE") != nullptr;
++        static std::atomic<uint32_t> traceCount{0};
++        if (trace && traceCount.fetch_add(1, std::memory_order_relaxed) < 16)
++            std::fprintf(stderr, "[gif:fifo] write128 address=%08x\n", address);
++        submitGifPacket(GifPathId::Path3, fifoData, sizeof fifoData);
+         return;
+     }
+     if (!scratch && physAddr == 0x10007010u) // IPU_in_FIFO

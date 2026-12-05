@@ -48,6 +48,58 @@ with tempfile.TemporaryDirectory() as temporary:
     assert prepared.read_bytes() == b'local change\n'
     prepared.unlink()
     prepared.parent.rmdir()
+    component_patch = root / 'fix.patch'
+    component_patch.write_bytes(b'--- a/source.cpp\n+++ b/source.cpp\n@@ -1 +1 @@\n-original\n+patched\n')
+    base_hash = entry['tree_sha256']
+    (reference / 'source.cpp').write_bytes(b'patched\n')
+    entry['tree_sha256'] = sources.tree_hash(reference)
+    entry['patch'] = dict(file=component_patch.name,
+                          sha256=hashlib.sha256(component_patch.read_bytes()).hexdigest(),
+                          base_tree_sha256=base_hash)
+    def prepare_patch(check=False):
+        (root / 'deps.lock.json').write_text(json.dumps({'pcsx2_devices': [entry]}))
+        with patch.object(sys, 'argv', ['fetch'] + (['--check'] if check else [])), \
+                patch.object(sources.urllib.request, 'urlopen') as network:
+            try:
+                sources.main(root)
+            finally:
+                network.assert_not_called()
+    prepare_patch()
+    assert prepared.read_bytes() == b'patched\n'
+    prepare_patch(check=True)
+    component_patch.write_bytes(component_patch.read_bytes() + b'changed')
+    try:
+        prepare_patch(check=True)
+        raise AssertionError('Modified patch passed verification')
+    except RuntimeError as error:
+        assert 'patch hash mismatch' in str(error)
+    component_patch.write_bytes(component_patch.read_bytes()[:-7])
+    prepared.write_bytes(b'original\n')
+    try:
+        prepare_patch(check=True)
+        raise AssertionError('Check mutated the unpatched base')
+    except RuntimeError:
+        pass
+    assert prepared.read_bytes() == b'original\n'
+    expected_hash = entry['tree_sha256']
+    entry['tree_sha256'] = '0' * 64
+    try:
+        prepare_patch()
+        raise AssertionError('Wrong patch result was accepted')
+    except RuntimeError as error:
+        assert 'restored base' in str(error)
+    assert prepared.read_bytes() == b'original\n'
+    entry['tree_sha256'] = expected_hash
+    prepare_patch()
+    prepared.write_bytes(b'local change\n')
+    try:
+        prepare_patch()
+        raise AssertionError('Modified patch base was overwritten')
+    except RuntimeError as error:
+        assert 'base mismatch' in str(error)
+    assert prepared.read_bytes() == b'local change\n'
+    prepared.unlink()
+    prepared.parent.rmdir()
     archive.write_bytes(b'wrong archive')
     with patch.object(sys, 'argv', ['fetch']):
         try:

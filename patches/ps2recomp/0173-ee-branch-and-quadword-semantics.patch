@@ -1,0 +1,339 @@
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -43,10 +43,11 @@
+         std::string generateFunction(const Function &function, const std::vector<Instruction> &instructions, const bool &useHeaders);
+         std::string generateFunctionRegistration(const std::vector<Function> &functions, const std::map<uint32_t, std::string> &stubs);
+         std::string handleBranchDelaySlots(const Instruction &branchInst, const Instruction &delaySlot,
+-                                           const Function &function, const AnalysisResult &analysisResult);
++                                           const Function &function, const AnalysisResult &analysisResult,
++                                           const std::vector<Instruction> &instructions);
+         std::string handleBranchDelaySlots(const Instruction &branchInst, const Instruction &delaySlot,
+                                            const Function &function, const AnalysisResult &analysisResult,
+-                                           std::string delaySlotOverride);
++                                           const std::vector<Instruction> &instructions, std::string delaySlotOverride);
+ 
+         void setRenamedFunctions(const std::unordered_map<uint32_t, std::string> &renames);
+         void setBootstrapInfo(const BootstrapInfo &info);
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -234,9 +234,10 @@
+         const Instruction &branchInst,
+         const Instruction &delaySlot,
+         const Function &function,
+-        const AnalysisResult &analysisResult)
+-    {
+-        ControlFlowEmitter emitter(*this, branchInst, delaySlot, function, analysisResult);
++        const AnalysisResult &analysisResult,
++        const std::vector<Instruction> &instructions)
++    {
++        ControlFlowEmitter emitter(*this, branchInst, delaySlot, function, analysisResult, instructions);
+         return emitter.emit();
+     }
+ 
+@@ -245,9 +246,9 @@
+         const Instruction &delaySlot,
+         const Function &function,
+         const AnalysisResult &analysisResult,
+-        std::string delaySlotOverride)
+-    {
+-        ControlFlowEmitter emitter(*this, branchInst, delaySlot, function, analysisResult, std::move(delaySlotOverride));
++        const std::vector<Instruction> &instructions, std::string delaySlotOverride)
++    {
++        ControlFlowEmitter emitter(*this, branchInst, delaySlot, function, analysisResult, instructions, std::move(delaySlotOverride));
+         return emitter.emit();
+     }
+ 
+diff --git a/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h b/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
+--- a/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
++++ b/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
+@@ -20,7 +20,7 @@
+                            const Instruction &delaySlot,
+                            const Function &function,
+                            const CodeGenerator::AnalysisResult &analysisResult,
+-                           std::string delaySlotOverride = {});
++                           const std::vector<Instruction> &instructions, std::string delaySlotOverride = {});
+ 
+         std::string emit();
+ 
+@@ -41,6 +41,7 @@
+         const Instruction &m_branchInst;
+         const Instruction &m_delaySlot;
+         const Function &m_function;
++        const std::vector<Instruction> &m_instructions;
+         const CodeGenerator::AnalysisResult &m_analysisResult;
+         std::string m_delaySlotOverride;
+         std::stringstream m_ss;
+@@ -55,7 +56,7 @@
+         std::vector<uint32_t> resolvedLocalIndirectTargets() const;
+ 
+         std::string delaySlotCode() const;
+-        void emitDelaySlot(std::string_view indent);
++        void emitDelaySlot(std::string_view indent, uint32_t continuationPc = 0u);
+         void emitResumeFromDelaySlotEntry();
+         void emitInternalTarget(uint32_t target, uint32_t sourcePc, std::string_view indent);
+         void emitFallthroughLabelIfNeeded();
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -463,12 +463,13 @@
+                             *delaySlot,
+                             function,
+                             analysisResult,
++                            instructions,
+                             gifDmaDelaySlotOverride(*delaySlot, gifDmaKickPlan, cg.m_emitInstructionComments)));
+                         gifDmaKickPlan = {};
+                     }
+                     else
+                     {
+-                        out(ChunkKind::Branch, cg.handleBranchDelaySlots(inst, *delaySlot, function, analysisResult));
++                        out(ChunkKind::Branch, cg.handleBranchDelaySlots(inst, *delaySlot, function, analysisResult, instructions));
+                     }
+ 
+                     if (hasDecodedDelaySlot)
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <fmt/format.h>
+ #include <sstream>
++#include <stdexcept>
+ #include <utility>
+ 
+ namespace ps2recomp
+@@ -17,11 +18,12 @@
+                                            const Instruction &delaySlot,
+                                            const Function &function,
+                                            const CodeGenerator::AnalysisResult &analysisResult,
+-                                           std::string delaySlotOverride)
++                                           const std::vector<Instruction> &instructions, std::string delaySlotOverride)
+         : m_gen(generator),
+           m_branchInst(branchInst),
+           m_delaySlot(delaySlot),
+           m_function(function),
++          m_instructions(instructions),
+           m_analysisResult(analysisResult),
+           m_delaySlotOverride(std::move(delaySlotOverride))
+     {
+@@ -34,12 +36,12 @@
+ 
+     uint32_t ControlFlowEmitter::delayPc() const
+     {
+-        return m_branchInst.address + 4u;
++        return m_delaySlot.address;
+     }
+ 
+     uint32_t ControlFlowEmitter::fallthroughPc() const
+     {
+-        return m_branchInst.address + 8u;
++        return m_delaySlot.address + 4u;
+     }
+ 
+     bool ControlFlowEmitter::hasRealDelaySlot() const
+@@ -124,10 +126,26 @@
+         return code;
+     }
+ 
+-    void ControlFlowEmitter::emitDelaySlot(std::string_view indent)
++    void ControlFlowEmitter::emitDelaySlot(std::string_view indent, uint32_t continuationPc)
+     {
+         if (!hasRealDelaySlot())
+         {
++            return;
++        }
++
++        if (m_delaySlot.hasDelaySlot)
++        {
++            // The first destination supplies the delay instruction of the nested branch.
++            const auto next = std::find_if(m_instructions.begin(), m_instructions.end(),
++                [&](const Instruction &inst) { return inst.address == continuationPc; });
++            if (!continuationPc || next == m_instructions.end() || next->hasDelaySlot ||
++                !m_delaySlot.isBranch || m_delaySlot.isCall || m_delaySlot.isJump)
++                throw std::runtime_error(fmt::format("Unsupported nested EE branch at 0x{:X}", delayPc()));
++            m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
++            ControlFlowEmitter nested(m_gen, m_delaySlot, *next, m_function, m_analysisResult, m_instructions);
++            std::istringstream lines(nested.emit());
++            for (std::string line; std::getline(lines, line);) m_ss << indent << line << "\n";
++            m_ss << indent << "return;\n";
+             return;
+         }
+ 
+@@ -345,9 +363,8 @@
+             return;
+         }
+ 
+-        emitDelaySlot("    ");
+-
+         const uint32_t target = buildAbsoluteJumpTarget(m_branchInst.address, m_branchInst.target);
++        emitDelaySlot("    ", target);
+         if (isInternalTarget(target))
+         {
+             emitInternalTarget(target, branchPc(), "    ");
+@@ -484,17 +501,13 @@
+         const bool likely = isLikelyBranch();
+         const std::string branchTakenVar = fmt::format("branch_taken_0x{:x}", m_branchInst.address);
+         std::string unconditionalLinkCode;
+-        std::string conditionalLinkCode;
+ 
+         if (m_branchInst.opcode == OPCODE_REGIMM)
+         {
+-            if (m_branchInst.rt == REGIMM_BLTZAL || m_branchInst.rt == REGIMM_BGEZAL)
++            if (m_branchInst.rt == REGIMM_BLTZAL || m_branchInst.rt == REGIMM_BGEZAL ||
++                m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL)
+             {
+                 unconditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, {});", m_gen.codeAddress(fallthroughPc()));
+-            }
+-            else if (m_branchInst.rt == REGIMM_BLTZALL || m_branchInst.rt == REGIMM_BGEZALL)
+-            {
+-                conditionalLinkCode = fmt::format("SET_GPR_U32(ctx, 31, {});", m_gen.codeAddress(fallthroughPc()));
+             }
+         }
+ 
+@@ -509,11 +522,7 @@
+         if (likely)
+         {
+             m_ss << "        if (" << branchTakenVar << ") {\n";
+-            if (!conditionalLinkCode.empty())
+-            {
+-                m_ss << "            " << conditionalLinkCode << "\n";
+-            }
+-            emitDelaySlot("            ");
++            emitDelaySlot("            ", target);
+ 
+             if (isInternalTarget(target))
+             {
+@@ -528,12 +537,20 @@
+         }
+         else
+         {
+-            if (!conditionalLinkCode.empty())
+-            {
+-                m_ss << "        if (" << branchTakenVar << ") { " << conditionalLinkCode << " }\n";
+-            }
+-
+-            emitDelaySlot("        ");
++            if (m_delaySlot.hasDelaySlot)
++            {
++                if (m_branchInst.opcode == OPCODE_BEQ && m_branchInst.rs == m_branchInst.rt)
++                    emitDelaySlot("        ", target);
++                else
++                {
++                    m_ss << "        if (" << branchTakenVar << ") {\n";
++                    emitDelaySlot("            ", target);
++                    m_ss << "        } else {\n";
++                    emitDelaySlot("            ", fallthroughPc());
++                    m_ss << "        }\n";
++                }
++            }
++            else emitDelaySlot("        ");
+ 
+             m_ss << "        if (" << branchTakenVar << ") {\n";
+             if (isInternalTarget(target))
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -48,6 +48,10 @@
+             case OPCODE_REGIMM:
+                 return inst.rt == REGIMM_BLTZL || inst.rt == REGIMM_BGEZL ||
+                        inst.rt == REGIMM_BLTZALL || inst.rt == REGIMM_BGEZALL;
++            case OPCODE_COP1:
++                return inst.rs == COP1_BC && (inst.rt == COP1_BC_BCFL || inst.rt == COP1_BC_BCTL);
++            case OPCODE_COP2:
++                return inst.rs == COP2_BC && (inst.rt == COP2_BC_BCFL || inst.rt == COP2_BC_BCTL);
+             default:
+                 return false;
+             }
+@@ -178,8 +182,14 @@
+             }
+         }
+ 
+-        for (const auto &inst : instructions)
+-        {
++        for (size_t index = 0; index < instructions.size(); ++index)
++        {
++            const auto &inst = instructions[index];
++            const bool nestedDelay = inst.hasDelaySlot && index + 1 < instructions.size() &&
++                instructions[index + 1].address == inst.address + 4u && instructions[index + 1].hasDelaySlot;
++            if (nestedDelay && inst.isBranch && !isBranchLikely(inst) &&
++                !(inst.opcode == OPCODE_BEQ && inst.rs == inst.rt))
++                queueResumeEntryTarget(inst.address + 12u);
+             // A guest-installed syscall handler runs as a separate invocation,
+             // so the scheduler resumes this thread at syscall+4 and needs an
+             // entry point there. +4, not +8: syscall has no delay slot.
+@@ -195,6 +205,7 @@
+                 const uint32_t target = static_cast<uint32_t>(
+                     static_cast<int64_t>(inst.address + 4u) + static_cast<int64_t>(offsetBytes));
+ 
++                if (nestedDelay) queueResumeEntryTarget(target + 4u);
+                 if (target >= function.start && target < function.end &&
+                     instructionAddresses.contains(target))
+                 {
+@@ -209,6 +220,7 @@
+             else if (isStaticJump)
+             {
+                 uint32_t target = buildAbsoluteJumpTarget(inst.address, inst.target);
++                if (nestedDelay) queueResumeEntryTarget(target + 4u);
+                 if (target >= function.start && target < function.end &&
+                     instructionAddresses.contains(target))
+                 {
+diff --git a/ps2xRecomp/src/lib/instruction_translator.cpp b/ps2xRecomp/src/lib/instruction_translator.cpp
+--- a/ps2xRecomp/src/lib/instruction_translator.cpp
++++ b/ps2xRecomp/src/lib/instruction_translator.cpp
+@@ -69,8 +69,9 @@
+ 
+     MemoryAccessHint InstructionTranslator::effectiveMemoryHintFor(const Instruction &inst, const MemoryAccessHint &memoryHint) const
+     {
+-        // TODO disable for now since it causing issues with some games.
+-        return memoryHint;
++        MemoryAccessHint hint = memoryHint;
++        if (inst.opcode == OPCODE_LQ || inst.opcode == OPCODE_SQ) hint.address &= ~15u;
++        return hint;
+     }
+ 
+     std::string InstructionTranslator::translateMemoryRead(const Instruction &inst,
+@@ -196,9 +197,9 @@
+         case OPCODE_SW:
+             return genWrite(32, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("GPR_U32(ctx, {})", inst.rt)) + ";";
+         case OPCODE_LQ:
+-            return fmt::format("SET_GPR_VEC(ctx, {}, {});", inst.rt, genRead(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
++            return fmt::format("SET_GPR_VEC(ctx, {}, {});", inst.rt, genRead(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~15u)", inst.rs, inst.simmediate)));
+         case OPCODE_SQ:
+-            return genWrite(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("GPR_VEC(ctx, {})", inst.rt)) + ";";
++            return genWrite(128, fmt::format("(ADD32(GPR_U32(ctx, {}), {}) & ~15u)", inst.rs, inst.simmediate), fmt::format("GPR_VEC(ctx, {})", inst.rt)) + ";";
+         case OPCODE_LD:
+             return fmt::format("SET_GPR_U64(ctx, {}, {});", inst.rt, genRead(64, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
+         case OPCODE_SD:
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2692,6 +2692,10 @@
+                 {
+                     if (!valid(pc + 4)) throw std::runtime_error("Raw EE branch lacks its delay slot");
+                     m_rawReachable[(pc + 4 - base) / 4] = 1;
++                    const auto delay = decoder.decodeInstruction(pc + 4u, readWord(pc + 4u), false);
++                    if (delay.isBranch &&
++                        !((delay.opcode == OPCODE_BNE || delay.opcode == OPCODE_BNEL) && delay.rs == delay.rt))
++                        enqueue(decoder.getBranchTarget(delay), false);
+                     if (inst.isBranch)
+                     {
+                         bool taken = true, fallthrough = true;
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -856,9 +856,12 @@
+             std::vector<uint32_t> *targets = nullptr;
+             for (size_t i = 0; i + 2 < instructions.size(); ++i)
+             {
+-                if (!isUnconditionalTransfer(instructions[i]))
++                const Instruction &transfer = instructions[i];
++                const Instruction &candidate = instructions[i + 2];
++                // Match the emitter's branch/delay pair; its delay instruction is not a block boundary.
++                if (transfer.hasDelaySlot && instructions[i + 1].address == transfer.address + 4u) ++i;
++                if (!isUnconditionalTransfer(transfer))
+                     continue;
+-                const Instruction &candidate = instructions[i + 2];
+                 // Padding between functions is zero words; a routine never starts with one.
+                 if (candidate.raw == 0u || candidate.address == function.start)
+                     continue;

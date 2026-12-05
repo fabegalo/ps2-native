@@ -1,0 +1,23 @@
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+@@ -664,17 +664,9 @@
+             const auto query=normalizeGuestMcPathLocked(port,path.empty()?".":path);
+             auto& cached=g_mcDirEntries; auto& cursor=g_mcDirCursor;
+             if(flags==0) {
+-                auto parent=query; std::string pattern="*";
+-                if(query.find_first_of("*?")!=std::string::npos) {
+-                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
+-                } else {
+-                    bool directory=false;
+-                    try { directory=card.stat(query).directory(); }
+-                    catch(const ps2card::Error& error) { if(error.result!=kMcResultNoEntry) throw; }
+-                    if(!directory) {
+-                    const auto slash=query.find_last_of('/'); parent=slash==0?"/":query.substr(0,slash); pattern=query.substr(slash+1);
+-                    }
+-                }
++                const auto slash=query.find_last_of('/');
++                const auto parent=slash==0?std::string("/"):query.substr(0,slash);
++                const auto pattern=query.substr(slash+1);
+                 cached[port]=card.list(parent); std::erase_if(cached[port],[&](const auto& e) { return !wildcardMatch(pattern,e.name()); }); cursor[port]=0;
+             } else if(flags!=1) return kMcResultDeniedPermit;
+             const auto count=std::min<size_t>(maximum>0?maximum:0,cached[port].size()-cursor[port]);

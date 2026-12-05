@@ -1,0 +1,22 @@
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -492,8 +492,6 @@
+                                                           0u,
+                                                           server.gp);
+         }
+-        if (returnPointer == 0u)
+-            returnPointer = server.buffer;
+         if (request.receive.address != 0u && request.receive.size != 0u && returnPointer != 0u)
+         {
+             const uint32_t physical = IopMemory::physicalAddress(returnPointer);
+@@ -608,8 +606,8 @@
+                 const auto pending = m_apiRequests.find(token);
+                 if (pending == m_apiRequests.end()) { m_calls.erase(thread); continue; }
+                 const auto& api = pending->second;
+-                const uint32_t result = call.result ? call.result : api.serverBuffer;
+-                if (api.receive.size && (!m_memory.ownsRamRange(result, api.receive.size) ||
++                const uint32_t result = call.result;
++                if (result && api.receive.size && (!m_memory.ownsRamRange(result, api.receive.size) ||
+                     !m_host.writeGuest(api.receive.address, m_memory.ram().data() + IopMemory::physicalAddress(result), api.receive.size)))
+                     throw std::runtime_error("Invalid NOWAIT RPC result buffer");
+                 RpcPacket response{};

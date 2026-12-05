@@ -1,0 +1,12 @@
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -73,7 +73,8 @@
+     m_vfWritePipeline = {};
+     m_viWritePipeline = {};
+     m_accWritePipeline = {};
+-    m_xgkick = {};
++    // XGKICK is reserved on VU0; its unused 64 KiB packet buffer is already empty.
++    if (m_unit == Unit::VU1) m_xgkick = {};
+     m_vfReady = {};
+     m_viReady = {};
+     m_accReady = {};

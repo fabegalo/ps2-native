@@ -1,0 +1,41 @@
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -193,6 +193,7 @@
+             callback = {};
+             initialized = false;
+             mediaMode = 0u;
++            lastTrayState = 0u;
+             currentLsn = 0u;
+             lastError = kCdvdErrorNone;
+             streamFlag = 0u;
+@@ -283,6 +284,22 @@
+             case 13: // sceCdDiskReady
+                 cpu.gpr[2] = kCdvdReadyComplete;
+                 return true;
++
++            case 14: // sceCdTrayReq: only the media-change query is implemented.
++            {
++                if (a0 != 2u) return false;
++                cpu.gpr[2] = 0u;
++                if (!memory.ownsRamRange(a1, sizeof(uint32_t))) return true;
++                const uint8_t tray = memory.read8(0x1f40200bu) & 1u;
++                std::vector<uint8_t> reply;
++                if (!memory.applyScmd(0x05u, {}, reply) || reply.size() != 1u || reply[0] != 0u)
++                    return true;
++                const uint32_t changed = tray != lastTrayState ? 1u : 0u;
++                if (!memory.writeRam(a1, &changed, sizeof(changed))) return true;
++                lastTrayState = tray;
++                cpu.gpr[2] = 1u;
++                return true;
++            }
+ 
+             case 24: // sceCdReadClock
+                 cpu.gpr[2] = readClock(a0) ? 1u : 0u;
+@@ -877,6 +894,7 @@
+         std::optional<CompletionCallback> completionCallback;
+         bool initialized = false;
+         uint32_t mediaMode = 0u;
++        uint8_t lastTrayState = 0u;
+         uint32_t currentLsn = 0u;
+         uint32_t lastError = kCdvdErrorNone;
+         uint32_t streamFlag = 0u;

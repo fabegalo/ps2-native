@@ -1,0 +1,91 @@
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <deque>
++#include <map>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -109,7 +110,8 @@
+         IopHost &m_host;
+         IopMemory &m_memory;
+         IopKernel &m_kernel;
+-        std::unordered_map<uint32_t, RpcServer> m_servers;
++        std::multimap<uint32_t, RpcServer> m_servers;
++        std::vector<uint32_t> m_queueOrder;
+         uint32_t m_nextDmaId = 1u;
+         bool m_sifInitialized = false;
+         bool m_holdBootEnd = false;
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -44,6 +44,7 @@
+         m_pendingCommands.clear();
+         m_pendingRpc.clear();
+         m_queueThreads.clear();
++        m_queueOrder.clear();
+         m_calls.clear();
+     }
+ 
+@@ -306,7 +307,16 @@
+             server.callbackBuffer = m_memory.read32(stackPointer + 20u);
+             server.queue = m_memory.read32(stackPointer + 24u);
+             server.priority = m_kernel.currentPriority();
+-            m_servers[server.sid] = server;
++            // Bind searches queues in creation order, then servers in registration order.
++            if (std::find(m_queueOrder.begin(), m_queueOrder.end(), server.queue) == m_queueOrder.end())
++                m_queueOrder.push_back(server.queue);
++            std::erase_if(m_servers, [&](const auto& item) { return item.second.serverData == server.serverData; });
++            const auto range = m_servers.equal_range(server.sid);
++            const auto order = std::find(m_queueOrder.begin(), m_queueOrder.end(), server.queue);
++            const auto position = std::find_if(range.first, range.second, [&](const auto& item) {
++                return std::find(m_queueOrder.begin(), m_queueOrder.end(), item.second.queue) > order;
++            });
++            m_servers.emplace_hint(position, server.sid, server);
+             if (server.serverData != 0u)
+             {
+                 m_memory.write32(server.serverData + 0x20u, server.sid);
+@@ -320,6 +330,8 @@
+             setV0(0);
+             return true;
+         case 19: // SetRpcQueue(queue, thread)
++            if (std::find(m_queueOrder.begin(), m_queueOrder.end(), cpu.gpr[4]) == m_queueOrder.end())
++                m_queueOrder.push_back(cpu.gpr[4]);
+             m_queueThreads[cpu.gpr[4]] = static_cast<int>(cpu.gpr[5]);
+             setV0(cpu.gpr[4]);
+             return true;
+@@ -328,6 +340,8 @@
+             setV0(0);
+             return true;
+         case 22: // RpcLoop: the thread now serves this queue's requests
++            if (std::find(m_queueOrder.begin(), m_queueOrder.end(), cpu.gpr[4]) == m_queueOrder.end())
++                m_queueOrder.push_back(cpu.gpr[4]);
+             if (const IopThread *thread = m_kernel.currentThread())
+                 m_queueThreads[cpu.gpr[4]] = thread->id;
+             m_kernel.sleepCurrent(cpu);
+@@ -778,14 +792,16 @@
+ 
+     void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
+     {
+-        for (auto server = m_servers.begin(); server != m_servers.end();)
+-        {
+-            const uint32_t function = IopMemory::physicalAddress(server->second.function);
+-            if (function >= base && function < base + size)
+-                server = m_servers.erase(server);
+-            else
+-                ++server;
+-        }
++        const auto contained = [&](uint32_t address) {
++            const uint32_t physical = IopMemory::physicalAddress(address);
++            return physical >= base && physical - base < size;
++        };
++        std::erase_if(m_servers, [&](const auto& item) {
++            const auto& server = item.second;
++            return contained(server.function) || contained(server.serverData) || contained(server.queue);
++        });
++        std::erase_if(m_queueThreads, [&](const auto& item) { return contained(item.first); });
++        std::erase_if(m_queueOrder, contained);
+     }
+ 
+     int IopRpcBridge::serverPriority(uint32_t sid) const noexcept

@@ -1,0 +1,47 @@
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -572,6 +572,19 @@
+                 uint32_t nextCyclePos = 0u;
+                 uint32_t nextDestVec = vuAddr;
+                 const uint32_t cycleSkip = cl >= wl ? cl - wl : 0u;
++#if defined(_M_X64) || defined(__SSE2__)
++                // STMASK is constant for this UNPACK; expand each used cycle once, not once per lane/vector.
++                __m128i laneMasks[4][4];
++                if (maskEnable)
++                    for (uint32_t cycle = 0; cycle < (wl < 4u ? wl : 4u); ++cycle)
++                    {
++                        const uint32_t byte = vif1_regs.mask >> (cycle * 8u);
++                        const __m128i selections = _mm_set_epi32((byte >> 6) & 3u, (byte >> 4) & 3u,
++                                                                 (byte >> 2) & 3u, byte & 3u);
++                        for (uint32_t select = 0; select < 4; ++select)
++                            laneMasks[cycle][select] = _mm_cmpeq_epi32(selections, _mm_set1_epi32(select));
++                    }
++#endif
+                 for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
+                 {
+                     const uint32_t cyclePos = nextCyclePos;
+@@ -811,6 +824,24 @@
+                     const uint32_t colIdx = (cyclePos > 3u) ? 3u : cyclePos;
+                     const uint32_t maskCycle = (cyclePos > 3u) ? 3u : cyclePos;
+ 
++#if defined(_M_X64) || defined(__SSE2__)
++                    if (handledFormat && maskEnable)
++                    {
++                        const __m128i row = _mm_loadu_si128(reinterpret_cast<const __m128i*>(vif1_regs.row));
++                        __m128i value = _mm_loadu_si128(reinterpret_cast<const __m128i*>(decompressed));
++                        if (canAdd && (mode == 1u || mode == 2u)) value = _mm_add_epi32(value, row);
++                        const __m128i *const masks = laneMasks[maskCycle];
++                        if (canAdd && (mode == 2u || mode == 3u))
++                            _mm_storeu_si128(reinterpret_cast<__m128i*>(vif1_regs.row),
++                                _mm_or_si128(_mm_and_si128(masks[0], value), _mm_andnot_si128(masks[0], row)));
++                        const __m128i result = _mm_or_si128(
++                            _mm_or_si128(_mm_and_si128(masks[0], value), _mm_and_si128(masks[1], row)),
++                            _mm_or_si128(_mm_and_si128(masks[2], _mm_set1_epi32(vif1_regs.col[colIdx])),
++                                         _mm_and_si128(masks[3], _mm_loadu_si128(reinterpret_cast<const __m128i*>(lanes)))));
++                        _mm_storeu_si128(reinterpret_cast<__m128i*>(m_vu1Data + destOff), result);
++                        continue;
++                    }
++#endif
+                     for (uint32_t field = 0u; field < 4u; ++field)
+                     {
+                         uint32_t maskSpec = 0u;

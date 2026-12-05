@@ -1,0 +1,14 @@
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -140,7 +140,10 @@
+                 [&](const Instruction &inst) { return inst.address == continuationPc; });
+             if (!continuationPc || next == m_instructions.end() || next->hasDelaySlot ||
+                 !m_delaySlot.isBranch || m_delaySlot.isCall || m_delaySlot.isJump)
+-                throw std::runtime_error(fmt::format("Unsupported nested EE branch at 0x{:X}", delayPc()));
++            {
++                m_ss << indent << m_gen.emitUnhandledInstruction(m_delaySlot, "Unsupported nested EE branch") << "\n";
++                return;
++            }
+             m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
+             ControlFlowEmitter nested(m_gen, m_delaySlot, *next, m_function, m_analysisResult, m_instructions);
+             std::istringstream lines(nested.emit());

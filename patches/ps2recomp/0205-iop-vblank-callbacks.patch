@@ -1,0 +1,203 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.h b/ps2xIOP/src/emulator/imports/iop_vblank.h
+--- a/ps2xIOP/src/emulator/imports/iop_vblank.h
++++ b/ps2xIOP/src/emulator/imports/iop_vblank.h
+@@ -1,20 +1,35 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <array>
++#include <vector>
+ 
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+     class IopKernel;
++    class IopMemory;
++    class IopGuestExecutor;
+ 
+     class IopVblank
+     {
+     public:
+-        explicit IopVblank(IopKernel &kernel) noexcept;
++        explicit IopVblank(IopKernel &kernel, IopMemory &memory) noexcept;
++
++        void reset();
++        void eraseRange(uint32_t base, uint32_t size);
++        void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
++        [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+ 
+     private:
++        struct Handler { uint32_t function, argument, gp; int32_t priority; };
+         IopKernel &m_kernel;
++        IopMemory &m_memory;
++        std::array<std::vector<Handler>, 2> m_handlers;
++        std::array<uint64_t, 2> m_next{UINT64_MAX, UINT64_MAX};
++        bool m_initialized = false;
++        bool m_servicing = false;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_vblank.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
+@@ -3,12 +3,64 @@
+ #include "../core/iop_cpu.h"
+ #include "../iop_emulator_const.h"
+ #include "../core/iop_kernel.h"
++#include "../core/iop_memory.h"
++#include "../services/iop_rpc.h"
++#include <algorithm>
+ 
+ namespace ps2x::iop::detail
+ {
+-    IopVblank::IopVblank(IopKernel &kernel) noexcept
+-        : m_kernel(kernel)
++    IopVblank::IopVblank(IopKernel &kernel, IopMemory &memory) noexcept
++        : m_kernel(kernel), m_memory(memory)
+     {
++    }
++
++    void IopVblank::reset()
++    {
++        for (auto &handlers : m_handlers) handlers.clear();
++        m_next.fill(UINT64_MAX);
++        m_initialized = m_servicing = false;
++    }
++
++    void IopVblank::eraseRange(uint32_t base, uint32_t size)
++    {
++        for (unsigned phase = 0; phase < 2; ++phase) {
++            std::erase_if(m_handlers[phase], [&](const Handler &h) {
++                return h.function >= base && h.function - base < size;
++            });
++            if (m_handlers[phase].empty()) m_next[phase] = UINT64_MAX;
++        }
++    }
++
++    uint64_t IopVblank::nextEventCycle(uint64_t fallback) const noexcept
++    {
++        if (m_servicing || !m_memory.interruptControl()) return fallback;
++        for (unsigned phase = 0; phase < 2; ++phase)
++            if (m_memory.interruptMask() & (1u << (phase ? 11u : 0u)))
++                fallback = std::min(fallback, m_next[phase]);
++        return fallback;
++    }
++
++    void IopVblank::serviceDue(uint64_t currentCycle, IopGuestExecutor &executor)
++    {
++        if (m_servicing || !m_memory.interruptControl()) return;
++        m_servicing = true;
++        struct Guard { bool &value; ~Guard() { value = false; } } guard{m_servicing};
++        for (unsigned phase = 0; phase < 2; ++phase) {
++            if (currentCycle < m_next[phase] || !(m_memory.interruptMask() & (1u << (phase ? 11u : 0u)))) continue;
++            const uint64_t offset = phase ? kVblankEndPhaseCycles : 0u;
++            // A masked interrupt stays pending; unmasking delivers it once, not a burst of missed fields.
++            m_next[phase] = currentCycle - currentCycle % kVblankPeriodCycles + offset;
++            if (m_next[phase] <= currentCycle) m_next[phase] += kVblankPeriodCycles;
++            const uint32_t control = m_memory.interruptControl();
++            m_memory.setInterruptControl(0);
++            struct Resume { IopMemory &memory; uint32_t control; ~Resume() { memory.setInterruptControl(control); } } resume{m_memory, control};
++            auto &handlers = m_handlers[phase];
++            for (auto it = handlers.begin(); it != handlers.end();) {
++                const uint32_t keep = executor.executeGuestFunctionWithBudget(it->function, it->argument, 0, 0, 0, it->gp, 100000u);
++                if (keep) ++it; else it = handlers.erase(it);
++            }
++            if (handlers.empty()) m_next[phase] = UINT64_MAX;
++        }
+     }
+ 
+     bool IopVblank::dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle)
+@@ -32,9 +84,38 @@
+         }
+         case 8: // RegisterVblankHandler
+         case 9: // ReleaseVblankHandler
+-            // Callback delivery is not required by the scheduler wait ABI yet.
+-            cpu.gpr[2] = 0u;
++        {
++            if (m_servicing) { cpu.gpr[2] = uint32_t(-100); return true; }
++            const unsigned phase = cpu.gpr[4] ? 1u : 0u;
++            auto &handlers = m_handlers[phase];
++            const uint32_t function = cpu.gpr[ordinal == 8 ? 6 : 5];
++            const auto found = std::find_if(handlers.begin(), handlers.end(), [&](const Handler &h) { return h.function == function; });
++            if (ordinal == 9) {
++                if (found == handlers.end()) cpu.gpr[2] = uint32_t(-105);
++                else { handlers.erase(found); cpu.gpr[2] = 0; }
++                if (handlers.empty()) m_next[phase] = UINT64_MAX;
++                return true;
++            }
++            // The original service has 16 slots, including its two internal wait handlers.
++            if (m_handlers[0].size() + m_handlers[1].size() >= 14) { cpu.gpr[2] = uint32_t(-400); return true; }
++            if (found != handlers.end()) { cpu.gpr[2] = uint32_t(-104); return true; }
++            if (!function || (function & 3u)) { cpu.gpr[2] = uint32_t(-101); return true; }
++            const Handler handler{function, cpu.gpr[7], cpu.gpr[28], int32_t(cpu.gpr[5])};
++            const auto position = std::upper_bound(handlers.begin(), handlers.end(), handler.priority,
++                [](int32_t priority, const Handler &h) { return priority < h.priority; });
++            handlers.insert(position, handler);
++            if (!m_initialized) {
++                m_memory.setInterruptMask(m_memory.interruptMask() | 1u | (1u << 11u));
++                m_initialized = true;
++            }
++            if (m_next[phase] == UINT64_MAX) {
++                const uint64_t offset = phase ? kVblankEndPhaseCycles : 0u;
++                m_next[phase] = currentCycle - currentCycle % kVblankPeriodCycles + offset;
++                if (m_next[phase] <= currentCycle) m_next[phase] += kVblankPeriodCycles;
++            }
++            cpu.gpr[2] = 0;
+             return true;
++        }
+         default:
+             return false;
+         }
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -110,7 +110,7 @@
+               sysmem(host, memory),
+               kernel(memory),
+               cdvd(host, memory, kernel),
+-              vblank(kernel),
++              vblank(kernel, memory),
+               rpc(host, memory, kernel),
+               sysclib(memory),
+               stdio(host, memory),
+@@ -141,6 +141,7 @@
+             cdvd.reset();
+             intrman.reset();
+             timrman.reset();
++            vblank.reset();
+             ioman.reset();
+             usbd.setActive(false);
+             pendingDmaInterrupts.clear();
+@@ -611,6 +612,7 @@
+                 if (!step(cpu) || (stopOnException && cpu.exception))
+                     break;
+                 serviceSpu2();
++                if (totalCycles >= vblank.nextEventCycle(UINT64_MAX)) vblank.serviceDue(totalCycles, *this);
+                 if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
+                     servicePendingDmaInterrupts();
+                 if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
+@@ -941,6 +943,7 @@
+                     servicePendingDmaInterrupts();
+                     servicePendingGuestCallbacks();
+                     timrman.serviceDue(totalCycles, *this);
++                    vblank.serviceDue(totalCycles, *this);
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+                     {
+@@ -950,6 +953,7 @@
+                         if (!pendingGuestCallbacks.empty())
+                             nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
+                         nextWake = timrman.nextEventCycle(nextWake);
++                        nextWake = vblank.nextEventCycle(nextWake);
+                         // AutoDMA completions fall on SPU2 block boundaries; sleeping past them starves streams.
+                         nextWake = std::min(nextWake, memory.hasSpu2Backend() ? memory.nextSpu2Event() : spu2Cycle + static_cast<uint64_t>(memory.spu2FramesUntilBlock()) * IopSpu2::kCyclesPerSample);
+                         // Bound the skip so SPU2 output still advances at least once per 1 ms of IOP time.
+@@ -1208,6 +1212,7 @@
+             // A removable IRX normally exposes a stop entry through module metadata. We do not guess it; terminate owned execution and release the image cleanly.
+             kernel.terminateThreadsInRange(it->second.base, it->second.size);
+             rpc.removeServersInRange(it->second.base, it->second.size);
++            vblank.eraseRange(it->second.base, it->second.size);
+             imports.eraseRange(it->second.base, it->second.size);
+             aot.eraseRange(it->second.base, it->second.size);
+             if (it->second.reserved)

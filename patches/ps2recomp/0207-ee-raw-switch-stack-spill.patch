@@ -1,0 +1,13 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2694,6 +2694,9 @@
+                            delay.opcode == OPCODE_XORI || delay.opcode == OPCODE_LUI ||
+                            delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU) {
+                     written = delay.rt;
++                } else if ((delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD) && delay.rs == GPR_SP) {
++                    // A stack spill changes memory, but leaves the bound and table registers intact.
++                    written = 0u;
+                 } else {
+                     return;
+                 }

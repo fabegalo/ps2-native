@@ -1,0 +1,11 @@
+--- a/pcsx2/x86/microVU_Misc.h
++++ b/pcsx2/x86/microVU_Misc.h
+@@ -310,7 +310,7 @@
+ // Note: You MUST disable doJumpCaching if you enable this option.
+ 
+ // Handling of D-Bit in Micro Programs
+-static constexpr bool doDBitHandling = false;
++static constexpr bool doDBitHandling = true;
+ // This flag shouldn't be enabled in released versions of games. Any games which
+ // need this method of pausing the VU should be using the T-Bit instead, however
+ // this could prove useful for VU debugging.

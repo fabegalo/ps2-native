@@ -1,0 +1,22 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -3050,7 +3050,8 @@
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+ 
+-    if (!m_rdram || !m_gsVRAM || m_path3Masked)
++    // A new DMA may continue an earlier GIF tag; only the stream assembler can consume it.
++    if (!m_rdram || !m_gsVRAM || m_path3Masked || !transferState()->path3.empty())
+         return false;
+     if (m_gifArbiter && !m_gifArbiter->empty())
+         return false;
+@@ -3247,7 +3248,8 @@
+     static constexpr uint32_t D_STAT = 0x1000E010u;
+     static constexpr uint32_t D_CTRL = 0x1000E000u;
+ 
+-    if (!m_rdram || !m_gsVRAM || m_path3Masked)
++    // A new DMA may continue an earlier GIF tag; only the stream assembler can consume it.
++    if (!m_rdram || !m_gsVRAM || m_path3Masked || !transferState()->path3.empty())
+         return false;
+     if (m_gifArbiter && !m_gifArbiter->empty())
+         return false;

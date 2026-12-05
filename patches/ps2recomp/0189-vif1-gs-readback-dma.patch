@@ -1,0 +1,135 @@
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -3,6 +3,7 @@
+ #include "runtime/ps2_memory.h"
+ 
+ namespace ps2x::iop { class IopSubsystem; }
++class GS;
+ 
+ // Owned by PS2Memory and used only by the EE executor. Kept out of the public ABI.
+ struct PS2Memory::TransferState
+@@ -14,6 +15,7 @@
+     std::vector<uint8_t> gif;
+     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
+     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
++    GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
+     bool eeSifInitialized = false;
+     uint32_t mode = 0;
+     bool consumerActive = false;
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -595,6 +595,7 @@
+     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
+     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
+     m_memory.transferState()->iop = m_iopSubsystem.get();
++    m_memory.transferState()->gs = &m_gs;
+ 
+     m_eeScheduler = std::make_unique<EeScheduler>(*this);
+ 
+@@ -645,6 +646,7 @@
+         requestStop();
+         ps2vif1worker::setIdleNotify(m_memory, nullptr);
+         m_memory.transferState()->iop = nullptr;
++        m_memory.transferState()->gs = nullptr;
+         m_iopSubsystem.reset();
+         m_iopHost.reset();
+ #if defined(PLATFORM_VITA)
+@@ -775,6 +777,7 @@
+ bool PS2Runtime::syncCoreSubsystems()
+ {
+     m_memory.transferState()->iop = m_iopSubsystem.get();
++    m_memory.transferState()->gs = &m_gs;
+     uint8_t *const rdram = m_memory.getRDRAM();
+     uint8_t *const gsVram = m_memory.getGSVRAM();
+     if (!rdram || !gsVram)
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -751,8 +751,10 @@
+     m_vif1PendingPath2ImageQwc = 0u;
+     m_vif1PendingPath2DirectHl = false;
+     auto* const iop = transferState()->iop;
++    auto* const gs = transferState()->gs;
+     *transferState() = TransferState{};
+     transferState()->iop = iop;
++    transferState()->gs = gs;
+     resetEeTimers();
+ 
+     try
+@@ -1727,6 +1729,7 @@
+         wakeLazyCheckpoint(*this, true);
+     if (g_vif1Worker &&
+         ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
++         (address == 0x10009000u && (value & 0x101u) == 0x100u) ||
+          ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u) &&
+           (m_ioRegisters[0x1000E000u] & 0xCu) != 0u)))
+         ps2vif1worker::sync(*this); // GIF/VIF1 registers, and MFIFO DMA that drains to VIF1 or PATH3
+@@ -1843,6 +1846,9 @@
+         auto &regs = channel ? vif1_regs : vif0_regs;
+         switch (address & 0x3FFu)
+         {
++        case 0x00u: // Only VIF1 STAT.FDR is writable.
++            if (channel) regs.stat = (regs.stat & ~(1u << 23u)) | (value & (1u << 23u));
++            break;
+         case 0x10u:     // VIF1_FBRST
+             if (value & 0x1u) // RST
+             {
+@@ -1945,6 +1951,36 @@
+ 
+             if (tryProcessScratchpadDma(channelBase, value) || tryStartIpuDma(channelBase, value))
+             {
++                return true;
++            }
++
++            if (channelBase == 0x10009000u && !(value & 1u)) // VIF1 DIR=0: GS FIFO to EE memory.
++            {
++                if ((value & 0xcu) != 0u)
++                    throw std::runtime_error("Unsupported VIF1 reverse DMA mode");
++                uint32_t remaining = qwc & 0xffffu;
++                if (!remaining) { completeDmacChannel(channelBase, 1u); return true; }
++                auto* const gs = transferState()->gs;
++                if (!gs || !(vif1_regs.stat & (1u << 23u))) return true;
++                while (remaining)
++                {
++                    const uint32_t address = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x10u]);
++                    const bool scratch = isScratchpad(address);
++                    const uint32_t offset = translateAddress(address);
++                    const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
++                    inRange(offset, 16u, limit, "VIF1 reverse DMA destination", address);
++                    const uint32_t bytes = std::min(remaining * 16u, limit - offset);
++                    auto* const destination = (scratch ? m_scratchpad : m_rdram) + offset;
++                    const uint32_t copied = gs->consumeLocalToHostBytes(destination, bytes);
++                    if (copied > bytes) throw std::runtime_error("GS FIFO exceeded the VIF1 DMA request");
++                    if (!copied) break; // No data yet: keep STR/QWC live for the next checkpoint.
++                    // The final FIFO quadword can contain padding beyond the packed pixel bytes.
++                    const uint32_t quadwords = (copied + 15u) / 16u;
++                    remaining -= quadwords;
++                    m_ioRegisters[channelBase + 0x10u] += quadwords * 16u;
++                    m_ioRegisters[channelBase + 0x20u] = remaining;
++                }
++                if (!remaining) completeDmacChannel(channelBase, 1u);
+                 return true;
+             }
+ 
+@@ -3446,6 +3482,12 @@
+     if ((address >= 0x10003800u && address < 0x10003A00u) ||
+         (address >= 0x10003C00u && address < 0x10003E00u))
+     {
++        if (address == 0x10003c00u && (vif1_regs.stat & (1u << 23u))) {
++            auto* const gs = transferState()->gs;
++            const size_t pending = gs ? gs->getDebugSnapshot().localToHostPendingBytes : 0u;
++            const uint32_t fqc = static_cast<uint32_t>(std::min<size_t>(16u, (pending + 15u) / 16u));
++            vif1_regs.stat = (vif1_regs.stat & ~(0x1fu << 24u)) | (fqc << 24u);
++        }
+         const auto &regs = address >= 0x10003C00u ? vif1_regs : vif0_regs;
+         if (address & 0xFu) return 0u;
+         switch (address & 0x3FFu)
+@@ -3518,6 +3560,9 @@
+                 serviceIpuDma();
+                 return m_ioRegisters[address];
+             }
++            // Reverse VIF1 completes when GS bytes arrive, never on a CHCR status read.
++            if (address == 0x10009000u && (m_ioRegisters[address] & 0x101u) == 0x100u)
++                return m_ioRegisters[address];
+             // VIF command interrupts keep the DMA active until FBRST.STC resumes it.
+             if ((address == 0x10008000u && transferState()->vifDmaPending[0]) ||
+                 (address == 0x10009000u && transferState()->vifDmaPending[1]))

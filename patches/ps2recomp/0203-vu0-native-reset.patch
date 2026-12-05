@@ -1,0 +1,35 @@
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1696,7 +1696,8 @@
+ 
+     // VU0 can address VU1 registers; finish earlier VIF1 work before sharing microVU state.
+     ps2vif1worker::sync(m_memory);
+-    m_vu0.reset();
++    // The native runner only uses architectural state, which the import fully initializes.
++    if (!pcsx2vu0::hasRunner()) m_vu0.reset();
+     copyVu0ContextToState(ctx, m_vu0.state());
+     if (!pcsx2vu0::run(vu0Code, vu0Data, startPC, m_vu0.state(), m_memory.getVU0CodeGeneration(), 4096))
+         m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+@@ -391,6 +391,10 @@
+     {
+         if (s_resetter) s_resetter();
+     }
++    bool hasRunner() noexcept
++    {
++        return s_runner != nullptr;
++    }
+     bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
+              uint64_t codeGeneration, uint32_t maxCycles)
+     {
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+@@ -36,6 +36,7 @@
+                             uint64_t codeGeneration, uint32_t maxCycles);
+     void setRunner(Runner runner, void (*resetter)());
+     void reset(); // new console memory binding: discard the previous console's compiled code
++    bool hasRunner() noexcept;
+     bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
+              uint64_t codeGeneration, uint32_t maxCycles);
+ }

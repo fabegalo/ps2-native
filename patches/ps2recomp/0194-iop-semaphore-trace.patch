@@ -1,0 +1,19 @@
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -290,12 +290,15 @@
+             const uint32_t ra = cpu.gpr[31];
+             const ImportDisposition disposition = dispatchServiceImport(call, cpu);
+             if (trace && !iequals(call.library, "sysclib") && !iequals(call.library, "intrman") &&
+-                !iequals(call.library, "thsemap") && disposition != ImportDisposition::JumpToGuest)
++                disposition != ImportDisposition::JumpToGuest)
+             {
+                 std::ostringstream out;
+                 out << "[IOP-IMPORT] " << call.library << ':' << std::dec << call.ordinal << std::hex << " ra=0x" << ra
+                     << " a=" << a[0] << ',' << a[1] << ',' << a[2] << ',' << a[3] << " v0=" << cpu.gpr[2]
+                     << (disposition == ImportDisposition::Missing ? " missing" : "");
++                if (iequals(call.library, "thsemap") && call.ordinal == 4 && memory.ownsRamRange(a[0], 16u))
++                    out << " descriptor=" << memory.read32(a[0]) << ',' << memory.read32(a[0] + 4u)
++                        << ',' << memory.read32(a[0] + 8u) << ',' << memory.read32(a[0] + 12u);
+                 if (iequals(call.library, "sifman") && call.ordinal == 7)
+                     for (uint32_t i = 0; i < std::min<uint32_t>(a[1], 4u); ++i)
+                         out << " [src=" << memory.read32(a[0] + 16u * i) << " dst=" << memory.read32(a[0] + 16u * i + 4u)

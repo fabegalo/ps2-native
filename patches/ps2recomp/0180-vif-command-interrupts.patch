@@ -1,0 +1,189 @@
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -8,6 +8,9 @@
+ struct PS2Memory::TransferState
+ {
+     std::array<std::vector<uint8_t>, 2> vif;
++    std::array<std::vector<uint8_t>, 2> vifBlocked;
++    std::array<bool, 2> vifDmaPending{};
++    uint32_t vifInterrupts = 0u; // delivered to the scheduler on the EE thread
+     std::vector<uint8_t> gif;
+     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
+     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
+--- a/ps2xRuntime/src/lib/ps2_transfer.cpp
++++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
+@@ -41,7 +41,14 @@
+ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (!data || !sizeBytes) return;
+-    auto &pending = transferState()->vif[channel];
++    auto &state = *transferState();
++    auto &regs = channel ? vif1_regs : vif0_regs;
++    auto &pending = state.vif[channel];
++    if (regs.stat & (1u << 9u)) // VIS: retain commands until FBRST.STC.
++    {
++        state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
++        return;
++    }
+     while (sizeBytes || !pending.empty())
+     {
+         uint32_t required = 4u;
+@@ -63,10 +70,26 @@
+             required = vifCommandBytes(command, channel ? vif1_regs.cycle : vif0_regs.cycle);
+             if (required > 4u) continue;
+         }
++        uint32_t command = 0;
++        std::memcpy(&command, pending.data(), sizeof command);
+         if (channel) executeVIF1Data(pending.data(), required);
+         else executeVIF0Data(pending.data(), required);
+-        (channel ? vif1_regs : vif0_regs).num = 0u;
++        regs.num = 0u;
+         pending.clear();
++        if ((command & 0x80000000u) && !(regs.err & 1u))
++        {
++            regs.stat |= 1u << 11u; // INT, after the complete command payload.
++            if (((command >> 24u) & 0x7Fu) != 0x07u) regs.stat |= 1u << 9u; // MARK does not set VIS.
++            ps2vif1worker::runOnEe([this, channel] {
++                raiseIntcStatus(4u + channel);
++                transferState()->vifInterrupts |= 1u << channel;
++            });
++            if (regs.stat & (1u << 9u))
++            {
++                state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
++                return;
++            }
++        }
+     }
+ }
+ 
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -116,12 +116,8 @@
+         const uint8_t opcode = static_cast<uint8_t>((cmd >> 24) & 0x7Fu);
+         const uint16_t imm = static_cast<uint16_t>(cmd & 0xFFFFu);
+         const uint8_t num = static_cast<uint8_t>((cmd >> 16) & 0xFFu);
+-        const bool irq = (cmd & 0x80000000u) != 0u;
+-
+         vif0_regs.code = cmd;
+         vif0_regs.num = num;
+-        if (irq)
+-            vif0_regs.stat |= (1u << 11);
+ 
+         if (opcode == VIF_NOP)
+         {
+@@ -324,13 +320,9 @@
+         uint8_t opcode = (cmd >> 24) & 0x7F;
+         uint16_t imm = cmd & 0xFFFF;
+         uint8_t num = (cmd >> 16) & 0xFF;
+-        const bool irq = (cmd & 0x80000000u) != 0u;
+-
+         // Track most-recent command for VIFn_CODE emulation.
+         vif1_regs.code = cmd;
+         vif1_regs.num = num;
+-        if (irq)
+-            vif1_regs.stat |= (1u << 11); // INT
+ 
+         if (opcode == VIF_NOP)
+         {
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -524,6 +524,11 @@
+ 
+     void completeDeferredDma(PS2Memory &memory, uint32_t channelBase, uint32_t cause)
+     {
++        if (cause == 1u && (memory.vif1_regs.stat & (1u << 9u)))
++        {
++            memory.transferState()->vifDmaPending[1] = true;
++            return;
++        }
+         static constexpr uint32_t kDStat = 0x1000E010u;
+         uint32_t dstat = memory.m_ioRegisters.count(kDStat) ? memory.m_ioRegisters[kDStat] : 0u;
+         dstat |= 1u << cause;
+@@ -1848,6 +1853,9 @@
+                     m_vif1PendingPath2DirectHl = false;
+                 }
+                 transferState()->vif[channel].clear();
++                transferState()->vifBlocked[channel].clear();
++                transferState()->vifInterrupts &= ~(1u << channel);
++                transferState()->vifDmaPending[channel] = false;
+                 if (channel) m_path3Masked = false;
+                 if (channel && wasPath3Masked)
+                     flushMaskedPath3Packets();
+@@ -1855,7 +1863,17 @@
+             if (value & 0x8u) // STC
+             {
+                 regs.stat &= ~((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13));
+-            }
++                auto blocked = std::move(transferState()->vifBlocked[channel]);
++                processVifStream(channel, blocked.data(), static_cast<uint32_t>(blocked.size()));
++                if (transferState()->vifDmaPending[channel] && !(regs.stat & (1u << 9u)))
++                {
++                    transferState()->vifDmaPending[channel] = false;
++                    completeDmacChannel(channel ? 0x10009000u : 0x10008000u, channel);
++                }
++            }
++            break;
++        case 0x20u:
++            regs.err = value & 7u;
+             break;
+         case 0x30u:
+             regs.mark = value & 0xFFFFu;
+@@ -2899,14 +2917,16 @@
+         m_ioRegisters[GIF_CHANNEL + 0x00] &= ~0x100u;
+         m_ioRegisters[GIF_CHANNEL + 0x20] = 0;
+     }
+-    if (hadVif0)
++    if (hadVif0 && (vif0_regs.stat & (1u << 9u))) transferState()->vifDmaPending[0] = true;
++    if (hadVif0 && !(vif0_regs.stat & (1u << 9u)))
+     {
+         raiseDStatChannel(0u); // VIF0 channel
+         queueCompletedDmacCause(0u);
+         m_ioRegisters[VIF0_CHANNEL + 0x00] &= ~0x100u;
+         m_ioRegisters[VIF0_CHANNEL + 0x20] = 0;
+     }
+-    if (hadVif1 && !vif1Deferred && m_stalledDrainChannel != VIF1_CHANNEL)
++    if (hadVif1 && !vif1Deferred && (vif1_regs.stat & (1u << 9u))) transferState()->vifDmaPending[1] = true;
++    if (hadVif1 && !vif1Deferred && m_stalledDrainChannel != VIF1_CHANNEL && !(vif1_regs.stat & (1u << 9u)))
+     {
+         raiseDStatChannel(1u); // VIF1 channel
+         queueCompletedDmacCause(1u);
+@@ -3353,6 +3373,8 @@
+                 worker && (channel == 0x10009000u ? worker->vif1Pending : worker->gifPending))
+                 continue;
+         }
++        if ((channel == 0x10008000u && transferState()->vifDmaPending[0]) ||
++            (channel == 0x10009000u && transferState()->vifDmaPending[1])) continue;
+         const uint32_t before = m_ioRegisters[channel];
+         if (!(before & 0x100u)) continue;
+         const uint32_t madr = m_ioRegisters[channel + 0x10u], qwc = m_ioRegisters[channel + 0x20u];
+@@ -3496,6 +3518,10 @@
+                 serviceIpuDma();
+                 return m_ioRegisters[address];
+             }
++            // VIF command interrupts keep the DMA active until FBRST.STC resumes it.
++            if ((address == 0x10008000u && transferState()->vifDmaPending[0]) ||
++                (address == 0x10009000u && transferState()->vifDmaPending[1]))
++                return m_ioRegisters[address];
+             // A drain parked on DMAC stall control is genuinely still running.
+             if (address == m_stalledDrainChannel)
+                 return m_ioRegisters[address];
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1721,6 +1721,9 @@
+     {
+         ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
+     }
++    const uint32_t vifInterrupts = std::exchange(m_memory.transferState()->vifInterrupts, 0u);
++    for (uint32_t channel = 0u; channel < 2u; ++channel)
++        if (vifInterrupts & (1u << channel)) eeScheduler().dispatchIrq(false, 4u + channel);
+     extern bool ps2ConsumeGsInterruptRequest(); // gs_frontend.cpp
+     if (ps2ConsumeGsInterruptRequest())
+         eeScheduler().dispatchIrq(false, 0u); // INTC_GS
+@@ -2488,6 +2491,7 @@
+     try
+     {
+         m_memory.write128(vaddr, value);
++        drainCompletedDmacHandlers(rdram);
+     }
+     catch (const std::exception &)
+     {

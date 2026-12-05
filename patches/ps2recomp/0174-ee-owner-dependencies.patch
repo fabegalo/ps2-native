@@ -1,0 +1,70 @@
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -306,8 +306,6 @@
+             if (!cg.m_moduleIdentity.empty()) ss << "#include \"runtime/ee_aot.h\"\n";
+             ss << "#include \"ps2_runtime_macros.h\"\n";
+             ss << "#include \"ps2_runtime.h\"\n";
+-            if (cg.m_moduleIdentity.empty()) ss << "#include <ps2_recompiled_functions.h>\n";
+-            ss << "#include <ps2_recompiled_stubs.h>\n\n";
+             ss << "#include \"ps2_syscalls.h\"\n";
+             ss << "#include \"ps2_stubs.h\"\n\n";
+             if (cg.m_relocatable) ss << "extern uint32_t " << cg.moduleDelta() << ";\n\n";
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -239,6 +239,8 @@
+             return false;
+         }
+ 
++        // Declare only the actual callee; adding catalogue entries must not rebuild unrelated owners.
++        m_ss << indent << "void " << functionName << "(uint8_t*, R5900Context*, PS2Runtime*);\n";
+         m_ss << indent << functionName << "(rdram, ctx, runtime); return;\n";
+         return true;
+     }
+--- a/ps2xRuntime/cmake/PS2EEAot.cmake
++++ b/ps2xRuntime/cmake/PS2EEAot.cmake
+@@ -1,5 +1,24 @@
+ # Native EE modules prepared by the SDK recompiler. Content identity and
+ # preparation receipts belong to the caller's content/preparation boundary.
++function(ps2x_group_ee_aot_sources target groups)
++    # Stable groups keep newly learned functions from shifting later unity batches.
++    foreach(_source IN LISTS ARGN)
++        get_filename_component(_name "${_source}" NAME)
++        if(_name STREQUAL "register_functions.cpp")
++            set_source_files_properties("${_source}" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
++        else()
++            string(SHA256 _hash "${_name}")
++            string(SUBSTRING "${_hash}" 0 2 _prefix)
++            if(groups GREATER 256)
++                string(SUBSTRING "${_hash}" 0 4 _prefix)
++            endif()
++            math(EXPR _group "0x${_prefix} % ${groups}")
++            set_source_files_properties("${_source}" PROPERTIES UNITY_GROUP "ee_${_group}")
++        endif()
++    endforeach()
++    set_target_properties(${target} PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
++endfunction()
++
+ function(ps2x_add_ee_aot_module target generated)
+     file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
+     if(NOT _sources OR NOT EXISTS "${generated}/register_functions.cpp")
+@@ -8,19 +27,7 @@
+     add_library(${target} STATIC EXCLUDE_FROM_ALL ${_sources})
+     target_include_directories(${target} PRIVATE "${generated}")
+     target_link_libraries(${target} PRIVATE ps2_runtime)
+-    # Stable groups keep newly learned functions from shifting later unity batches.
+-    foreach(_source IN LISTS _sources)
+-        get_filename_component(_name "${_source}" NAME)
+-        if(_name STREQUAL "register_functions.cpp")
+-            set_source_files_properties("${_source}" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+-        else()
+-            string(SHA256 _hash "${_name}")
+-            string(SUBSTRING "${_hash}" 0 2 _prefix)
+-            math(EXPR _group "0x${_prefix} % 64")
+-            set_source_files_properties("${_source}" PROPERTIES UNITY_GROUP "ee_${_group}")
+-        endif()
+-    endforeach()
+-    set_target_properties(${target} PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
++    ps2x_group_ee_aot_sources(${target} 64 ${_sources})
+     if(MSVC)
+         target_compile_options(${target} PRIVATE /bigobj /FS)
+     endif()

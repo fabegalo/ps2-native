@@ -1,0 +1,79 @@
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+@@ -27,3 +27,15 @@
+     // Hands every later run() to another VU1 engine (the host's microVU JIT), which then owns the VU1 registers.
+     void setRunner(Runner runner);
+ }
++
++// VU0 shares its architectural registers with the EE; the host imports/exports this state on each call.
++struct VU1State;
++namespace pcsx2vu0
++{
++    using Runner = void (*)(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
++                            uint64_t codeGeneration, uint32_t maxCycles);
++    void setRunner(Runner runner, void (*resetter)());
++    void reset(); // new console memory binding: discard the previous console's compiled code
++    bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
++             uint64_t codeGeneration, uint32_t maxCycles);
++}
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+@@ -374,3 +374,28 @@
+         return result;
+     }
+ }
++
++namespace pcsx2vu0
++{
++    namespace
++    {
++        Runner s_runner = nullptr;
++        void (*s_resetter)() = nullptr;
++    }
++    void setRunner(Runner runner, void (*resetter)())
++    {
++        s_runner = runner;
++        s_resetter = resetter;
++    }
++    void reset()
++    {
++        if (s_resetter) s_resetter();
++    }
++    bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
++             uint64_t codeGeneration, uint32_t maxCycles)
++    {
++        if (!s_runner) return false;
++        s_runner(microMem, dataMem, startPc, state, codeGeneration, maxCycles);
++        return true;
++    }
++}
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -861,6 +861,7 @@
+                                          m_eeScheduler->postEvent(EeEvent{EeEventType::Dmac, 1u, 0u});
+                                  });
+     resetIop();
++    pcsx2vu0::reset();
+     m_vu0.reset();
+     m_vu1.reset();
+ 
+@@ -1669,12 +1670,15 @@
+         return;
+     }
+ 
++    // VU0 can address VU1 registers; finish earlier VIF1 work before sharing microVU state.
++    ps2vif1worker::sync(m_memory);
+     m_vu0.reset();
+     copyVu0ContextToState(ctx, m_vu0.state());
+-    m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+-                  vu0Data, PS2_VU0_DATA_SIZE,
+-                  m_gs, &m_memory,
+-                  startPC, 0u, ctx->vu0_itop, 4096);
++    if (!pcsx2vu0::run(vu0Code, vu0Data, startPC, m_vu0.state(), m_memory.getVU0CodeGeneration(), 4096))
++        m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
++                      vu0Data, PS2_VU0_DATA_SIZE,
++                      m_gs, &m_memory,
++                      startPC, 0u, ctx->vu0_itop, 4096);
+     copyVu0StateToContext(m_vu0.state(), ctx);
+ }
+ 

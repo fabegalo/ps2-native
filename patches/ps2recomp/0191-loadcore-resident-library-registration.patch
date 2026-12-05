@@ -1,0 +1,31 @@
+--- a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+@@ -36,10 +36,25 @@
+         case 21:
+             setV0(0u);
+             return true;
+-        case 6:
+-        case 10:
+-            setV0(m_imports.registerExportTable(a0) ? 0u : 0xFFFFFFFFu);
++        case 6: // RegisterLibraryEntries rejects an existing equal/newer minor of the same major.
++        case 10: // RegisterNonAutoLinkEntries permits another instance.
++        {
++            constexpr int32_t kLibraryFound = -212, kIllegalLibrary = -214;
++            if (!m_memory.ownsRamRange(a0, 20u) || m_memory.read32(a0) != 0x41c00000u)
++            {
++                setV0(static_cast<uint32_t>(kIllegalLibrary));
++                return true;
++            }
++            const uint16_t version = m_memory.read16(a0 + 8u);
++            const uint32_t existing = m_imports.findTable(m_memory.readString(a0 + 12u, 8u), version);
++            if (ordinal == 6u && existing && m_memory.read16(existing + 8u) >= version)
++            {
++                setV0(static_cast<uint32_t>(kLibraryFound));
++                return true;
++            }
++            setV0(m_imports.registerExportTable(a0) ? 0u : static_cast<uint32_t>(kIllegalLibrary));
+             return true;
++        }
+         case 7:
+             setV0(m_imports.releaseExportTable(a0) ? 0u : 0xFFFFFFFFu);
+             return true;
