@@ -1,4 +1,4 @@
-# VU1 JIT: PCSX2's microVU and x86 emitter from the locked tree in _pcsx2 (set by PCSX2Components.cmake), plus our
+# VU0/VU1 JIT: PCSX2's microVU and x86 emitter from the locked tree in _pcsx2 (set by PCSX2Components.cmake), plus our
 # glue in src/host. x86-64 only; ps2n_pcsx2_microvu is an empty interface elsewhere and the vu_pcsx2 interpreter runs.
 # shortcut: MSVC x64 only for now (the glue reserves code memory with VirtualAlloc); GCC/Clang x64 need an mmap
 # reservation and -msse4.1.
@@ -24,8 +24,9 @@ target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR
 # The prefix renames PCSX2's VU types and globals away from vu_pcsx2's trimmed copies in ps2_runtime.
 target_compile_options(ps2n_pcsx2_microvu_impl PRIVATE /Zc:preprocessor /permissive- /utf-8 /W0
     "/FI${PROJECT_SOURCE_DIR}/src/host/pcsx2_microvu_prefix.h")
-# Only the bridge header (vu_pcsx2/pcsx2_vu1_bridge.h): ps2_runtime's own include paths would shadow PCSX2's headers.
+# PCSX2's include paths come first; only the unique bridge and runtime/ps2_vu1.h contract are used from the SDK.
 target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR}/external/ps2recomp/ps2xRuntime/src/lib")
+target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR}/external/ps2recomp/ps2xRuntime/include")
 target_link_libraries(ps2n_pcsx2_microvu INTERFACE ps2n_pcsx2_microvu_impl)
 # PCSX2's VMManager::EMU_THREAD_STACK_SIZE is 2 MiB: microVU compiles branches recursively.
 # std::thread on Windows inherits the executable's stack reserve.

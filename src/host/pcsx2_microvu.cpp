@@ -1,13 +1,15 @@
-// VU1 on PCSX2's microVU JIT, compiled from the locked external/pcsx2 tree.
+// VU0/VU1 on PCSX2's microVU JIT, compiled from the locked external/pcsx2 tree.
 //
 // The bridge (pcsx2vu1::run) hands each MSCAL/MSCNT here. microVU owns the VU1 register file; this file provides the
 // PCSX2 state microVU reads (VU registers, VIF1 TOP/ITOP, EmuConfig defaults), the code cache, and a GIF unit whose
-// completed PATH1 packets go to the runtime's PATH1. MTVU and the EE recompiler (VU0 macro mode) are not used: their
+// completed PATH1 packets go to the runtime's PATH1. VU0 imports/exports the EE's registers at each micro call.
+// MTVU and the EE recompiler (VU0 macro mode) are not used: their
 // entry points only stop the process if ever reached.
 // SPDX-License-Identifier: GPL-3.0+
 #include "pcsx2_microvu.h"
 
 #include "vu_pcsx2/pcsx2_vu1_bridge.h"
+#include "runtime/ps2_vu1.h"
 
 #include "Common.h"
 #include "Config.h"
@@ -29,6 +31,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <stdexcept>
 #include <stdexcept>
 #include <intrin.h>
 #include <windows.h>
@@ -44,6 +48,9 @@ namespace
     alignas(64) u8 s_vu0Micro[0x1000];
     alignas(64) u8 s_vu0Mem[0x1000];
     u8 *s_codeBase = nullptr;
+    std::mutex s_executionMutex; // Both VUs use PCSX2's global emitter and shared register mapping.
+    uint64_t s_vu0Generation = ~0ull;
+    const u8 *s_vu0Source = nullptr;
     const pcsx2vu1::SubmitPath1 *s_submit = nullptr;
 
     bool withinCodeReach(const u8 *data)
@@ -51,7 +58,7 @@ namespace
         // Every displacement from the code cache to [data, data + 16 KB) must fit in 32 bits, with margin.
         constexpr int64_t kReach = 0x70000000;
         const int64_t first = reinterpret_cast<intptr_t>(data) - reinterpret_cast<intptr_t>(s_codeBase);
-        const int64_t last = first + 0x4000 - static_cast<int64_t>(HostMemoryMap::mVU1recSize);
+        const int64_t last = first + 0x4000 - static_cast<int64_t>(HostMemoryMap::mVU0recSize + HostMemoryMap::mVU1recSize);
         return s_codeBase && first < kReach && first > -kReach && last < kReach && last > -kReach;
     }
 
@@ -137,8 +144,7 @@ Pcsx2Config EmuConfig;
 // ---- Code cache ----------------------------------------------------------------------------------------------------
 u8 *SysMemory::GetCodePtr(size_t offset)
 {
-    // Only microVU1 is initialised; its range maps onto the block reserved by ps2n_microvu_install().
-    return s_codeBase + (offset - HostMemoryMap::mVU1recOffset);
+    return s_codeBase + (offset - HostMemoryMap::mVU0recOffset);
 }
 
 // ---- GIF: completed PATH1 packets go to the runtime; no MTGS, no GIF interrupts ---------------------------------------
@@ -214,6 +220,7 @@ void VCALLMS() { unreachable("VCALLMS"); }
 void VCALLMSR() { unreachable("VCALLMSR"); }
 void _vu0FinishMicro() { unreachable("_vu0FinishMicro"); }
 void _vu0WaitMicro() { unreachable("_vu0WaitMicro"); }
+void mVU0clearlpStateJIT();
 void vu0ResetRegs() {}
 void vu1ResetRegs() {}
 void vu1ExecMicro(u32) { unreachable("vu1ExecMicro"); }
@@ -262,13 +269,96 @@ namespace R5900::Dynarec
 // ---- The VU1 engine ---------------------------------------------------------------------------------------------------
 namespace
 {
+    void resetVu0()
+    {
+        const std::lock_guard lock(s_executionMutex);
+        CpuMicroVU0.Reset();
+        s_vu0Generation = ~0ull;
+        s_vu0Source = nullptr;
+    }
+
+    void runVu0(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
+                uint64_t codeGeneration, uint32_t maxCycles)
+    {
+        const std::lock_guard lock(s_executionMutex);
+        VURegs &vu = vuRegs[0];
+        if (s_vu0Source != microMem || s_vu0Generation != codeGeneration)
+        {
+            std::memcpy(s_vu0Micro, microMem, sizeof(s_vu0Micro));
+            CpuMicroVU0.Clear(0, sizeof(s_vu0Micro));
+            s_vu0Source = microMem;
+            s_vu0Generation = codeGeneration;
+        }
+        u8 *const memory = withinCodeReach(dataMem) ? dataMem : s_vu0Mem;
+        if (vu.Mem != memory)
+        {
+            vu.Mem = memory;
+            CpuMicroVU0.Clear(0, sizeof(s_vu0Micro));
+        }
+        const bool copied = memory != dataMem;
+        if (copied) std::memcpy(s_vu0Mem, dataMem, sizeof(s_vu0Mem));
+        std::memcpy(vu.VF, state.vf, sizeof(state.vf));
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            vu.VI[i] = {};
+            vu.VI[i].UL = static_cast<uint16_t>(state.vi[i]);
+        }
+        vu.VF[0] = {};
+        vu.VF[0].f.w = 1.0f;
+        vu.VI[0].UL = 0;
+        std::memcpy(&vu.ACC, state.acc, sizeof(state.acc));
+        vu.VI[REG_Q].F = state.q;
+        vu.pending_q = vu.VI[REG_Q].UL;
+        vu.VI[REG_P].F = state.p;
+        vu.pending_p = vu.VI[REG_P].UL;
+        vu.VI[REG_I].F = state.i;
+        vu.VI[REG_R].UL = state.r;
+        vu.VI[REG_MAC_FLAG].UL = vu.macflag = state.mac;
+        vu.VI[REG_STATUS_FLAG].UL = vu.statusflag = state.status;
+        vu.VI[REG_CLIP_FLAG].UL = vu.clipflag = state.clip;
+        // The JIT's four flag instances use mVUallocSFLAGd's denormalized layout.
+        const uint32_t status = ((state.status >> 3) & 0x18u) | ((state.status << 11) & 0x1800u) |
+                                ((state.status << 14) & 0x3cf0000u);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            vu.micro_macflags[i] = state.mac;
+            vu.micro_clipflags[i] = state.clip;
+            vu.micro_statusflags[i] = status;
+        }
+        vu.VI[REG_FBRST].UL = (vu.VI[REG_FBRST].UL & ~0xcu) | (state.dBitEnabled ? 4u : 0u) | (state.tBitEnabled ? 8u : 0u);
+        vu.VI[REG_VPU_STAT].UL = (vu.VI[REG_VPU_STAT].UL & ~0xffu) | 1u;
+        vu.VI[REG_TPC].UL = (startPc & 0xff8u) >> 3;
+        vu.flags = 0;
+        vu.cycle = 0;
+        vu.nextBlockCycles = 0;
+        mVU0clearlpStateJIT();
+        vif0Regs.itop = state.itop & 0xffu;
+        CpuMicroVU0.SetStartPC(startPc & 0xff8u);
+        const FPControlRegisterBackup fpcr(kVuFpcr);
+        while ((vu.VI[REG_VPU_STAT].UL & 1u) && vu.cycle < maxCycles)
+            CpuMicroVU0.Execute(static_cast<u32>(maxCycles - vu.cycle));
+        if (copied) std::memcpy(dataMem, s_vu0Mem, sizeof(s_vu0Mem));
+        std::memcpy(state.vf, vu.VF, sizeof(state.vf));
+        for (unsigned i = 0; i < 16; ++i) state.vi[i] = static_cast<int16_t>(vu.VI[i].UL);
+        std::memcpy(state.acc, &vu.ACC, sizeof(state.acc));
+        state.q = vu.VI[REG_Q].F;
+        state.i = vu.VI[REG_I].F;
+        state.r = vu.VI[REG_R].UL;
+        state.mac = vu.VI[REG_MAC_FLAG].UL;
+        state.status = vu.VI[REG_STATUS_FLAG].UL;
+        state.clip = vu.VI[REG_CLIP_FLAG].UL;
+        state.pc = vu.VI[REG_TPC].UL << 3;
+        state.cycles = vu.cycle;
+        state.stoppedByD = (vu.VI[REG_VPU_STAT].UL & 2u) != 0;
+        state.stoppedByT = (vu.VI[REG_VPU_STAT].UL & 4u) != 0;
+        state.ebit = !(vu.VI[REG_VPU_STAT].UL & 1u) && !state.stoppedByD && !state.stoppedByT;
+    }
+
     pcsx2vu1::RunResult run(uint8_t *microMem, uint8_t *dataMem, int64_t startPc, uint32_t top, uint32_t itop,
                             bool dBitEnabled, bool tBitEnabled, uint64_t maxCycles, const pcsx2vu1::SubmitPath1 &submit,
                             uint64_t codeGeneration)
     {
-        // The pinned microVU explicitly disables doDBitHandling; do not silently ignore enabled debug stops.
-        if (dBitEnabled)
-            throw std::runtime_error("microVU does not support VU1 D-bit stops; use PS2N_VU1_MICROVU=0");
+        const std::lock_guard lock(s_executionMutex);
         static uint64_t s_generation = ~0ull;
         VURegs &vu0 = vuRegs[0];
         VURegs &vu1 = vuRegs[1];
@@ -296,7 +386,11 @@ namespace
         u32 &vpuStat = vu0.VI[REG_VPU_STAT].UL;
         vpuStat &= ~0x600u;
         if (startPc >= 0)
-            vu1.VI[REG_TPC].UL = (static_cast<u32>(startPc) & 0x3FF8u) >> 3; // microVU keeps TPC in instruction units
+        {
+            const u32 entry = static_cast<u32>(startPc) & 0x3FF8u;
+            vu1.VI[REG_TPC].UL = entry >> 3; // microVU keeps TPC in instruction units.
+            CpuMicroVU1.SetStartPC(entry);
+        }
         vpuStat |= 0x100u;
 
         const FPControlRegisterBackup fpcr(kVuFpcr);
@@ -333,35 +427,64 @@ namespace
     }
 }
 
+uint32_t ps2n_microvu_entry(unsigned unit)
+{
+    const std::lock_guard lock(s_executionMutex);
+    if (unit > 1) throw std::invalid_argument("Invalid microVU unit");
+    return vuRegs[unit].start_pc;
+}
+
 bool ps2n_microvu_install()
 {
-    if (const char *v = std::getenv("PS2N_VU1_MICROVU"); v && v[0] == '0')
+    const char *vu0Option = std::getenv("PS2N_VU0_MICROVU");
+    const char *vu1Option = std::getenv("PS2N_VU1_MICROVU");
+    const char *pcsx2Option = std::getenv("PS2N_VU1_PCSX2");
+    const bool useVu1 = (!vu1Option || vu1Option[0] != '0') && (!pcsx2Option || pcsx2Option[0] != '0');
+    // VU0's 0x4xx register window must see the same VU1 registers used by MSCAL/MSCNT.
+    const bool requestedVu0 = !vu0Option || vu0Option[0] != '0';
+    const bool useVu0 = requestedVu0 && useVu1;
+    if (requestedVu0 && !useVu1)
+        std::fprintf(stderr, "[microVU] VU0 stays on the interpreter: shared microVU VU1 registers unavailable\n");
+    if (!useVu0 && !useVu1)
         return false;
     int features[4] = {};
     __cpuid(features, 1);
     if (!(features[2] & (1 << 19)))
     {
-        std::fprintf(stderr, "[microVU] SSE4.1 unavailable; VU1 stays on the interpreter\n");
+        std::fprintf(stderr, "[microVU] SSE4.1 unavailable; VU0/VU1 stay on the interpreters\n");
         return false;
     }
-    s_codeBase = reserveCodeNearImage(HostMemoryMap::mVU1recSize);
+    s_codeBase = reserveCodeNearImage(HostMemoryMap::mVU0recSize + HostMemoryMap::mVU1recSize);
     if (!s_codeBase)
     {
-        std::fprintf(stderr, "[microVU] no code memory near the executable; VU1 stays on the interpreter\n");
+        std::fprintf(stderr, "[microVU] no code memory near the executable; VU0/VU1 stay on the interpreters\n");
         return false;
     }
     vuRegs[0].Micro = s_vu0Micro;
     vuRegs[0].Mem = s_vu0Mem;
+    vuRegs[0].idx = 0;
     vuRegs[1].Micro = s_vu1Micro;
     vuRegs[1].Mem = s_vu1Mem;
+    vuRegs[1].idx = 1;
     vuRegs[1].VF[0].f.w = 1.0f;
     vuRegs[0].VF[0].f.w = 1.0f;
+    CpuVU0 = &CpuMicroVU0;
     CpuVU1 = &CpuMicroVU1;
     // Keep the emitter's encoding mode consistent with microVU's SIMD selection (VMManager does this in PCSX2).
     x86Emitter::use_avx = g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX;
-    CpuMicroVU1.Reserve();
-    CpuMicroVU1.Reset();
-    pcsx2vu1::setRunner(&run);
-    std::fprintf(stderr, "[microVU] VU1 runs on PCSX2 microVU\n");
+    if (useVu0)
+    {
+        CpuMicroVU0.Reserve();
+        CpuMicroVU0.Reset();
+        pcsx2vu0::setRunner(&runVu0, &resetVu0);
+        std::fprintf(stderr, "[microVU] VU0 runs on PCSX2 microVU\n");
+    }
+    if (useVu1)
+    {
+        CpuMicroVU1.Reserve();
+        CpuMicroVU1.Reset();
+        pcsx2vu1::setRunner(&run);
+        std::fprintf(stderr, "[microVU] VU1 runs on PCSX2 microVU\n");
+    }
     return true;
 }

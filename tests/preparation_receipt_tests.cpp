@@ -4,6 +4,7 @@ static std::filesystem::path testCompiler;
 #define PS2N_ANALYZER_EXE "unused-analyzer"
 #define PS2N_CMAKE_COMMAND "unused-cmake"
 #define PS2N_BINARY_DIR "."
+#define PS2N_RUNTIME_DIR "."
 #define PS2N_GAMES_DIR "."
 #define PS2N_EXE_SUFFIX ""
 #define main unused_ps2n_main
@@ -42,6 +43,42 @@ int main(int argc, char** argv) {
             field("elf", "cd/content.elf") + field("output", "generated");
         write_text(owned / "generation.inputs", metadata);
         auto require = [](bool value, const char* message) { if (!value) throw std::runtime_error(message); };
+        BiosImage residentRom;
+        residentRom.rom0 = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        residentRom.modules = {{"FILEIO", 0, 4}, {"LOADFILE", 4, 4}, {"CDVDFSV", 8, 4}};
+        std::string residentMetadata = "id=fixture\n";
+        append_resident_iop_modules(residentMetadata, residentRom);
+        for (const auto& module : residentRom.modules) {
+            const auto expected = "iop_rom_module=" + std::to_string(module.offset) + ":4:" +
+                sha256_hex(std::span(residentRom.rom0).subspan(module.offset, 4)) + "\n";
+            require(residentMetadata.find(expected) != std::string::npos,
+                    "Resident IOP dependency does not identify the selected ROM bytes");
+        }
+        const auto residentBefore = residentMetadata;
+        append_resident_iop_modules(residentMetadata, residentRom);
+        require(residentMetadata == residentBefore, "Resident IOP dependencies were duplicated");
+        residentRom.modules.clear();
+        residentMetadata = "id=fixture\n";
+        append_resident_iop_modules(residentMetadata, residentRom);
+        require(residentMetadata == "id=fixture\n", "Missing ROM modules were invented");
+        const std::string currentConfig = "[general]\r\nstubs = [\r\n"
+            "  # Keep runtime services\r\n  \"sceSifCallRpc@0x1000\",\r\n"
+            "  \"InitThread@0x2000\",\r\n]\r\n"
+            "entry_points = [\"entry@0x3000\"]\r\n[mmio]\r\n\"0x4000\" = \"reg\"\r\n";
+        auto legacyConfig = currentConfig;
+        legacyConfig.insert(legacyConfig.find("\r\n]\r\n") + 2,
+            "  \"sceSdRemoteInit@0x5000\",\r\n  \"sceSdRemote@0x6000\",\r\n"
+            "  \"memcpy@0x7000\",\r\n  \"scePad2Init@0x8000\",\r\n");
+        write_text(owned / "config.toml", legacyConfig);
+        require(restore_runtime_stubs(game), "Legacy library stubs were not restored");
+        require(read_text(owned / "config.toml") == currentConfig,
+                "Stub migration changed runtime services, learned entries or settings");
+        const auto configTime = fs::last_write_time(owned / "config.toml");
+        require(!restore_runtime_stubs(game), "Current stub policy was not idempotent");
+        require(fs::last_write_time(owned / "config.toml") == configTime, "Unchanged config was rewritten");
+        write_text(owned / "config.toml", "stubs = []\nentry_points = [\"memcpy@0x3000\"]\n");
+        require(!restore_runtime_stubs(game), "Empty stub list consumed unrelated settings");
+        write_text(owned / "config.toml", "config-v1");
         require(configured_game("PS2N_BUILD_GAME:STRING=game\r\n", "game"), "CRLF cache forced reconfiguration");
         require(configured_game("PS2N_BUILD_GAME:STRING=game\n", "game"), "LF cache forced reconfiguration");
         require(configured_game("PS2N_CONFIGURED_GAMES:INTERNAL=other;game;last\r\n", "game"), "Retained game forced reconfiguration");

@@ -2,8 +2,15 @@
 #include <cstdint>
 #include <istream>
 #include <optional>
+#include "Kernel/Stubs/Pad.h"
 
 namespace ps2native::testing {
+inline void applyPadButtons(std::optional<uint16_t> buttons, bool keepConnected = false) {
+    if (!buttons || (*buttons == 0xffffu && !keepConnected))
+        ps2_stubs::clearPadOverrideState();
+    else
+        ps2_stubs::setPadOverrideState(*buttons, 0x80, 0x80, 0x80, 0x80);
+}
 inline std::optional<uint16_t> readPadButtons(std::istream& input) {
     input >> std::ws;
     if (input.peek() == '-') return {};

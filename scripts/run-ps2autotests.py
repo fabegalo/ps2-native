@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TESTS = ("alu", "branch", "branchdelay", "lsu", "lsudelay", "muldiv")
+DEFAULT_TESTS = ("alu", "branch", "branchdelay", "lsu", "lsudelay", "muldiv", "funnel")
 
 
 def fetch(lock):
@@ -49,7 +49,7 @@ def fetch(lock):
 
 
 def block(text):
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.replace("\r", "").split("\n")
     try:
         begin = lines.index("-- TEST BEGIN")
     except ValueError:
@@ -60,16 +60,19 @@ def block(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tests", nargs="*", default=DEFAULT_TESTS, help="names under tests/cpu/ee")
+    parser.add_argument("tests", nargs="*", default=DEFAULT_TESTS, help="names of hash-locked EE tests")
     parser.add_argument("--ps2n", type=Path, default=ROOT / "out/build/candidate/ps2n.exe")
     parser.add_argument("--timeout", type=int, default=60)
     options = parser.parse_args()
     lock = json.loads((ROOT / "deps.lock.json").read_text(encoding="utf-8"))["ps2autotests"]
-    tests = fetch(lock) / "tests/cpu/ee"
+    tests = fetch(lock)
     games = ROOT / "out/build/games"
     failed = 0
     for name in options.tests:
-        elf = tests / (name + ".elf")
+        matches = [path for path in lock["files"] if Path(path).name == name + ".elf"]
+        if len(matches) != 1:
+            parser.error("unknown or ambiguous locked test: " + name)
+        elf = tests / matches[0]
         game = games / ("elf-" + name + "elf")
         log = ROOT / "out/ps2autotests" / (name + ".prepare.log")
         if not (game / "game.txt").exists():
@@ -87,13 +90,14 @@ def main():
             if meta.get("rom0"):
                 args += ["--firmware"] + [meta[k] for k in ("rom0", "rom0_sha256", "console_profile", "nvm", "nvm_sha256")]
             args += ["--state-root", ROOT / "out/build/console"]
-            result = subprocess.run(args, cwd=game / "cd", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            # Guest stdout (IOP tty) only; runtime and renderer diagnostics go to stderr.
+            result = subprocess.run(args, cwd=game / "cd", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     timeout=options.timeout)
         except subprocess.TimeoutExpired as error:
             result = error
         stdout = (result.stdout or b"").decode(errors="replace")
         (ROOT / "out/ps2autotests" / (name + ".stdout")).write_text(stdout, encoding="utf-8")
-        expected = block((tests / (name + ".expected")).read_text(encoding="utf-8"))
+        expected = block(elf.with_suffix(".expected").read_text(encoding="utf-8"))
         actual = block(stdout)
         if actual == expected:
             print(f"{name}: PASS ({len(expected)} lines)")

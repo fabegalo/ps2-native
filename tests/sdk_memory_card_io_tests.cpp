@@ -29,6 +29,20 @@ int main(int argc,char** argv) {
         ps2_stubs::sceMcGetDir(ram.data(),&context,nullptr);
         require(ps2_stubs::getMemoryCardDebugSnapshot().lastResult==0,
             "A directory query for a missing save must return zero matches");
+        std::memcpy(ram.data()+0x2000,"/profiles",10);
+        ps2_stubs::sceMcMkdir(ram.data(),&context,nullptr);
+        require(ps2_stubs::getMemoryCardDebugSnapshot().lastResult==0,"Cannot create directory query fixture");
+        SET_GPR_U32(&context,7,0); SET_GPR_U32(&context,8,2);
+        ps2_stubs::sceMcGetDir(ram.data(),&context,nullptr);
+        require(ps2_stubs::getMemoryCardDebugSnapshot().lastResult==1 &&
+                std::strcmp(reinterpret_cast<char*>(ram.data()+0x3020),"profiles")==0 &&
+                (ram[0x3014]&0x20),"Exact directory query returned its children instead of the directory");
+        SET_GPR_U32(&context,7,1);
+        ps2_stubs::sceMcGetDir(ram.data(),&context,nullptr);
+        require(ps2_stubs::getMemoryCardDebugSnapshot().lastResult==0,"Exact directory query repeated an exhausted result");
+        std::memcpy(ram.data()+0x2000,"/prof*",7); SET_GPR_U32(&context,7,0);
+        ps2_stubs::sceMcGetDir(ram.data(),&context,nullptr);
+        require(ps2_stubs::getMemoryCardDebugSnapshot().lastResult==1,"Wildcard directory query lost its match");
         std::memcpy(ram.data()+0x2000,"/save",6);
         SET_GPR_U32(&context,4,0); SET_GPR_U32(&context,5,0); SET_GPR_U32(&context,6,0x2000);
         SET_GPR_U32(&context,7,PS2_FIO_O_RDWR|PS2_FIO_O_CREAT|PS2_FIO_O_TRUNC);

@@ -137,12 +137,24 @@ private:
 };
 
 // PS2N_GS_DUMP=tbp,tbw,psm,width,height,cbp: writes that texture, through
-// its CT32 CSM1 CLUT for T4/T8, to gs-dump.ppm in the working directory.
+// its CT32 CSM1 CLUT for T4/T8, once to gs-dump-0.ppm after PS2N_GS_SHOT_FROM.
 void dump_texture(PS2Runtime& runtime, const char* spec) {
+    static bool captured = false;
+    if (captured) return;
+    const char* from = std::getenv("PS2N_GS_SHOT_FROM");
+    if (from && runtime.eeScheduler().currentVSyncTick() < std::strtoull(from, nullptr, 10)) return;
     unsigned tbp = 0, tbw = 0, psm = 0, w = 0, h = 0, cbp = 0;
     if (std::sscanf(spec, "%x,%u,%x,%u,%u,%x", &tbp, &tbw, &psm, &w, &h, &cbp) != 6 || !w || !h) return;
     std::vector<unsigned char> rgb(static_cast<std::size_t>(w) * h * 3);
-    auto& gs = runtime.gs();
+    std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE);
+    runtime.gs().refreshDisplaySnapshot();
+    uint32_t bytes = 0;
+    const auto* snapshot = runtime.gs().lockDisplaySnapshot(bytes);
+    if (snapshot && bytes == vram.size()) std::memcpy(vram.data(), snapshot, bytes);
+    runtime.gs().unlockDisplaySnapshot();
+    if (!snapshot || bytes != vram.size()) return;
+    GSCpuBackend gs;
+    gs.Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
     for (unsigned y = 0; y < h; ++y)
         for (unsigned x = 0; x < w; ++x) {
             std::uint32_t c = gs.ReadVram(psm, tbp, tbw, x, y);
@@ -155,12 +167,12 @@ void dump_texture(PS2Runtime& runtime, const char* spec) {
             const auto p = (static_cast<std::size_t>(y) * w + x) * 3;
             rgb[p] = c & 0xFF; rgb[p + 1] = (c >> 8) & 0xFF; rgb[p + 2] = (c >> 16) & 0xFF;
         }
-    static int index = 0;
-    const auto name = "gs-dump-" + std::to_string(index++) + ".ppm";
+    const auto name = std::string("gs-dump-0.ppm");
     if (auto* f = std::fopen(name.c_str(), "wb")) {
         std::fprintf(f, "P6\n%u %u\n255\n", w, h);
         std::fwrite(rgb.data(), 1, rgb.size(), f);
         std::fclose(f);
+        captured = true;
     }
 }
 
@@ -196,7 +208,10 @@ void trace_gs(PS2Runtime& runtime, std::stop_token stop) {
         for (const auto& e : history) {
             ++kinds[static_cast<int>(e.kind)];
             char line[160]{};
-            if (e.kind == GSDebugEventKind::Draw) {
+            if (e.kind == GSDebugEventKind::GifTag) {
+                std::snprintf(line, sizeof line, "gif bytes=%u loops=%u format=%u regs=%u",
+                              e.gifSizeBytes, e.gifNloop, +e.gifFlg, +e.gifNreg);
+            } else if (e.kind == GSDebugEventKind::Draw) {
                 textured += e.prim.tme;
                 std::snprintf(line, sizeof line, "draw prim=%d tme=%d fbp=%x psm=%x tbp=%x tpsm=%x %.0f-%.0f,%.0f-%.0f",
                               static_cast<int>(e.prim.type), e.prim.tme, e.frame.fbp, e.frame.psm, e.tex0.tbp0,
@@ -225,6 +240,14 @@ void trace_gs(PS2Runtime& runtime, std::stop_token stop) {
             std::cout << " t" << t.id << ":s" << +static_cast<int>(t.status) << "w" << +static_cast<int>(t.waitReason)
                       << "/" << t.waitId << "p" << std::dec << t.currentPriority << "i" << t.invocationDepth << std::hex << "@" << t.pc << "<" << t.ra << "^" << t.sp;
         std::cout << std::dec << "\n";
+        if (std::getenv("PS2N_TEST_PAD_INPUT")) {
+            const auto pad = ps2_stubs::getPadDebugSnapshot();
+            const auto& port = pad.ports[0][0];
+            std::cout << "[ps2n-pad] override=" << pad.overrideEnabled << " open=" << port.open
+                      << " reads=" << port.readCount << " ok=" << port.lastReadOk
+                      << " injected=" << port.lastUsedOverride << std::hex << " buttons=" << port.lastButtons
+                      << " data=" << port.lastReadDataAddr << " mode=" << +port.lastData[1] << std::dec << "\n";
+        }
         // PS2N_EE_WORDS=addr[,addr...]: guest RAM words, for following game data structures.
         if (const char* words = std::getenv("PS2N_EE_WORDS")) {
             const uint8_t* ram = runtime.memory().getRDRAM();
@@ -511,7 +534,8 @@ int run_game(int argc, char** argv) {
         std::jthread padInput;
         if (const char* inputPath = std::getenv("PS2N_TEST_PAD_INPUT")) {
             if (!*inputPath) throw std::runtime_error("PS2N_TEST_PAD_INPUT requires a file path");
-            padInput = std::jthread([input = path(inputPath)](std::stop_token stop) {
+            const bool keepConnected = std::getenv("PS2N_TEST_PAD_CONNECTED") != nullptr;
+            padInput = std::jthread([input = path(inputPath), keepConnected](std::stop_token stop) {
                 struct RestorePad {
                     ~RestorePad() { ps2_stubs::clearPadOverrideState(); }
                 } restore;
@@ -527,11 +551,10 @@ int run_game(int argc, char** argv) {
                     const auto buttons = ps2native::testing::readPadButtons(file);
                     file.close();
                     if (first || buttons != previous) {
+                        ps2native::testing::applyPadButtons(buttons, keepConnected);
                         if (buttons) {
-                            ps2_stubs::setPadOverrideState(*buttons, 0x80, 0x80, 0x80, 0x80);
                             std::fprintf(stderr, "[pad-test] buttons=%04x\n", unsigned(*buttons));
                         } else {
-                            ps2_stubs::clearPadOverrideState();
                             std::fprintf(stderr, "[pad-test] invalid input; host pad restored\n");
                         }
                         previous = buttons;

@@ -10,6 +10,19 @@ using namespace ps2x::iop::detail;
 namespace {
 unsigned nativeCalls = 0;
 std::vector<uint32_t> bases;
+uint32_t residentStartupBlock = 0;
+bool startupArguments(IopCpuState& cpu, IopMemory& memory, uint32_t) {
+    require(cpu.gpr[4] == 2 && cpu.gpr[5] >= cpu.gpr[29] + 32u,
+            "Module startup arguments must live above the callee stack frame");
+    require(memory.readString(memory.read32(cpu.gpr[5] + 4u)) == "mode=test" &&
+            memory.read32(cpu.gpr[5] + 8u) == 0,
+            "Stack-staged module argv lost its strings or terminator");
+    residentStartupBlock = memory.allocate(0x2000);
+    require(residentStartupBlock != 0, "Cannot allocate resident startup state");
+    cpu.gpr[2] = 0;
+    cpu.pc += 4;
+    return true;
+}
 // Compiled three-instruction IRX fixture: addiu v0,zero,0; jr ra; nop.
 bool returnZero(IopCpuState& cpu, IopMemory&, uint32_t base) {
     require(!cpu.pendingLoad && !cpu.branchPending, "Unexpected initial pipeline state");
@@ -53,6 +66,12 @@ int main() {
         registerIopAotModule({image.bytes, {{0, returnZero, 0x24020000u, 0, copyImmediate, 0xffffu}, {4, jumpRa, 0x03E00008u}, {8, delayNop, 0u}}});
         rejects([&] { registerIopAotModule({image.bytes, {{0, returnZero}}}); }, "Duplicate identity accepted");
         rejects([&] { registerIopAotModule({{1}, {{0, returnZero}, {0, jumpRa}}}); }, "Duplicate offset accepted");
+        rejects([&] { registerIopAotModule({{7}, {{0, returnZero, 0x24020000u}},
+                    {{0, 0x34020001u, 0x24020000u}}}); }, "Firmware fixup changed opcode or registers");
+        rejects([&] { registerIopAotModule({{8}, {{0, returnZero, 0x24020000u}},
+                    {{0, 0x24020001u, 0x24020002u}}}); }, "Firmware fixup retained a different native operation");
+        rejects([&] { registerIopAotModule({{9}, {{0, returnZero, 0x24020000u}},
+                    {{0, 0x24020001u, 0x24020000u}, {0, 0x24020001u, 0x24020000u}}}); }, "Duplicate firmware fixup accepted");
 
         // Actual module loader, two relocations of identical content, one preparation.
         Host host;
@@ -120,7 +139,14 @@ int main() {
         cpu.pc = 0x80010000;
         require(registry.execute(cpu, memory).value_or(false), "Cached/uncached address alias missed native code");
         memory.write32(0x10004, 0u);
-        rejects([&] { registry.execute(cpu, memory); }, "Modified code executed stale native translation");
+        std::string mismatch;
+        try { registry.execute(cpu, memory); }
+        catch (const std::runtime_error& error) { mismatch = error.what(); }
+        require(mismatch.find("pc=0x80010004") != std::string::npos &&
+                mismatch.find("base=0x00010000") != std::string::npos &&
+                mismatch.find("source=0x00010004") != std::string::npos &&
+                mismatch.find("expected=0x03e00008 actual=0x00000000") != std::string::npos,
+                "Modified native code was not rejected with its prepared and actual instruction");
         registry.eraseRange(0x10000, 0x100);
         vector = {}; vector.pc = 0x80;
         require(!registry.execute(vector, memory), "Unloading the source module retained a copied translation");
@@ -141,7 +167,30 @@ int main() {
         require(registry.execute(cpu, memory).value_or(false), "Unload removed a neighboring module in the same page");
         cpu = {}; cpu.pc = 0x2000;
         require(!registry.execute(cpu, memory).has_value(), "Cross-page unload left a stale entry");
-        std::cout << "PASS IOP AOT content identity, relocation, loader, consoles, reset, unload and invalidation\n";
+        Irx startup(0);
+        startup.bytes[16] = 1;
+        startup.words(0, {0x34020000u, 0x03E00008u, 0u});
+        registerIopAotModule({startup.bytes, {{0, startupArguments, 0x34020000u},
+                                             {4, jumpRa, 0x03E00008u}, {8, delayNop, 0u}}});
+        Host startupHost;
+        IopSubsystem startupIop(startupHost);
+        startup.install(startupHost);
+        const char args[] = "mode=test";
+        require(startupIop.loadModuleBuffer(0x1000, args, sizeof(args)).startResult == 0,
+                "Module with stack arguments did not start");
+        require(startupIop.allocateMemory(80) == residentStartupBlock + 0x2000u,
+                "Temporary module argv left a hole ahead of resident IOP state");
+        Host oversizedHost;
+        IopSubsystem oversizedIop(oversizedHost);
+        startup.install(oversizedHost);
+        std::string oversizedArgs(0x3000, 'x');
+        oversizedArgs.push_back('\0');
+        require(oversizedIop.loadModuleBuffer(0x1000, oversizedArgs.data(),
+                                             static_cast<uint32_t>(oversizedArgs.size())).moduleId < 0 &&
+                oversizedIop.debugSnapshot().emulatorLoadedModules == 0 &&
+                oversizedIop.allocateMemory(16) == IopMemory::HeapBase,
+                "Oversized module arguments consumed memory or published a module");
+        std::cout << "PASS IOP AOT content identity, relocation, loader, consoles, reset, unload, invalidation and startup stack\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

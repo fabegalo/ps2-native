@@ -20,7 +20,7 @@ PCSX2Audio::PCSX2Audio() {
         bool committed = false;
         ~ReleaseOnFailure() { if (!committed) deviceActive = false; }
     } ownership;
-    trace_ = std::getenv("PS2N_DEVICE_TRACE") != nullptr;
+    trace_ = std::getenv("PS2N_DEVICE_TRACE") != nullptr || std::getenv("PS2N_AUDIO_TRACE") != nullptr;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) throw std::runtime_error(std::string("SDL audio: ") + SDL_GetError());
     try { initializeSpu2(); }
     catch (...) { SDL_QuitSubSystem(SDL_INIT_AUDIO); throw; }
@@ -128,6 +128,21 @@ void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
 uint16_t PCSX2Audio::read16(uint32_t a, uint64_t c) { return kzspu2Read16(a, c); }
 void PCSX2Audio::write16(uint32_t a, uint16_t v, uint64_t c) { kzspu2Write16(a, v, c); }
 void PCSX2Audio::dma(int core, uint16_t* ram, uint32_t words, uint32_t address, bool write, uint64_t c) {
+    if (trace_) {
+        const uint32_t base = 0x1f900000u + uint32_t(core) * 0x400u;
+        const uint32_t tsa = (uint32_t(kzspu2Read16(base + 0x1a8u,c)) << 16u) | kzspu2Read16(base + 0x1aau,c);
+        std::cerr << "[SPU2-dma] core=" << core << " cycle=" << c << " write=" << write
+                  << " halfwords=" << words << " source=" << std::hex << address << " target=" << tsa;
+        if (write) {
+            std::cerr << " first=";
+            for (uint32_t i=0;i<std::min(words,8u);++i) std::cerr << ram[i] << ',';
+            if (words>=40u) {
+                std::cerr << " at_64bytes=";
+                for (uint32_t i=32;i<40;++i) std::cerr << ram[i] << ',';
+            }
+        }
+        std::cerr << std::dec << '\n';
+    }
     if (write) kzspu2DmaWrite(core, ram, words, address, c);
     else kzspu2DmaRead(core, ram, words, address, c);
 }
@@ -152,6 +167,20 @@ void PCSX2Audio::advance(uint64_t c) {
                   << " underrun=" << underrunFrames_.load(std::memory_order_relaxed)
                   << " queued=" << kzspu2AvailableFrames() << " max_step=" << maxAdvance_
                   << " wall_ms=" << wallMs << '\n';
+        for (int core = 0; core < 2; ++core) {
+            for (int voice = 0; voice < 24; ++voice) {
+                const auto v = kzspu2VoiceInfo(core, voice);
+                if (!v.phase) continue;
+                std::cerr << "[SPU2-voice] core=" << core << " voice=" << voice << " phase=" << v.phase
+                          << " start=" << std::hex << v.startA << " next=" << v.nextA << " loop=" << v.loopA
+                          << " pitch=" << v.pitch << " env=" << v.envx << " volume=" << v.volL << ',' << v.volR;
+                if (v.loopA <= 0x100000u - 8u) {
+                    std::cerr << " loop_block=";
+                    for (unsigned i = 0; i < 8; ++i) std::cerr << kzspu2Memory()[v.loopA + i] << ',';
+                }
+                std::cerr << std::dec << '\n';
+            }
+        }
         maxAdvance_ = 0;
     }
 }

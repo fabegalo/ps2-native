@@ -41,8 +41,35 @@ public:
 int main() {
     ImageHost host;
     IopMemory memory;
+    memory.attachHost(&host);
     IopKernel kernel(memory);
     IopCdvd cdvd(host,memory,kernel);
+    IopCpuState tray{};
+    tray.gpr[4]=2; tray.gpr[5]=0x1200;
+    memory.write32(0x1200,0xdeadbeefu);
+    if (!cdvd.dispatchImport(14,tray) || tray.gpr[2]!=1 || memory.read32(0x1200)!=0) {
+        std::cerr << "CDVD tray change check did not use the mounted device\n"; return 1;
+    }
+    for (uint8_t status : {uint8_t(1), uint8_t(0)}) {
+        memory.write8(0x1f40200bu,status);
+        for (uint32_t expected : {1u,0u}) {
+            if (!cdvd.dispatchImport(14,tray) || tray.gpr[2]!=1 || memory.read32(0x1200)!=expected) {
+                std::cerr << "CDVD tray change was lost or reported twice\n"; return 1;
+            }
+        }
+    }
+    memory.write8(0x1f40200bu,1);
+    tray.gpr[5]=0x1ffffeu;
+    if (!cdvd.dispatchImport(14,tray) || tray.gpr[2]!=0) return 1;
+    tray.gpr[5]=0x1200;
+    if (!cdvd.dispatchImport(14,tray) || tray.gpr[2]!=1 || memory.read32(0x1200)!=1) return 1;
+    cdvd.reset();
+    if (!cdvd.dispatchImport(14,tray) || tray.gpr[2]!=1 || memory.read32(0x1200)!=1) return 1;
+    for (uint32_t mode : {0u,1u,3u}) {
+        tray.gpr[4]=mode; tray.gpr[5]=0x1200;
+        memory.write32(0x1200,0xdeadbeefu);
+        if (cdvd.dispatchImport(14,tray) || memory.read32(0x1200)!=0xdeadbeefu) return 1;
+    }
     const size_t pvd=16*2048;
     host.image[pvd]=1; host.image[pvd+6]=1;
     std::memcpy(host.image.data()+pvd+1,"CD001",5);
@@ -74,5 +101,5 @@ int main() {
     if (!cdvd.dispatchImport(10,cpu) || cpu.gpr[2]!=0 || memory.read32(0x1100)!=untouched) return 1;
     host.image[entry]=44; host.image[pvd+1]='X';
     if (!cdvd.dispatchImport(10,cpu) || cpu.gpr[2]!=0 || memory.read32(0x1100)!=untouched) return 1;
-    std::cout << "PASS original ISO lookup and malformed directory rejection\n";
+    std::cout << "PASS tray checks, original ISO lookup and malformed directory rejection\n";
 }

@@ -300,7 +300,7 @@ function(ps2n_add_game id generated)
     ps2n_add_iop_modules(ps2n-game-${id} "${_game_directory}/cd" "${_game_directory}/cd/${_boot_elf}")
     ps2n_add_ee_modules(ps2n-game-${id} "${_game_directory}")
     ps2n_add_vu1_blocks(ps2n-game-${id} "${_game_directory}")
-    set_target_properties(ps2n-game-${id} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 32)
+    ps2x_group_ee_aot_sources(ps2n-game-${id} 1024 ${_sources})
     # The host reads the runtime's SIF RPC history (an SDK-internal header) for its opt-in trace.
     set_source_files_properties("${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
         INCLUDE_DIRECTORIES "${_ps2recomp}/ps2xRuntime/src/lib;${PROJECT_SOURCE_DIR}/include")

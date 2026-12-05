@@ -41,7 +41,33 @@ int main(int argc, char**) {
         if (argc == 1) require(ps2n_microvu_install(), "microVU installation failed");
         else {
             _putenv_s("PS2N_VU1_MICROVU", "0");
+            _putenv_s("PS2N_VU0_MICROVU", "0");
             require(!ps2n_microvu_install(), "forced interpreter fallback was ignored");
+        }
+
+        // Different MSCAL entry points must have independent compiled-range caches.
+        begin();
+        pc = 0x100;
+        pair(0x10020001); pair(0x0b020000); end(); // vi2=1; ISW.x vi2,0(vi0).
+        pc = 0x200;
+        pair(0x10020002); pair(0x0b020001); end(); // vi2=2; ISW.x vi2,1(vi0).
+        require(run(0x100).finished && word(0) == 1, "MSCAL entry A failed");
+        require(run(0x200).finished && word(16) == 2, "MSCAL entry B failed");
+        if (argc == 1) {
+            require(ps2n_microvu_entry(1) == 0x200, "VU1 cache retained another MSCAL entry");
+            for (uint32_t value = 3; value < 10; ++value) {
+                const uint32_t instruction = 0x10020000 | value;
+                std::memcpy(micro.data() + 0x200, &instruction, sizeof instruction);
+                ++generation;
+                require(run(0x100).finished && word(0) == 1, "unmodified MSCAL entry changed");
+                require(ps2n_microvu_entry(1) == 0x100, "MSCAL did not select entry A's cache");
+                require(run(0x200).finished && word(16) == value, "modified MSCAL entry stayed stale");
+            }
+            begin(); pc = 0x300; pair(0x400007ff); pair();
+            require(!run(0x300, 128).finished && ps2n_microvu_entry(1) == 0x300,
+                    "nonzero bounded MSCAL entry failed");
+            require(!run(-1, 128).finished && ps2n_microvu_entry(1) == 0x300,
+                    "MSCNT replaced the existing program cache entry");
         }
 
         // A long not-taken branch chain makes microVU recursively compile the fallthroughs.
@@ -121,15 +147,11 @@ int main(int argc, char**) {
         const auto stopped = run(0, 128, false, true);
         require(stopped.finished && stopped.stoppedByT, "VU1 T-bit stop was lost");
         require(run(-1).finished, "MSCNT after T-bit failed");
-        if (argc == 1) {
-            bool rejected = false;
-            try { run(0, 128, true); } catch (const std::runtime_error&) { rejected = true; }
-            require(rejected, "unsupported microVU D-bit handling was silently accepted");
-        } else {
-            begin(); pair(lowerNop, upperNop | 0x10000000); end();
-            const auto debugStop = run(0, 128, true);
-            require(debugStop.finished && debugStop.stoppedByD, "interpreter D-bit stop failed");
-        }
+        begin(); pair(lowerNop, upperNop | 0x10000000); end();
+        require(run(0, 128, false).finished, "disabled VU1 D-bit did not finish");
+        const auto debugStop = run(0, 128, true);
+        require(debugStop.finished && debugStop.stoppedByD, "VU1 D-bit stop failed");
+        require(run(-1, 128, true).finished, "MSCNT after D-bit failed");
         std::cout << "VU1 bridge programs passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n'; return 1;

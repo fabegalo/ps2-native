@@ -49,6 +49,7 @@ add_dependencies(ps2n ps2recomp_tools)
 target_compile_definitions(ps2n PRIVATE
     PS2N_GAMES_DIR="${PS2N_GAMES_DIR}"
     PS2N_BINARY_DIR="${CMAKE_BINARY_DIR}"
+    PS2N_RUNTIME_DIR="$<TARGET_FILE_DIR:ps2n>"
     PS2N_CMAKE_COMMAND="${CMAKE_COMMAND}"
     PS2N_RECOMP_EXE="${PS2N_RECOMP_EXE}"
     PS2N_ANALYZER_EXE="${PS2N_ANALYZER_EXE}"
@@ -167,17 +168,23 @@ if(BUILD_TESTING)
     set_tests_properties(sdk-ee-module-codegen PROPERTIES ENVIRONMENT "${_ee_test_environment}")
     set(_ee_fixture "${CMAKE_BINARY_DIR}/generated/ee-aot-test")
     set(_ee_fixture_sources "")
-    foreach(_kind IN ITEMS branch likely moved)
+    foreach(_kind IN ITEMS branch likely moved nested quad)
         if(_kind STREQUAL "branch")
             set(_identity "31827b80145d43613b620329b6905c0f84bdfc36c37c306366cd0abb23aa81af")
         elseif(_kind STREQUAL "moved")
             set(_identity "ec7210d19815a96f077eb325354ca7bc54f617c7261db69c9d06540ee52ec0ee")
+        elseif(_kind STREQUAL "nested")
+            set(_identity "1c5d40c5d8b6135117a4e3f27dae2fc7a7baa0822951b175884e102309906211")
+        elseif(_kind STREQUAL "quad")
+            set(_identity "299a3cf27ede21f92379109dc4bbb84818fb966ef64d4ef7805d948250603d59")
         else()
             set(_identity "5ff2957621e8b9d19861546e47cd29e747de4829bc577778a30e2a07780f2053")
         endif()
         set(_kind_sources "${_ee_fixture}/${_kind}/g/register_functions.cpp"
-            "${_ee_fixture}/${_kind}/g/ee_${_identity}_sub_00200000_0x200000.cpp"
-            "${_ee_fixture}/${_kind}/g/ee_${_identity}_sub_00200010_0x200010.cpp")
+            "${_ee_fixture}/${_kind}/g/ee_${_identity}_sub_00200000_0x200000.cpp")
+        if(_kind MATCHES "^(branch|likely|moved)$")
+            list(APPEND _kind_sources "${_ee_fixture}/${_kind}/g/ee_${_identity}_sub_00200010_0x200010.cpp")
+        endif()
         set_source_files_properties(${_kind_sources} PROPERTIES
             INCLUDE_DIRECTORIES "${_ee_fixture}/${_kind}/g")
         list(APPEND _ee_fixture_sources ${_kind_sources} "${_ee_fixture}/${_kind}/fixture.h")
@@ -274,10 +281,18 @@ if(BUILD_TESTING)
     add_executable(ps2n-sdk-memory-tests tests/sdk_memory_tests.cpp
         "${PS2N_PS2RECOMP_DIR}/ps2xTest/src/test_function_table.cpp")
     target_link_libraries(ps2n-sdk-memory-tests PRIVATE ps2_runtime)
+    target_link_libraries(ps2n-sdk-memory-tests PRIVATE ps2n_pcsx2_microvu)
+    target_include_directories(ps2n-sdk-memory-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/host")
     ps2x_stage_ffmpeg_runtime_dlls(ps2n-sdk-memory-tests)
     target_include_directories(ps2n-sdk-memory-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xIOP/src")
     target_include_directories(ps2n-sdk-memory-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib")
     add_test(NAME sdk-memory COMMAND ps2n-sdk-memory-tests)
+    if(TARGET ps2n_pcsx2_microvu_impl)
+        add_test(NAME sdk-memory-microvu COMMAND ps2n-sdk-memory-tests --microvu)
+        add_test(NAME sdk-memory-microvu-worker COMMAND ps2n-sdk-memory-tests --microvu)
+        set_tests_properties(sdk-memory-microvu-worker PROPERTIES ENVIRONMENT "PS2N_VU1_THREAD=1")
+        set_tests_properties(sdk-memory-microvu sdk-memory-microvu-worker PROPERTIES TIMEOUT 60)
+    endif()
     set_tests_properties(sdk-memory PROPERTIES TIMEOUT 30)
     add_executable(ps2n-sdk-call-tests tests/sdk_call_tests.cpp)
     target_include_directories(ps2n-sdk-call-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/include")

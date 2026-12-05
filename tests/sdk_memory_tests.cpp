@@ -4,10 +4,14 @@
 #include "emulator/core/iop_cpu.h"
 #include "emulator/imports/iop_usbd.h"
 #include "Kernel/Syscalls/Dispatcher.h"
+#include "Kernel/Syscalls/Common.h"
+#include "Kernel/Syscalls/RPC.h"
 #include "runtime/guest_executable_request.h"
+#include "runtime/gs/ps2_gif_arbiter.h"
 #include "Kernel/Stubs/SIF.h"
 #include "ps2_iop_transport.h"
 #include "ps2_iop_host.h"
+#include "ps2_transfer_state.h"
 #include "Kernel/Stubs/Pad.h"
 #include "../src/host/pad_test_input.h"
 
@@ -20,6 +24,10 @@
 #include <memory>
 #include <span>
 #include <sstream>
+#include <cfenv>
+#if defined(PS2N_HAVE_MICROVU)
+#include "pcsx2_microvu.h"
+#endif
 
 int device_boundary_test() {
     struct Spu final : ps2x::iop::IopSpu2Backend {
@@ -121,6 +129,102 @@ void vif_stream_test() {
     require(split.readIORegister(0x10003C60u) == 0u, "Completed VIF command retained NUM");
 }
 
+void vif_interrupt_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "VIF interrupt RAM initialization");
+    const uint32_t commands[] = {0x07001111u, 0x80000000u, 0x07002222u};
+    memory.processVIF1Data(reinterpret_cast<const uint8_t*>(commands), sizeof commands);
+    require(memory.readIORegister(0x10003C30u) == 0x1111u &&
+            (memory.readIORegister(0x10003C00u) & 0xA00u) == 0xA00u &&
+            (memory.readIORegister(0x1000F000u) & (1u << 5)),
+            "VIF1 I-bit did not interrupt and stop before the next command");
+    memory.writeIORegister(0x10003C10u, 8u);
+    require(memory.readIORegister(0x10003C30u) == 0x2222u &&
+            !(memory.readIORegister(0x10003C00u) & 0xA00u),
+            "VIF1 STC did not resume the interrupted stream");
+    memory.writeIORegister(0x1000F000u, 1u << 5);
+    memory.writeIORegister(0x10003C20u, 1u); // ERR.MII masks command interrupts.
+    memory.processVIF1Data(reinterpret_cast<const uint8_t*>(commands), sizeof commands);
+    require(memory.readIORegister(0x10003C30u) == 0x2222u &&
+            !(memory.readIORegister(0x10003C00u) & 0xA00u) &&
+            !(memory.readIORegister(0x1000F000u) & (1u << 5)),
+            "VIF1 ignored the I-bit interrupt mask");
+    memory.writeIORegister(0x10003820u, 0u);
+    const uint32_t mark[] = {0x87003333u, 0x07004444u};
+    memory.processVIF0Data(reinterpret_cast<const uint8_t*>(mark), sizeof mark);
+    require(memory.readIORegister(0x10003830u) == 0x4444u &&
+            (memory.readIORegister(0x10003800u) & 0xA00u) == 0x800u &&
+            (memory.readIORegister(0x1000F000u) & (1u << 4)),
+            "VIF0 MARK interrupt incorrectly stalled or used the VIF1 cause");
+    for (uint32_t channel = 0; channel < 2; ++channel) {
+        require(memory.initialize(), "VIF DMA interrupt reset");
+        const uint32_t base = channel ? 0x10009000u : 0x10008000u;
+        const uint32_t vif = channel ? 0x10003C00u : 0x10003800u;
+        const uint32_t packet[] = {0x70000001u, 0, 0, 0, 0x07001111u, 0x80000000u, 0x07002222u, 0};
+        std::memcpy(memory.getRDRAM() + 0x4000, packet, sizeof packet);
+        memory.writeIORegister(base + 0x30, 0x4000);
+        memory.writeIORegister(base, 0x105);
+        memory.processPendingTransfers();
+        require(memory.readIORegister(vif + 0x30) == 0x1111u, "VIF DMA did not reach its interrupt boundary");
+        require((memory.readIORegister(base) & 0x100u) &&
+                !(memory.readIORegister(0x1000E010u) & (1u << channel)),
+                channel ? "VIF1 DMA completed while its command interrupt was stalled" :
+                          "VIF0 DMA completed while its command interrupt was stalled");
+        memory.pollDmaRegisters();
+        require(memory.readIORegister(vif + 0x30) == 0x1111u, "VIF poll replayed a stalled DMA");
+        memory.writeIORegister(vif + 0x10, 8u);
+        require(!(memory.readIORegister(base) & 0x100u) &&
+                (memory.readIORegister(0x1000E010u) & (1u << channel)) &&
+                memory.readIORegister(vif + 0x30) == 0x2222u,
+                "Resumed VIF DMA lost completion or buffered commands");
+    }
+}
+
+void vif_reverse_dma_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    auto& memory = runtime->memory();
+    require(memory.initialize() && runtime->syncCoreSubsystems(), "VIF readback fixture initialization");
+    auto& gs = runtime->gs();
+    const uint32_t pixels[]{0xffffffffu, 0x80000000u, 0x07001234u, 0xaabbccddu,
+                            0x12345678u, 0x87654321u, 0x99aabbccu, 0x11223344u};
+    for (uint32_t x = 0; x < 8; ++x) gs.WriteVram(0, 0, 1, x, 0, pixels[x]);
+    const auto download = [&](uint32_t x, uint32_t width) {
+        gs.writeRegister(GS_REG_BITBLTBUF, 1ull << 16);
+        gs.writeRegister(GS_REG_TRXPOS, x);
+        gs.writeRegister(GS_REG_TRXREG, uint64_t(width) | (1ull << 32));
+        gs.writeRegister(GS_REG_TRXDIR, 1);
+    };
+    download(0, 8);
+    std::memset(memory.getRDRAM() + 0x4000, 0xff, 64);
+    memory.writeIORegister(0x10003c00u, 1u << 23); // FDR: GS to EE.
+    memory.writeIORegister(0x10009010u, 0x4000);
+    memory.writeIORegister(0x10009020u, 1);
+    memory.writeIORegister(0x10009000u, 0x100);
+    require(std::memcmp(memory.getRDRAM() + 0x4000, pixels, 16) == 0 &&
+            !(memory.vif1_regs.stat & 0xa00u), "Reverse VIF DMA decoded destination RAM as commands");
+    require((memory.readIORegister(0x10003c00u) & (1u << 23)) &&
+            !(memory.readIORegister(0x10009000u) & 0x100u) &&
+            memory.readIORegister(0x10009010u) == 0x4010u &&
+            memory.readIORegister(0x10009020u) == 0 &&
+            memory.consumeCompletedDmacCauses() == std::vector<uint32_t>{1u},
+            "Reverse VIF DMA lost direction, progress or its completion interrupt");
+    memory.writeIORegister(0x10009010u, 0x4010);
+    memory.writeIORegister(0x10009020u, 2);
+    memory.writeIORegister(0x10009000u, 0x100);
+    require(std::memcmp(memory.getRDRAM() + 0x4000, pixels, sizeof pixels) == 0 &&
+            memory.read32(0x4020) == 0xffffffffu &&
+            (memory.readIORegister(0x10009000u) & 0x100u) &&
+            memory.readIORegister(0x10009020u) == 1 && memory.consumeCompletedDmacCauses().empty(),
+            "Reverse VIF DMA completed or overwrote RAM beyond available GS data");
+    download(0, 4);
+    memory.pollDmaRegisters();
+    require(memory.readIORegister(0x10009020u) == 0 &&
+            !(memory.readIORegister(0x10009000u) & 0x100u) &&
+            std::memcmp(memory.getRDRAM() + 0x4020, pixels, 16) == 0 &&
+            memory.consumeCompletedDmacCauses() == std::vector<uint32_t>{1u},
+            "Reverse VIF DMA did not resume when more GS data became available");
+}
+
 void native_pad_override_test() {
     auto runtime = std::make_unique<PS2Runtime>();
     PS2IopHostAdapter host(*runtime);
@@ -145,6 +249,18 @@ void native_pad_override_test() {
 }
 
 void pad_test_input_test() {
+    ps2native::testing::applyPadButtons(0xbfff);
+    require(ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Test button was not applied");
+    ps2native::testing::applyPadButtons(0xffff);
+    require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Neutral test input blocked the physical controller");
+    ps2native::testing::applyPadButtons(0xffff, true);
+    const auto idle = ps2_stubs::getPadDebugSnapshot();
+    require(idle.overrideEnabled && idle.overrideButtons == 0xffff, "Connected test pad did not retain released buttons");
+    ps2native::testing::applyPadButtons(std::nullopt, true);
+    require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Invalid connected test input blocked the physical controller");
+    ps2native::testing::applyPadButtons(0xbfff);
+    ps2native::testing::applyPadButtons(std::nullopt);
+    require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Invalid test input blocked the physical controller");
     for (const auto& [text, expected] : std::array<std::pair<const char*, uint16_t>, 3>{{
             {"ffff", 0xffff}, {"bfff\n", 0xbfff}, {" 0x7fff ", 0x7fff}}}) {
         std::istringstream input(text);
@@ -154,6 +270,48 @@ void pad_test_input_test() {
         std::istringstream input(text);
         require(!ps2native::testing::readPadButtons(input), "Invalid pad test input accepted");
     }
+}
+
+void pad_mode_negotiation_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize(), "Pad mode memory initialization");
+    auto& context = runtime->cpu();
+    auto* ram = runtime->memory().getRDRAM();
+    auto arg = [&](int reg, int value) { context.r[reg] = _mm_cvtsi32_si128(value); };
+    ps2_stubs::scePadInit(ram, &context, runtime.get());
+    arg(4, 0); arg(5, 0); arg(6, 0x1000);
+    ps2_stubs::scePadPortOpen(ram, &context, runtime.get());
+    require(getRegU32(&context, 2) == 1, "Pad port open failed");
+    auto info = [&](int mode, int index) {
+        arg(6, mode); arg(7, index);
+        ps2_stubs::scePadInfoMode(ram, &context, runtime.get());
+        return getRegU32(&context, 2);
+    };
+    require(info(4, -1) == 2 && info(4, 0) == 4 && info(4, 1) == 7,
+            "DualShock mode enumeration hid the available analog mode");
+    require(info(4, -2) == 0 && info(4, 2) == 0 && info(1, 0) == 4 && info(3, 0) == 0,
+            "Digital mode identity or mode-table bounds changed");
+    arg(6, 1); arg(7, 3);
+    ps2_stubs::scePadSetMainMode(ram, &context, runtime.get());
+    require(getRegU32(&context, 2) == 1 && info(1, 0) == 7 && info(2, 0) == 7 && info(3, 0) == 1,
+            "Enumerated DualShock mode could not be selected");
+    require(info(4, -1) == 2 && info(4, 0) == 4 && info(4, 1) == 7,
+            "Selecting a mode changed the device capabilities");
+    ps2_stubs::setPadOverrideState(0xF7FFu, 0x80, 0x80, 0x80, 0x80); // R1 only
+    ps2_stubs::scePadEnterPressMode(ram, &context, runtime.get());
+    arg(6, 0x2000);
+    ps2_stubs::scePadRead(ram, &context, runtime.get());
+    require(getRegU32(&context, 2) == 1 && ram[0x2001] == 0x79,
+            "Pressure mode still reports the six-byte analog packet");
+    require(ram[0x2010] == 0 && ram[0x2011] == 255 && ram[0x2012] == 0 && ram[0x2013] == 0,
+            "DualShock shoulder pressure bytes use the wrong button order");
+    ps2_stubs::scePadExitPressMode(ram, &context, runtime.get());
+    ps2_stubs::scePadRead(ram, &context, runtime.get());
+    require(ram[0x2001] == 0x73 && ram[0x2011] == 0, "Exiting pressure mode did not restore analog data");
+    ps2_stubs::clearPadOverrideState();
+    ps2_stubs::scePadPortClose(ram, &context, runtime.get());
+    require(info(4, -1) == 0, "Closed pad exposed mode capabilities");
+    ps2_stubs::scePadEnd(ram, &context, runtime.get());
 }
 
 void ee_timer_clock_test() {
@@ -313,13 +471,178 @@ void vif_unmasked_equivalence_test() {
                     }
 }
 
+void vif_mask_selection_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "VIF mask comparison memory initialization");
+    constexpr uint32_t initialRow[]{11u, 0xffffffffu, 31u, 0x80000000u};
+    constexpr uint32_t col[]{101u, 202u, 303u, 404u};
+    constexpr uint16_t packed[]{0x801fu, 0x03e0u, 0x7c00u, 0xffffu};
+    constexpr uint32_t expanded[4][4]{{248, 0, 0, 128}, {0, 248, 0, 0},
+                                      {0, 0, 248, 0}, {248, 248, 248, 128}};
+    for (uint32_t format : {4u, 8u, 12u, 15u})
+        for (uint32_t mode = 0; mode < 4; ++mode)
+            for (uint32_t cycle : {0x0101u, 0x0204u, 0x0402u, 0x0603u})
+                for (uint32_t pattern = 0; pattern < 256; ++pattern) {
+                    const uint32_t cl = cycle & 255u, wl = cycle >> 8;
+                    const uint32_t sources = cl >= wl ? 7u : 7u / wl * cl + std::min(7u % wl, cl);
+                    uint32_t mask = 0;
+                    for (unsigned c = 0; c < 4; ++c)
+                        mask |= (((pattern << (c * 2)) | (pattern >> (8 - c * 2))) & 255u) << (c * 8);
+                    memory.vif1_regs = {};
+                    std::memset(memory.getVU1Data(), 0xa5, PS2_VU1_DATA_SIZE);
+                    std::vector<uint32_t> expected(PS2_VU1_DATA_SIZE / 4, 0xa5a5a5a5u);
+                    std::array<uint32_t, 4> row;
+                    std::copy(std::begin(initialRow), std::end(initialRow), row.begin());
+                    std::vector<uint32_t> stream{0x01000000u | cycle, 0x05000000u | mode,
+                        0x30000000u, initialRow[0], initialRow[1], initialRow[2], initialRow[3],
+                        0x31000000u, col[0], col[1], col[2], col[3], 0x20000000u, mask,
+                        ((0x70u | format) << 24) | (7u << 16) | 1022u};
+                    const auto source = [&](uint32_t index, uint32_t lane) -> uint32_t {
+                        if (format == 15u) return expanded[index % 4][lane];
+                        if (format == 4u) lane %= 2; // V2 writes XYXY.
+                        if (format == 8u && lane == 3) { // V3 W is the next stream word, zero at this buffer's end.
+                            if (index + 1 == sources) return 0;
+                            ++index;
+                            lane = 0;
+                        }
+                        return 0xfffffff0u + index * 0x1234u + lane * 0x02000011u;
+                    };
+                    if (format != 15u)
+                        for (uint32_t i = 0; i < sources; ++i)
+                            for (uint32_t lane = 0; lane < (format >> 2) + 1; ++lane) stream.push_back(source(i, lane));
+                    else
+                        for (uint32_t i = 0; i < sources; i += 2)
+                            stream.push_back(packed[i % 4] | (i + 1 < sources ? uint32_t(packed[(i + 1) % 4]) << 16 : 0u));
+                    stream.push_back(0); // completed stream, including a following NOP
+                    for (uint32_t i = 0; i < 7; ++i) {
+                        const uint32_t cyclePos = i % wl;
+                        const uint32_t dest = (1022u + (cl >= wl ? i / wl * cl + cyclePos : i)) & 1023u;
+                        const uint32_t src = cl >= wl ? i : i / wl * cl + std::min(cyclePos, cl);
+                        for (uint32_t lane = 0; lane < 4; ++lane) {
+                            const uint32_t select = (mask >> (std::min(cyclePos, 3u) * 8 + lane * 2)) & 3u;
+                            if (select == 3) continue;
+                            uint32_t value = select == 2 ? col[std::min(cyclePos, 3u)] : row[lane];
+                            if (select == 0 && src < sources) {
+                                value = source(src, lane);
+                                if (format != 15u && (mode == 1 || mode == 2)) value += row[lane];
+                                if (format != 15u && (mode == 2 || mode == 3)) row[lane] = value;
+                            }
+                            expected[dest * 4 + lane] = value;
+                        }
+                    }
+                    memory.processVIF1Data(reinterpret_cast<const uint8_t*>(stream.data()), uint32_t(stream.size() * 4));
+                    require(!std::memcmp(memory.getVU1Data(), expected.data(), PS2_VU1_DATA_SIZE) &&
+                            !std::memcmp(memory.vif1_regs.row, row.data(), sizeof initialRow),
+                            "VIF mask selection lost data/ROW/COL/protection or selective ROW feedback");
+                }
+}
+
+void gif_fifo_write_test() {
+    for (bool masked : {false, true}) {
+        PS2Memory memory;
+        require(memory.initialize(), "GIF FIFO memory initialization");
+        GS gs;
+        gs.init(memory.getGSVRAM(), PS2_GS_VRAM_SIZE, &memory.gs());
+        gs.writeRegister(GS_REG_BITBLTBUF, 1ull << 48);
+        gs.writeRegister(GS_REG_TRXPOS, 0);
+        gs.writeRegister(GS_REG_TRXREG, (1ull << 32) | 4);
+        gs.writeRegister(GS_REG_TRXDIR, 0);
+        std::vector<uint8_t> received;
+        GifArbiter arbiter([&](const uint8_t* data, uint32_t bytes) {
+            received.insert(received.end(), data, data + bytes);
+            gs.processGIFPacket(data, bytes);
+        });
+        memory.setGifArbiter(&arbiter);
+        const uint32_t mask = 0x06008000;
+        if (masked) memory.processVIF1Data(reinterpret_cast<const uint8_t*>(&mask), sizeof mask);
+        const uint64_t tag[]{0x0800000000008001ull, 0};
+        const uint32_t pixels[]{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00};
+        memory.write128(0x10006000, _mm_loadu_si128(reinterpret_cast<const __m128i*>(tag)));
+        require(received.empty(), "GIF FIFO dispatched an unfinished image tag");
+        memory.write128(0xB0006FF0, _mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels)));
+        if (masked) {
+            require(received.empty(), "GIF FIFO bypassed the PATH3 mask");
+            const uint32_t unmask = 0x06000000;
+            memory.processVIF1Data(reinterpret_cast<const uint8_t*>(&unmask), sizeof unmask);
+        }
+        require(received.size() == 32, "GIF FIFO lost CPU-written image data or its mirrored address");
+        for (uint32_t x = 0; x < 4; ++x)
+            require(gs.ReadVram(0, 0, 1, x, 0) == pixels[x], "GIF FIFO image did not reach GS local memory");
+        require((memory.readIORegister(0x1000E010) & 4) == 0, "PIO GIF writes fabricated a DMA completion");
+    }
+}
+
+void gif_native_continuation_test() {
+    for (bool imageChain : {false, true}) {
+        const std::vector<uint64_t> payload = imageChain ? std::vector<uint64_t>{
+            0x1000000000000004ull, 0xE,
+            1ull << 48, GS_REG_BITBLTBUF, 0, GS_REG_TRXPOS,
+            (1ull << 32) | 4, GS_REG_TRXREG, 0, GS_REG_TRXDIR,
+            0x0800000000008001ull, 0, 0x1122334455667788ull, 0x99AABBCCDDEEFF00ull
+        } : std::vector<uint64_t>{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
+        constexpr uint32_t address = 0x20000, channel = 0x1000A000;
+        for (bool continuation : {false, true}) {
+            PS2Memory memory;
+            require(memory.initialize(), "Native GIF continuation memory initialization");
+            GS gs;
+            gs.init(memory.getGSVRAM(), PS2_GS_VRAM_SIZE, &memory.gs());
+            GifArbiter arbiter([&](const uint8_t* data, uint32_t bytes) {
+                gs.processGIFPacket(data, bytes);
+            });
+            memory.setGifArbiter(&arbiter);
+            std::vector<uint64_t> chain;
+            if (imageChain) {
+                chain = {0x10000005, 0}; // CNT: transfer registers
+                chain.insert(chain.end(), payload.begin(), payload.begin() + 10);
+                chain.insert(chain.end(), {0x10000001, 0, payload[10], payload[11], 0x70000001, 0});
+                chain.insert(chain.end(), payload.begin() + 12, payload.end());
+            } else {
+                chain = {0x70000002, 0}; // END: a complete PACKED packet
+                chain.insert(chain.end(), payload.begin(), payload.end());
+            }
+            std::memcpy(memory.getRDRAM() + address, chain.data(), chain.size() * 8);
+            memory.writeIORegister(0x1000E000, 1);
+            if (continuation) {
+                gs.writeRegister(GS_REG_BITBLTBUF, 1ull << 48);
+                gs.writeRegister(GS_REG_TRXPOS, 0);
+                gs.writeRegister(GS_REG_TRXREG, (1ull << 32) | (payload.size() * 2));
+                gs.writeRegister(GS_REG_TRXDIR, 0);
+                const uint64_t header[]{0x0800000000008000ull | (payload.size() / 2), 0};
+                memory.processGIFPacket(reinterpret_cast<const uint8_t*>(header), sizeof header);
+            }
+            const bool accepted = imageChain ? memory.tryProcessNativeGifImageUploadChain(gs, address, 0x104) :
+                memory.tryProcessNativeGifPackedChain(gs, address, 0x104);
+            require(continuation ? !accepted : accepted, continuation ?
+                "Native GIF fast path consumed an unfinished IMAGE packet as new tags" :
+                "Native GIF positive control was not accepted");
+            if (!continuation) continue;
+            require((memory.readIORegister(0x1000E010) & 4) == 0, "Declined GIF fast path completed DMA");
+            memory.writeIORegister(channel + 0x30, address);
+            memory.writeIORegister(channel, 0x104);
+            memory.processPendingTransfers();
+            memory.readIORegister(0x10003C30u); // Wait for the VIF/GIF worker before reading GS local memory.
+            const auto* pixels = reinterpret_cast<const uint32_t*>(payload.data());
+            for (uint32_t i = 0; i < payload.size() * 2; ++i)
+                require(gs.ReadVram(0, 0, 1, i, 0) == pixels[i], "GIF continuation did not preserve image bytes");
+            require((memory.readIORegister(0x1000E010) & 4) != 0, "GIF continuation did not complete DMA");
+        }
+    }
+}
+
 void vif_image_continuation_test() {
     for (uint32_t fragment : {1u, 4u, 64u}) {
         PS2Memory memory;
         require(memory.initialize(), "VIF image memory initialization");
+        GS gs;
+        gs.init(memory.getGSVRAM(), PS2_GS_VRAM_SIZE, &memory.gs());
+        gs.writeRegister(GS_REG_BITBLTBUF, 1ull << 48); // one 64-pixel row, PSMCT32
+        gs.writeRegister(GS_REG_TRXPOS, 0);
+        gs.writeRegister(GS_REG_TRXREG, (1ull << 32) | 4);
+        gs.writeRegister(GS_REG_TRXDIR, 0);
         std::vector<uint8_t> received;
         memory.setGifPacketCallback([&](const uint8_t* data, uint32_t bytes) {
             received.insert(received.end(), data, data + bytes);
+            gs.processGIFPacket(data, bytes);
         });
         const std::array<uint32_t, 12> stream{
             0x50000001u, 0x00008001u, 0x08000000u, 0u, 0u, // DIRECT: IMAGE tag without its data
@@ -333,6 +656,9 @@ void vif_image_continuation_test() {
         require(std::memcmp(received.data() + 32u, stream.data() + 7u, 16u) == 0,
                 "VIFcodes were consumed as texture pixels");
         require(memory.readIORegister(0x10003C30u) == 0x1234u, "VIFcode after image continuation was lost");
+        for (uint32_t pixel = 0; pixel < 4; ++pixel)
+            require(gs.ReadVram(0, 0, 1, pixel, 0) == stream[7 + pixel],
+                    "VIF image continuation reached the callback but not GS local memory");
     }
 }
 
@@ -529,6 +855,163 @@ void cop0_count_test() {
     require(runtime.readCop0Count() == 7u, "Scheduler reset retained Count offset");
 }
 
+void vu0_call_state_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    auto& memory = runtime->memory();
+    require(memory.initialize() && runtime->syncCoreSubsystems(), "VU0 call fixture initialization");
+    const std::vector<uint8_t> vu1(PS2_VU1_DATA_SIZE, 0xa5);
+    std::memcpy(memory.getVU1Data(), vu1.data(), vu1.size());
+    constexpr uint32_t lowerNop = 0x8000033c, upperNop = 0x000002ff;
+    const auto pair = [&](uint32_t pc, uint32_t lower, uint32_t upper = 0x000002ffu) {
+        memory.write64(PS2_VU0_CODE_BASE + pc, (uint64_t(upper) << 32) | lower);
+    };
+    const float input[]{1.0f, -2.0f, 0.5f, 4.0f};
+    const float doubled[]{2.0f, -4.0f, 1.0f, 8.0f};
+    R5900Context seed{};
+    seed.vi[0] = 0x7fff; // Architectural VI0 must still read as zero.
+    seed.vi[1] = 0x1234;
+    seed.vu0_q = 2.25f;
+    seed.vu0_p = 1.25f;
+    seed.vu0_i = 3.5f;
+    seed.vu0_acc = _mm_set_ps(4.0f, 3.0f, 2.0f, 1.0f);
+    seed.vu0_vf[3] = _mm_set_ps(-4.0f, 0.75f, -2.5f, 6.0f);
+    seed.vu0_status = 0xb80;
+    seed.vu0_clip_flags = 0x123456;
+    seed.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3fc00000));
+    R5900Context first{};
+    uint64_t firstCycles = 0;
+    auto oracle = std::make_unique<VU1Interpreter>(VU1Interpreter::Unit::VU0);
+    const int rounding = std::fegetround();
+    for (unsigned repeat = 0; repeat < 8; ++repeat) {
+        pair(0, 0x01e10004); // LQ.xyzw vf1, 4(vi0).
+        pair(8, lowerNop, 0x01e108a8); // ADD.xyzw vf2, vf1, vf1.
+        pair(16, 0x03e01005); // SQ.xyzw vf2, 5(vi0).
+        pair(24, lowerNop, upperNop | 0x40000000);
+        pair(32, lowerNop);
+        std::memcpy(memory.getVU0Data() + 64, input, sizeof input);
+        std::memset(memory.getVU0Data() + 80, 0xa5, sizeof doubled);
+        auto context = seed;
+        oracle->reset();
+        auto& expected = oracle->state();
+        expected.vi[1] = seed.vi[1];
+        expected.q = seed.vu0_q;
+        expected.p = seed.vu0_p;
+        expected.i = seed.vu0_i;
+        _mm_storeu_ps(expected.acc, seed.vu0_acc);
+        _mm_storeu_ps(expected.vf[3], seed.vu0_vf[3]);
+        expected.status = seed.vu0_status;
+        expected.r = 0x3fc00000;
+        expected.clip = seed.vu0_clip_flags;
+        oracle->execute(memory.getVU0Code(), PS2_VU0_CODE_SIZE, memory.getVU0Data(), PS2_VU0_DATA_SIZE,
+                        runtime->gs(), &memory, 0, 0, 0, 4096);
+        std::memset(memory.getVU0Data() + 80, 0xa5, sizeof doubled);
+        runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+        if (std::memcmp(memory.getVU0Data() + 80, doubled, sizeof doubled) || context.vi[0] != 0 ||
+            context.vu0_q != seed.vu0_q || context.vu0_i != seed.vu0_i || context.vu0_clip_flags != seed.vu0_clip_flags)
+            std::cerr << "VU0 import/output memory=" << !std::memcmp(memory.getVU0Data() + 80, doubled, sizeof doubled)
+                      << " vi0=" << context.vi[0] << " q=" << context.vu0_q << " i=" << context.vu0_i
+                      << " clip=" << context.vu0_clip_flags << " expected=" << seed.vu0_clip_flags << '\n';
+        require(!std::memcmp(memory.getVU0Data() + 80, doubled, sizeof doubled) && context.vi[0] == 0 &&
+                context.vu0_q == seed.vu0_q && context.vu0_p == seed.vu0_p && context.vu0_i == seed.vu0_i &&
+                context.vu0_clip_flags == seed.vu0_clip_flags, "VU0 call lost memory or imported registers");
+        const auto& actual = runtime->vu0().state();
+        if (actual.pc != expected.pc || actual.mac != expected.mac || actual.status != expected.status ||
+            actual.cycles != expected.cycles)
+            std::cerr << "VU0 actual/expected pc=" << actual.pc << '/' << expected.pc << " mac=" << actual.mac << '/'
+                      << expected.mac << " status=" << actual.status << '/' << expected.status << " cycles="
+                      << actual.cycles << '/' << expected.cycles << '\n';
+        require(actual.pc == expected.pc && actual.mac == expected.mac && actual.status == expected.status &&
+                actual.cycles == expected.cycles && actual.q == expected.q && actual.p == expected.p &&
+                actual.i == expected.i && actual.r == expected.r && actual.clip == expected.clip &&
+                !std::memcmp(actual.vf, expected.vf, sizeof actual.vf) &&
+                !std::memcmp(actual.vi, expected.vi, sizeof actual.vi) &&
+                !std::memcmp(actual.acc, expected.acc, sizeof actual.acc),
+                "VU0 call differs from the interpreter's registers, flags or cycles");
+        if (repeat == 0) { first = context; firstCycles = runtime->vu0().state().cycles; }
+        else require(!std::memcmp(&context, &first, sizeof context) && runtime->vu0().state().cycles == firstCycles,
+                     "VU0 call retained another microprogram's state or changed cycle timing");
+        for (uint32_t value : {0x55u, 0x66u}) {
+            pair(0, 0x10010000u | value, upperNop | 0x40000000); // IADDIU vi1, vi0, value; E.
+            pair(8, lowerNop);
+            context = seed;
+            runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+            require(context.vi[1] == value, "VU0 reused stale microcode after invalidation");
+        }
+        for (const bool debug : {false, true}) {
+            const uint32_t flag = debug ? 0x10000000u : 0x08000000u;
+            pair(0, 0x10010007, upperNop | flag);
+            pair(8, 0x10020009, upperNop | 0x40000000);
+            pair(16, lowerNop);
+            context = seed;
+            runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+            require(context.vi[1] == 7 && context.vi[2] == 9,
+                    "VU0 stopped on a disabled D/T bit");
+            context = seed;
+            context.vu0_fbrst = debug ? 4u : 8u;
+            runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+            require(context.vi[1] == 7 && context.vi[2] == 0 && context.vu0_tpc == 8 &&
+                    (context.vu0_vpu_stat & (debug ? 2u : 4u)),
+                    "VU0 D/T-bit stop crossed its architectural boundary");
+            runtime->executeVU0Microprogram(memory.getRDRAM(), &context, context.vu0_tpc);
+            require(context.vi[2] == 9, "VU0 did not resume after a D/T-bit stop");
+        }
+    }
+    require(std::fegetround() == rounding && !std::memcmp(memory.getVU1Data(), vu1.data(), vu1.size()),
+            "VU0 execution changed host rounding or VU1 memory");
+}
+
+void vu0_shared_register_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    auto& memory = runtime->memory();
+    require(memory.initialize() && runtime->syncCoreSubsystems(), "VU shared-register fixture initialization");
+    const auto pair = [&](uint32_t base, uint32_t pc, uint32_t lower, uint32_t upper = 0x000002ffu) {
+        memory.write64(base + pc, (uint64_t(upper) << 32) | lower);
+    };
+    const auto kickVu1 = [&] {
+        memory.write32(0x6000, 0x14000000); // VIF1 MSCAL 0, followed by NOPs.
+        memory.write32(0x6004, 0);
+        memory.write32(0x6008, 0);
+        memory.write32(0x600c, 0);
+        memory.writeIORegister(0x10009010, 0x6000);
+        memory.writeIORegister(0x10009020, 1);
+        memory.writeIORegister(0x10009000, 0x101);
+    };
+    const float input[]{1.0f, -2.0f, 0.5f, 4.0f};
+    const float doubled[]{2.0f, -4.0f, 1.0f, 8.0f};
+    std::memcpy(memory.getVU1Data() + 64, input, sizeof input);
+    pair(PS2_VU1_CODE_BASE, 0, 0x01e10004); // LQ vf1, 4(vi0).
+    pair(PS2_VU1_CODE_BASE, 8, 0x8000033c, 0x400002ff);
+    pair(PS2_VU1_CODE_BASE, 16, 0x8000033c);
+    pair(PS2_VU0_CODE_BASE, 0, 0x01e40401); // LQ vf4, mapped VU1 vf1.
+    pair(PS2_VU0_CODE_BASE, 8, 0x8000033c, 0x01e42128); // ADD vf4, vf4, vf4.
+    pair(PS2_VU0_CODE_BASE, 16, 0x03e02402); // SQ vf4, mapped VU1 vf2.
+    pair(PS2_VU0_CODE_BASE, 24, 0x8000033c, 0x400002ff);
+    pair(PS2_VU0_CODE_BASE, 32, 0x8000033c);
+    kickVu1(); // Do not join here: the VU0 call must order itself after earlier VIF1 work.
+    R5900Context context{};
+    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+    alignas(16) float actual[4];
+    _mm_store_ps(actual, context.vu0_vf[4]);
+    require(!std::memcmp(actual, doubled, sizeof actual), "VU0 observed stale VU1 mapped registers");
+    pair(PS2_VU1_CODE_BASE, 0, 0x03e01005); // SQ vf2, 5(vi0): observe the VU0 write in VU1.
+    kickVu1();
+    ps2vif1worker::sync(memory);
+    require(!std::memcmp(memory.getVU1Data() + 80, doubled, sizeof doubled),
+            "VU1 did not observe VU0's mapped register write");
+    pair(PS2_VU0_CODE_BASE, 0, 0x400007ff); // B to itself, with one delay pair.
+    pair(PS2_VU0_CODE_BASE, 8, 0x8000033c);
+    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+    require(!runtime->vu0().state().ebit && runtime->vu0().state().cycles == 4096,
+            "VU0 infinite loop escaped its cycle budget");
+    pair(PS2_VU0_CODE_BASE, 0, 0x10010063, 0x400002ff); // New program after a bounded exit.
+    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+    require(context.vi[1] == 0x63 && runtime->vu0().state().ebit, "VU0 retained bounded execution state");
+    context.vu0_fbrst = 4;
+    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+    require(context.vi[1] == 0x63 && runtime->vu0().state().ebit,
+            "VU0 enabling D-bit stopped a program without a D-marked instruction");
+}
+
 void disconnected_usb_test() {
     using namespace ps2x::iop::detail;
     IopMemory memory;
@@ -671,6 +1154,10 @@ void console_function_overrides_test() {
         require(first->memory().initialize(), "Override fixture RAM initialization");
         require(first->replaceFunction(address, jump_to_entry), "Console override registration failed");
         require(first->lookupFunction(address) == jump_to_entry, "Console lost its native override");
+        first->eeScheduler().setFunctionOverride(address, legacy_entry);
+        require(first->lookupFunction(address)==legacy_entry,"Direct binding mutation retained cached function");
+        first->eeScheduler().setFunctionOverride(address, jump_to_entry);
+        require(first->lookupFunction(address)==jump_to_entry,"Restored binding retained cached function");
         require(second->lookupFunction(address) == legacy_entry &&
                 g_ps2RecompiledFunctionTable[address / 4] == legacy_entry, "Native override leaked into another console");
         first->eeScheduler().reset(first->memory().getRDRAM(), first->cpu());
@@ -692,6 +1179,36 @@ static void sif_pause(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
     runtime->requestStop();
 }
 
+static unsigned vifIrqCalls = 0;
+static void vif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    require(getRegU32(context, 4) == 5 && vifIrqCalls < 2, "Wrong or repeated VIF interrupt callback");
+    require(runtime->memory().readIORegister(0x10003C30u) == (++vifIrqCalls == 1 ? 0x1111u : 0x2222u),
+            "VIF callback did not observe its command boundary");
+    runtime->Store32(ram, context, 0x10003C10u, 8u);
+    context->pc = 0;
+}
+
+static void vif_scheduler_interrupt_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize(), "VIF scheduler RAM initialization");
+    auto* ram = runtime->memory().getRDRAM();
+    auto& context = runtime->cpu();
+    auto& scheduler = runtime->eeScheduler();
+    context.pc = 0x2000;
+    scheduler.reset(ram, context);
+    scheduler.setFunctionOverride(0x2000, sif_pause);
+    scheduler.setFunctionOverride(0x3000, vif_command_irq);
+    require(scheduler.addIrqHandler(false, 5, 0x3000, false, 0, 0, 0) > 0 &&
+            scheduler.setIrqCauseEnabled(false, 5, true) >= 0, "Cannot register VIF interrupt fixture");
+    vifIrqCalls = 0;
+    const uint32_t commands[] = {0x07001111u, 0x80000000u, 0x07002222u, 0x80000000u, 0x07003333u};
+    runtime->memory().processVIF1Data(reinterpret_cast<const uint8_t*>(commands), sizeof commands);
+    runtime->drainCompletedDmacHandlers(ram);
+    scheduler.run();
+    require(vifIrqCalls == 2 && runtime->memory().readIORegister(0x10003C30u) == 0x3333u,
+            "VIF interrupt did not reach the scheduler or resume the next callback");
+}
+
 static void sif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
     require(getRegU32(context, 4) == 5, "SIF command arrived on the outgoing DMA channel");
     uint32_t packet[6]{};
@@ -705,6 +1222,86 @@ static void sif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* run
     runtime->eeScheduler().accountCycles(32);
     context->pc = 0;
     if (sifIrqCalls == 2) runtime->requestStop();
+}
+
+static unsigned apiRpcCallbacks = 0;
+static int apiRpcWakeSemaphore = 0;
+static void api_rpc_callback(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
+    require(getRegU32(context,4)==0x4242 && getRegU32(context,28)==0x1234 && getRegU32(context,29)!=0,
+            "Pending IOP RPC callback lost its argument, GP or stack");
+    ++apiRpcCallbacks;
+    if (apiRpcWakeSemaphore) require(runtime->eeScheduler().signalSemaphore(apiRpcWakeSemaphore,true)>=0,"RPC callback wake failed");
+    context->pc=0;
+}
+static void api_rpc_main(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
+    require(getRegU32(context,28)==0x7777, "IOP RPC callback changed the EE caller GP");
+    runtime->requestStop(); context->pc=0;
+}
+static void api_rpc_wait_main(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
+    context->pc=0x2004; runtime->eeScheduler().waitSemaphore(apiRpcWakeSemaphore);
+}
+static void api_rpc_resumed_main(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
+    require(runtime->memory().transferState()->pendingApiRpc.empty(),
+            "RPC resumed awakened caller before completing callback");
+    api_rpc_main(nullptr,context,runtime);
+}
+static void api_rpc_complete_worker(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    const uint32_t packet[16]={64,0,0x80000008,0,46,0,0,0x6800,0x8000000a};
+    require(ps2_syscalls::completeIopApiRpc(ram,runtime,packet,sizeof packet),"Worker RPC completion failed");
+    context->pc=0x4004;
+}
+static void api_rpc_worker_exit(uint8_t*,R5900Context* context,PS2Runtime*) { context->pc=0; }
+static void pending_iop_rpc_completion_test() {
+    auto runtime=std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize(), "Pending RPC RAM initialization");
+    auto* ram=runtime->memory().getRDRAM(); auto& context=runtime->cpu();
+    auto& scheduler=runtime->eeScheduler();
+    constexpr uint32_t client=0x6800;
+    const auto prepare=[&](uint64_t token) {
+        context={}; context.pc=0x2000; SET_GPR_U32(&context,28,0x7777);
+        scheduler.reset(ram,context);
+        scheduler.setFunctionOverride(0x2000,api_rpc_main);
+        scheduler.setFunctionOverride(0x3000,api_rpc_callback);
+        PS2Memory::TransferState::PendingApiRpc call{};
+        call.token=token; call.gp=0x1234; call.endFunction=0x3000; call.endParameter=0x4242;
+        runtime->memory().transferState()->pendingApiRpc[client]=call;
+        std::lock_guard lock(g_rpc_mutex); g_rpc_clients[client].busy=true;
+    };
+    const auto busy=[&] { std::lock_guard lock(g_rpc_mutex); return g_rpc_clients.at(client).busy; };
+    const auto complete=[&](uint64_t token) {
+        const uint32_t packet[16]={64,0,0x80000008,0,uint32_t(token),0,uint32_t(token>>32),client,0x8000000a};
+        return ps2_syscalls::completeIopApiRpc(ram,runtime.get(),packet,sizeof packet);
+    };
+    apiRpcCallbacks=0; prepare(42);
+    require(complete(42) && complete(42) && apiRpcCallbacks==0 && busy(),
+            "RPC completion ran its callback early or cleared busy before it returned");
+    scheduler.run();
+    require(apiRpcCallbacks==1 && !busy() && runtime->memory().transferState()->pendingApiRpc.empty(),
+            "Pending RPC did not complete exactly once");
+    prepare(43); require(complete(43), "Cannot queue reset control callback");
+    PS2IopTransport::reset(runtime.get()); scheduler.run();
+    require(apiRpcCallbacks==1 && !busy(), "IOP reset executed an already queued stale callback");
+    prepare(44); require(complete(43) && busy(), "Stale token completed a reused client");
+    require(complete(44), "Current token was rejected"); scheduler.run();
+    require(apiRpcCallbacks==2 && !busy(), "Reused client did not complete its current call");
+    prepare(45); runtime->memory().transferState()->pendingApiRpc.at(client).endFunction=0;
+    require(complete(45) && !busy(), "RPC without callback did not finish");
+    scheduler.run(); require(apiRpcCallbacks==2, "RPC without callback invoked one");
+    prepare(46);
+    apiRpcWakeSemaphore=scheduler.createSemaphore(0,1,0,0);
+    require(apiRpcWakeSemaphore>0,"RPC wake semaphore creation failed");
+    scheduler.setFunctionOverride(0x2000,api_rpc_wait_main);
+    scheduler.setFunctionOverride(0x2004,api_rpc_resumed_main);
+    scheduler.setFunctionOverride(0x4000,api_rpc_complete_worker);
+    scheduler.setFunctionOverride(0x4004,api_rpc_worker_exit);
+    EeThreadCreateParams worker{}; worker.entry=0x4000; worker.stack=0x90000;
+    worker.stackSize=0x1000; worker.priority=64; worker.gp=0x7777;
+    const int thread=scheduler.createThread(worker);
+    require(thread>0 && scheduler.startThread(thread,0,context,false)==0,"RPC worker creation failed");
+    scheduler.run();
+    require(apiRpcCallbacks==3 && !busy(),"RPC wake completion failed");
+    apiRpcWakeSemaphore=0;
+    { std::lock_guard lock(g_rpc_mutex); g_rpc_clients.erase(client); }
 }
 
 static void native_sif_command_test() {
@@ -806,19 +1403,29 @@ static void native_sif_command_test() {
             "New session did not reinitialize EE SIF or fabricated BOOTEND");
 }
 
-int main() {
+int main(int argc, char**) {
     try {
+#if defined(PS2N_HAVE_MICROVU)
+        if (argc > 1) require(ps2n_microvu_install(), "microVU integration installation failed");
+#endif
         missing_thread_entry_test();
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();
+        vif_interrupt_test();
+        vif_reverse_dma_test();
+        vif_scheduler_interrupt_test();
         pad_test_input_test();
         native_pad_override_test();
+        pad_mode_negotiation_test();
         ee_timer_clock_test();
         ipu_dma_progress_test();
         gif_fifo_progress_test();
         vif_cycle_address_test();
         vif_unmasked_equivalence_test();
+        vif_mask_selection_test();
+        gif_fifo_write_test();
+        gif_native_continuation_test();
         vif_image_continuation_test();
         mfifo_test(2u, false);
         mfifo_test(3u, false);
@@ -829,10 +1436,15 @@ int main() {
         spr_destination_chain_test();
         transfer_lifetime_test();
         cop0_count_test();
+        vu0_call_state_test();
+#if defined(PS2N_HAVE_MICROVU)
+        if (argc > 1) vu0_shared_register_test();
+#endif
         disconnected_usb_test();
         dispatcher_resume_test();
         unsupported_exec_test();
         console_function_overrides_test();
+        pending_iop_rpc_completion_test();
         native_sif_command_test();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

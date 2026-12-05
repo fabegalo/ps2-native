@@ -6,7 +6,8 @@ import sys
 import tempfile
 
 
-def elf(words=(0x03e00008, 0), table_flags=None):
+def elf(words=(0x03e00008, 0), table_flags=None,
+        table_words=(0x100020, 0x100040, 0x100061, 0x200000, 0x100064)):
     strings = b'\0_start\0'
     names = b'\0.text\0.symtab\0.strtab\0.shstrtab\0.data\0'
     data = bytearray(0x100)
@@ -21,7 +22,7 @@ def elf(words=(0x03e00008, 0), table_flags=None):
     data += bytes(-len(data) % 4)
     table = len(data)
     if table_flags is not None:
-        data += struct.pack('<5I', 0x100020, 0x100040, 0x100061, 0x200000, 0x100064)
+        data += struct.pack(f'<{len(table_words)}I', *table_words)
     sections = len(data)
     data += bytes(40)
     for section in (
@@ -32,7 +33,8 @@ def elf(words=(0x03e00008, 0), table_flags=None):
     ):
         data += struct.pack('<10I', *section)
     if table_flags is not None:
-        data += struct.pack('<10I', 33, 1, table_flags, 0x200000, table, 20, 0, 0, 4, 0)
+        data += struct.pack('<10I', 33, 1, table_flags, 0x200000, table,
+                            len(table_words) * 4, 0, 0, 4, 0)
     ident = b'\x7fELF\x01\x01\x01' + bytes(9)
     struct.pack_into('<16sHHIIIIIHHHHHH', data, 0, ident, 2, 8, 1, 0x100000,
                      52, sections, 0x20924001, 52, 32, 1, 40, 5 + (table_flags is not None), 4)
@@ -80,12 +82,49 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     for name in ('ps2_recompiled_functions.h', 'ps2_recompiled_stubs.h'):
         assert learned[name] == after[name], f'Entry learning invalidated {name}'
     assert run('sceIpuInit', '"entry@0x00100004"') == learned
+    # Standalone entry learning may change the catalogue without invalidating other owners.
+    image = elf((0x03e00008, 0, 0, 0, 0x2402002a, 0x03e00008, 0, 0))
+    struct.pack_into('<I', image, 0x100 + 8 * 4 + 16 + 8, 8)  # _start covers only JR/NOP.
+    (root / 'fixture.elf').write_bytes(image)
+    initial = run('sceIpuInit')
+    expanded = run('sceIpuInit', '"entry@0x00100010"')
+    assert initial['ps2_recompiled_functions.h'][0] != expanded['ps2_recompiled_functions.h'][0], \
+        'Control did not add a standalone owner'
+    owners = [name for name in initial if name.endswith('.cpp') and name != 'register_functions.cpp']
+    assert owners, 'No unchanged owner control'
+    for name in owners:
+        assert initial[name] == expanded[name], f'Standalone learning rewrote {name}'
+        assert b'ps2_recompiled_functions.h' not in expanded[name][0], f'{name} depends on the full catalogue'
+        assert b'ps2_recompiled_stubs.h' not in expanded[name][0], f'{name} depends on unrelated stubs'
+    # Always-taken branch chains have no sequential nested-branch continuation.
+    chain = [0x10000007, 0x1000000a, 0x1000000d, 0x10000010, 0, 0, 0, 0]
+    for value in range(1, 5):
+        chain += [0x24020000 | value, 0x03e00008, 0, 0]
+    for first in (0x10000007, 0x50000007):  # BEQ and BEQL, both always taken.
+        chain[0] = first
+        (root / 'fixture.elf').write_bytes(elf(chain))
+        run('sceIpuInit')
+    # Executable ELF sections can contain data after a tail jump. Unsupported words
+    # keep an explicit execution trap, like other unsupported EE instructions.
+    (root / 'fixture.elf').write_bytes(elf((0x08040004, 0, 0x10000001, 0x08040004,
+                                           0x03e00008, 0)))
+    tail_data = run('sceIpuInit')
+    code = b'\n'.join(value[0] for name, value in tail_data.items() if name.endswith('.cpp'))
+    assert b'throw std::runtime_error("Unsupported nested EE branch at 0x10000C raw=0x08040004")' in code, \
+        'Unsupported embedded control flow lost its explicit execution error'
     # MFC0/ MTC0 Count use the one EE clock, including guest writes.
     (root / 'fixture.elf').write_bytes(elf((0x40024800, 0x40844800, 0x03e00008, 0)))
     count = run('sceIpuInit')
     code = b'\n'.join(value[0] for name, value in count.items() if name.endswith('.cpp'))
     assert b'runtime->readCop0Count()' in code
     assert b'runtime->writeCop0Count(GPR_U32(ctx, 4))' in code
+    read_count = code.split(b'// 0x100000:', 1)[1].split(b'// 0x100004:', 1)[0]
+    write_count = code.split(b'// 0x100004:', 1)[1].split(b'// 0x100008:', 1)[0]
+    assert b'L_SET_GPR_S32(2, (int32_t)runtime->readCop0Count())' in read_count, \
+        'Pure Count read needlessly spills the cached guest registers'
+    assert b'PS2_FLUSH();' not in read_count and b'PS2_RELOAD();' not in read_count
+    assert b'PS2_FLUSH();' in write_count and b'PS2_RELOAD();' in write_count, \
+        'Count write lost its context synchronization'
     # Executable .data still contains callback tables on retail linker scripts.
     # Keep the same callable-shape and alignment checks used for ordinary data.
     words = [0x03e00008, 0] + [0] * 30
@@ -101,6 +140,48 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
         assert b'0x100060' not in registration, 'Unaligned data became a callback'
         assert b'0x100064' not in registration, 'A callback split a call from its delay slot'
         assert b'0x200000' not in registration, 'Table data became callable code'
+    # GCC 2.x nonvirtual member pointers contain a signed this adjustment, index -1,
+    # and a code pointer. An isolated descriptor needs no neighbouring callback.
+    words = [0x03e00008, 0] + [0] * 126
+    words[8:12] = [0x27bdfff0, 0xffbf0000, 0x03e00008, 0x27bd0010]
+    words[32:34] = [0x03e00008, 0x0080102d]
+    words[64:68] = [0x0c040000, 0x27bdfff0, 0x03e00008, 0x27bd0010]
+    words[96:108] = [0x24420001] * 10 + [0x03e00008, 0]
+    for flags, descriptor, target, expected in (
+        (2, 0xffff0000, 0x100020, True),
+        (3, 0xffff0010, 0x100020, True),
+        (7, 0xfffffff0, 0x100080, True),
+        (2, 0xffff0000, 0x100180, True),  # A longer leaf still has a reachable return.
+        (6, 0xffff0000, 0x100020, False),
+        (2, 0, 0x100020, False),  # Null member pointer.
+        (2, 0x00010000, 0x100020, False),  # Virtual index, not a code pointer.
+        (2, 0xffff0000, 0x100021, False),
+        (2, 0xffff0000, 0x200000, False),
+        (2, 0xffff0000, 0x1000c0, False),  # Padding is not a callable entry.
+        (2, 0xffff0000, 0x100104, False),  # A call's delay slot is not an entry.
+    ):
+        (root / 'fixture.elf').write_bytes(elf(words, flags, (descriptor, target)))
+        registration = run('sceIpuInit')['register_functions.cpp'][0]
+        assert (f'0x{target:x}'.encode() in registration) == expected, \
+            f'Member-pointer discovery flags={flags} descriptor={descriptor:x} target={target:x}'
+    # A long virtual leaf can follow unreachable epilogue/padding instructions.
+    # Two ordinary methods anchor its contiguous function-pointer table.
+    words = [0x03e00008, 0] + [0] * 78
+    for offset in (8, 16):
+        words[offset:offset + 4] = [0x27bdfff0, 0xffbf0000, 0x03e00008, 0x27bd0010]
+    words[24:28] = [0x0c040000, 0x27bdfff0, 0x03e00008, 0x27bd0010]
+    words[28:32] = [0x27bd0010, 0, 0x27bd0010, 0]
+    words[32:43] = [0x24420001] * 9 + [0x03e00008, 0]
+    words[58:60] = [0x03e00008, 0]
+    for target, expected in ((0x100080, True), (0x100081, False),
+                             (0x1000c0, False), (0x100064, False), (0x200000, False)):
+        (root / 'fixture.elf').write_bytes(elf(words, 2, (0x100020, 0x100040, target)))
+        registration = run('sceIpuInit')['register_functions.cpp'][0]
+        assert (f'0x{target:x}'.encode() in registration) == expected, \
+            f'Anchored virtual leaf discovery target={target:x}'
+    # A single ordinary neighbour does not establish a function-pointer table.
+    (root / 'fixture.elf').write_bytes(elf(words, 2, (0x100040, 0x100080)))
+    assert b'0x100080' not in run('sceIpuInit')['register_functions.cpp'][0]
     # Register locals: a counted loop keeps $v0 in a local; the back edge checkpoint and the call write it back.
     (root / 'fixture.elf').write_bytes(elf((0x24020003, 0x2442ffff, 0x1440fffe, 0, 0x0c040000, 0,
                                             0x03e00008, 0)))

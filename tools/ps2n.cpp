@@ -149,6 +149,18 @@ std::string firmware_metadata(const Game& game) {
         "\nnvm_sha256=" + game.nvm_sha256 + "\n";
 }
 
+void append_resident_iop_modules(std::string& metadata, const BiosImage& bios) {
+    // Direct game startup still depends on these original ROM services when its EE libraries bind them.
+    for (const auto* name : {"FILEIO", "LOADFILE", "CDVDFSV"}) {
+        const auto* module = bios.find(name);
+        if (!module) continue;
+        const auto image = std::span(bios.rom0).subspan(module->offset, module->size);
+        const auto view = "iop_rom_module=" + std::to_string(module->offset) + ":" +
+            std::to_string(module->size) + ":" + sha256_hex(image) + "\n";
+        if (metadata.find(view) == std::string::npos) metadata += view;
+    }
+}
+
 void select_console_firmware(const fs::path& rom0, const std::string& profile, const fs::path& nvm) {
     const auto firmware = load_browser_firmware(read_file(rom0), profile, read_file(nvm));
     Game game;
@@ -169,6 +181,7 @@ bool attach_console_firmware(Game& game) {
         throw std::runtime_error("Incomplete selected console firmware; run ps2n use-bios");
     const auto firmware = load_browser_firmware(read_file(from_utf8(selected.rom0)), selected.console_profile,
         read_file(from_utf8(selected.nvm)), {selected.rom0_sha256}, {selected.nvm_sha256});
+    const bool sameFirmware = game.rom0_sha256 == selected.rom0_sha256;
     game.rom0=selected.rom0; game.rom0_sha256=selected.rom0_sha256;
     game.console_profile=selected.console_profile; game.nvm=selected.nvm; game.nvm_sha256=selected.nvm_sha256;
     const auto module = firmware.bios.find("SECRMAN");
@@ -176,15 +189,21 @@ bool attach_console_firmware(Game& game) {
     const auto image = std::span(firmware.bios.rom0).subspan(module->offset, module->size);
     // Keep unrelated preparation metadata and entry-point learning intact.
     const auto before = read_text(game.dir / "game.txt");
-    std::istringstream lines(before); std::string after;
+    std::istringstream lines(before); std::string after, romModules;
     for (std::string line; std::getline(lines,line);) {
         const auto key = line.substr(0,line.find('='));
         if (key == "rom0" || key == "rom0_sha256" || key == "console_profile" ||
             key == "nvm" || key == "nvm_sha256" || key.starts_with("secrman_")) continue;
+        if (key == "iop_rom_module") {
+            if (sameFirmware) romModules += line + "\n";
+            continue;
+        }
         after += line + "\n";
     }
     after += firmware_metadata(game) + "secrman_offset=" + std::to_string(module->offset) +
         "\nsecrman_size=" + std::to_string(module->size) + "\nsecrman_sha256=" + sha256_hex(image) + "\n";
+    after += romModules;
+    append_resident_iop_modules(after, firmware.bios);
     if (before == after) return false;
     write_text(game.dir / "game.txt",after);
     return true;
@@ -595,6 +614,8 @@ void prepare_module(const ExecModule& module) {
     if (!generation_current(module.game)) recompile(module.game);
 }
 
+bool restore_runtime_stubs(const Game& game);
+
 void ensure_prepared(Game& game, bool configure = false) {
     configure = attach_console_firmware(game) || configure;
     if (game.browser()) {
@@ -645,6 +666,7 @@ void ensure_prepared(Game& game, bool configure = false) {
         }
     if (add_entry_points(game, imports)) std::cout << "Declared entry points imported by captured modules\n";
     restore_heuristic_stores(game);
+    restore_runtime_stubs(game);
     ps2native::create_directories(game.dir / "generated");
     run_tool(PS2N_RECOMP_EXE, {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");
@@ -654,7 +676,7 @@ void ensure_prepared(Game& game, bool configure = false) {
 }
 
 fs::path game_executable(const Game& game) {
-    return fs::path(PS2N_BINARY_DIR) / from_utf8("ps2n-game-" + game.id + PS2N_EXE_SUFFIX);
+    return fs::path(PS2N_RUNTIME_DIR) / from_utf8("ps2n-game-" + game.id + PS2N_EXE_SUFFIX);
 }
 
 // Library code runs as the game's own recompiled code, like reference ports;
@@ -685,24 +707,39 @@ bool runtime_owned_stub(const std::string& line) {
     return std::any_of(prefixes.begin(), prefixes.end(), [&](std::string_view p) { return name.starts_with(p); });
 }
 
+bool restore_runtime_stubs(const Game& game) {
+    const auto path = game.dir / "config.toml";
+    std::istringstream original(read_text(path));
+    std::string config;
+    bool in_stubs = false;
+    int removed = 0;
+    for (std::string line; std::getline(original, line);) {
+        if (line.starts_with("stubs = [")) in_stubs = line.find(']') == line.npos;
+        else if (line.starts_with("]")) in_stubs = false;
+        else if (in_stubs && !runtime_owned_stub(line)) { ++removed; continue; }
+        config += line + "\n";
+    }
+    if (!removed) return false;
+    write_text(path, config);
+    std::cout << "Restored " << removed << " guest library functions to the current preparation policy\n";
+    return true;
+}
+
 void analyze(const Game& game) {
     const auto elf = game.dir / "cd" / from_utf8(game.elf);
     run_tool(PS2N_ANALYZER_EXE, {path_utf8(elf), "config.toml"}, game.dir, game.dir / "analyzer.log");
     std::istringstream original(read_text(game.dir / "config.toml"));
     std::string config;
-    bool in_stubs = false;
     for (std::string line; std::getline(original, line);) {
         if (line.starts_with("input = ")) {
             const auto generic = fs::absolute(elf).generic_u8string();
             line = "input = \"" + std::string(generic.begin(), generic.end()) + "\"";
         }
         else if (line.starts_with("output = ")) line = "output = \"generated/\"";
-        else if (line.starts_with("stubs = [")) in_stubs = true;
-        else if (line.starts_with("]")) in_stubs = false;
-        else if (in_stubs && !runtime_owned_stub(line)) continue;
         config += line + "\n";
     }
     write_text(game.dir / "config.toml", config);
+    restore_runtime_stubs(game);
 }
 
 Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs::path& nvm) {

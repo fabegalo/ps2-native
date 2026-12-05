@@ -1,6 +1,8 @@
 #include "branch/fixture.h"
 #include "likely/fixture.h"
 #include "moved/fixture.h"
+#include "nested/fixture.h"
+#include "quad/fixture.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
@@ -12,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <algorithm>
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -195,8 +198,76 @@ static void argument_tests(PS2Runtime& runtime) {
     require(word(ram + address) == 0 && word(ram + address + 4) == 0, "Empty argv reused the default path");
 }
 
+static unsigned invocationCompletions = 0;
+static std::vector<uint32_t> invocationTops;
+
+static void stack_inner(uint8_t* ram, R5900Context* context, PS2Runtime*) {
+    const auto top = getRegU32(context, 29), parent = getRegU32(context, 4);
+    require(top != parent && word(ram + parent - 32) == 0x12345678,
+            "Nested invocation reused a live parent stack");
+    const uint32_t marker = 0xabcdef01;
+    std::memcpy(ram + top - 32, &marker, sizeof marker);
+    invocationTops.push_back(top);
+    context->pc = 0;
+}
+
+static void stack_outer(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    const auto top = getRegU32(context, 29);
+    const uint32_t marker = 0x12345678;
+    std::memcpy(ram + top - 32, &marker, sizeof marker);
+    invocationTops.push_back(top);
+    GuestInvocation nested{};
+    nested.context.pc = 0x1400;
+    SET_GPR_U32(&nested.context, 4, top);
+    nested.onComplete = [ram, top](const R5900Context&, R5900Context& parent) {
+        require(getRegU32(&parent, 29) == top && word(ram + top - 32) == 0x12345678,
+                "Returning from a nested invocation damaged its parent stack");
+        parent.pc = 0;
+    };
+    runtime->eeScheduler().invokeCurrent(std::move(nested));
+}
+
+static void stack_source(uint8_t*, R5900Context*, PS2Runtime* runtime) {
+    GuestInvocation invocation{};
+    invocation.context.pc = 0x1300;
+    invocation.onComplete = [runtime](const R5900Context&, R5900Context&) {
+        if (++invocationCompletions == 32) runtime->requestStop();
+        else runtime->eeScheduler().exitCurrent(false);
+    };
+    runtime->eeScheduler().invokeCurrent(std::move(invocation));
+}
+
+static void invocation_stack_reuse_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize(), "Invocation fixture RAM initialization");
+    auto& scheduler = runtime->eeScheduler();
+    scheduler.setFunctionOverride(0x1200, stack_source);
+    scheduler.setFunctionOverride(0x1300, stack_outer);
+    scheduler.setFunctionOverride(0x1400, stack_inner);
+    runtime->cpu().pc = 0;
+    scheduler.reset(runtime->memory().getRDRAM(), runtime->cpu());
+    // Guest-owned high RAM leaves only the existing bounded kernel arena available.
+    runtime->excludeAsyncCallbackStackRange(0x01f00000, PS2_RAM_SIZE);
+    invocationCompletions = 0;
+    invocationTops.clear();
+    for (unsigned i = 0; i < 32; ++i) {
+        EeThreadCreateParams params;
+        params.entry = 0x1200; params.priority = 1;
+        params.stack = 0x180000 + i * 0x1000; params.stackSize = 0x1000;
+        const int id = scheduler.createThread(params);
+        require(id > 0 && scheduler.startThread(id, 0, runtime->cpu(), false) == 0,
+                "Invocation fixture thread creation");
+    }
+    scheduler.run();
+    std::sort(invocationTops.begin(), invocationTops.end());
+    invocationTops.erase(std::unique(invocationTops.begin(), invocationTops.end()), invocationTops.end());
+    require(invocationCompletions == 32 && invocationTops.size() == 2,
+            "Completed invocation stacks were retained per thread instead of reused");
+}
+
 int main() {
     try {
+        invocation_stack_reuse_test();
         // Thread and handler contexts start from R5900Context{}; COP2 code relies on VF0 = (0,0,0,1).
         alignas(16) float vf0[4];
         _mm_store_ps(vf0, R5900Context{}.vu0_vf[0]);
@@ -265,6 +336,31 @@ int main() {
         SET_GPR_U32(&context, 5, 1);
         execute(likely_module(), *runtime);
         require(getRegU32(&context, 2) == 42, "Taken likely branch lost its native continuation");
+        scheduler.registerAotModule(nested_module());
+        for (const uint32_t outer : {0u, 1u}) {
+            for (const uint32_t inner : {0u, 1u}) {
+                reset(nested_module());
+                SET_GPR_U32(&context, 2, 0);
+                SET_GPR_U32(&context, 3, 0);
+                SET_GPR_U32(&context, 4, outer);
+                SET_GPR_U32(&context, 5, inner);
+                execute(nested_module(), *runtime);
+                const uint32_t first = outer == 0 ? 2 : 1;
+                require(getRegU32(&context, 2) == first + (inner ? 4 : 0),
+                        "Nested branch lost or repeated the first destination's delay instruction");
+                require(getRegU32(&context, 3) == (inner ? 4 : first),
+                        "Nested branch selected the wrong taken or untaken continuation");
+            }
+        }
+        scheduler.registerAotModule(quad_module());
+        reset(quad_module());
+        uint8_t quadExpected[64];
+        for (unsigned i = 0; i < sizeof(quadExpected); ++i) quadExpected[i] = static_cast<uint8_t>(i + 1);
+        std::memcpy(ram + 0x10000, quadExpected, sizeof(quadExpected));
+        std::memcpy(quadExpected + 32, quadExpected, 16);
+        execute(quad_module(), *runtime);
+        require(std::memcmp(ram + 0x10000, quadExpected, sizeof(quadExpected)) == 0,
+                "Constant-address LQ/SQ did not align to 16 bytes or overwrote adjacent bytes");
         // A relocatable module placed where the game's loader would put it, with that loader's
         // relocations applied: bound there by content, it calls its own function and reads its address.
         const auto& moved = moved_module();

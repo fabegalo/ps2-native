@@ -6,9 +6,120 @@
 #include "ps2x/iop/iop_aot.h"
 #include "emulator/core/iop_kernel.h"
 #include "emulator/services/iop_rpc.h"
+#include "emulator/imports/iop_imports.h"
+#include "emulator/imports/iop_loadcore.h"
+#include "emulator/imports/iop_vblank.h"
+#include "emulator/iop_emulator_const.h"
 #include <cstdlib>
 
 using namespace iop_test;
+
+static void vblank_callback_test() {
+    using namespace ps2x::iop::detail;
+    IopMemory memory;
+    IopKernel kernel(memory);
+    IopVblank vblank(kernel, memory);
+    struct Executor : IopGuestExecutor {
+        IopMemory &memory;
+        IopVblank &vblank;
+        std::vector<uint32_t> calls;
+        bool fail = false;
+        Executor(IopMemory &m, IopVblank &v) : memory(m), vblank(v) {}
+        uint32_t executeGuestFunction(uint32_t address, uint32_t a0, uint32_t a1,
+                                     uint32_t a2, uint32_t a3, uint32_t gp) override {
+            require(!memory.interruptControl() && a0 == address + 4 && gp == 0x12340000 && !(a1 | a2 | a3),
+                    "VBlank callback lost its interrupt context, argument or GP");
+            IopCpuState cpu{};
+            require(vblank.dispatchImport(8, cpu, 0) && int32_t(cpu.gpr[2]) == -100,
+                    "VBlank registration accepted interrupt context");
+            vblank.serviceDue(kVblankPeriodCycles * 100, *this);
+            if (fail) throw std::runtime_error("callback failure");
+            calls.push_back(address);
+            return address != 0x1000;
+        }
+    } executor(memory, vblank);
+    const auto change = [&](unsigned ordinal, unsigned phase, uint32_t function, int priority = 16, uint64_t cycle = 0) {
+        IopCpuState cpu{};
+        cpu.gpr[4] = phase; cpu.gpr[5] = ordinal == 8 ? uint32_t(priority) : function;
+        cpu.gpr[6] = function; cpu.gpr[7] = function + 4; cpu.gpr[28] = 0x12340000;
+        require(vblank.dispatchImport(ordinal, cpu, cycle), "VBlank import rejected");
+        return int32_t(cpu.gpr[2]);
+    };
+    require(change(8, 0, 0x2000, 32) == 0 && change(8, 0, 0x1000, 16) == 0 &&
+            change(8, 0, 0x3000, 32) == 0 && change(8, 1, 0x4000) == 0,
+            "VBlank registration failed");
+    require(change(8, 0, 0x2000) == -104 && change(9, 1, 0x2000) == -105,
+            "VBlank duplicate or wrong-phase release returned success");
+    vblank.serviceDue(kVblankEndPhaseCycles - 1, executor);
+    require(executor.calls.empty(), "VBlank callback ran before its phase");
+    vblank.serviceDue(kVblankEndPhaseCycles, executor);
+    require(executor.calls == std::vector<uint32_t>{0x4000}, "VBlank end callback was not delivered");
+    memory.setInterruptControl(0);
+    vblank.serviceDue(kVblankPeriodCycles, executor);
+    require(executor.calls.size() == 1, "VBlank callback ignored suspended interrupts");
+    memory.setInterruptControl(1);
+    vblank.serviceDue(kVblankPeriodCycles, executor);
+    require(executor.calls == std::vector<uint32_t>({0x4000, 0x1000, 0x2000, 0x3000}),
+            "VBlank callback priority/order changed");
+    require(change(9, 0, 0x1000) == -105, "Zero-return callback was retained");
+    const auto enabled = memory.interruptMask();
+    memory.setInterruptMask(0);
+    vblank.serviceDue(kVblankPeriodCycles * 4, executor);
+    require(executor.calls.size() == 4 && vblank.nextEventCycle(999) == 999,
+            "VBlank callback ignored I_MASK");
+    memory.setInterruptMask(enabled);
+    vblank.serviceDue(kVblankPeriodCycles * 4, executor);
+    require(executor.calls.size() == 7, "Unmasking lost callbacks or replayed missed fields");
+    require(change(9, 0, 0x3000) == 0, "VBlank callback release failed");
+    vblank.eraseRange(0x4000, 4);
+    executor.fail = true;
+    bool failed = false;
+    try { vblank.serviceDue(kVblankPeriodCycles * 5, executor); }
+    catch (const std::runtime_error&) { failed = true; }
+    require(failed && memory.interruptControl(), "Failed VBlank callback left interrupts suspended");
+    executor.fail = false;
+    vblank.reset();
+    const auto count = executor.calls.size();
+    vblank.serviceDue(kVblankPeriodCycles * 6, executor);
+    require(executor.calls.size() == count && vblank.nextEventCycle(UINT64_MAX) == UINT64_MAX,
+            "Reset retained a stale VBlank handler");
+    for (unsigned i = 0; i < 14; ++i)
+        require(change(8, 0, 0x5000 + 4 * i, 16, kVblankPeriodCycles * 6) == 0, "VBlank slots unavailable after reset");
+    require(change(8, 1, 0x6000) == -400, "VBlank handler capacity silently exceeded");
+    vblank.reset();
+}
+
+static void duplicate_library_test() {
+    using namespace ps2x::iop::detail;
+    IopMemory memory;
+    IopImportRegistry imports(memory);
+    IopLoadcore loadcore(memory, imports);
+    const auto install = [&](uint32_t address, uint16_t version, uint32_t target, uint16_t ordinal = 6u) {
+        require(memory.zeroRam(address, 28u), "Library table destination");
+        memory.write32(address, 0x41c00000u);
+        memory.write16(address + 8u, version);
+        const char name[8] = "tstlib";
+        require(memory.writeRam(address + 12u, name, sizeof name), "Library name destination");
+        memory.write32(address + 20u, target);
+        memory.write32(address + 24u, 0u);
+        IopCpuState cpu{}; cpu.gpr[4] = address;
+        require(loadcore.dispatchImport(ordinal, cpu), "LOADCORE registration dispatch");
+        return static_cast<int32_t>(cpu.gpr[2]);
+    };
+    require(install(0x1000, 0x0101, 0x20000) == 0, "Initial library registration failed");
+    require(install(0x1100, 0x0101, 0x30000) == -212 &&
+            imports.resolve("tstlib", 0, 0x0101) == 0x20000,
+            "Duplicate library replaced a resident instance");
+    require(install(0x1200, 0x0100, 0x40000) == -212, "Older library minor was accepted");
+    require(install(0x1300, 0x0102, 0x50000) == 0 &&
+            imports.resolve("tstlib", 0, 0x0101) == 0x50000, "Newer library minor did not supersede exports");
+    require(install(0x1400, 0x0201, 0x60000) == 0 &&
+            imports.resolve("tstlib", 0, 0x0201) == 0x60000, "Library majors were not isolated");
+    require(install(0x1500, 0x0102, 0x70000, 10) == 0, "Non-auto-link registration was rejected");
+    IopCpuState invalid{}; invalid.gpr[4] = 0x1800;
+    require(loadcore.dispatchImport(6, invalid) && static_cast<int32_t>(invalid.gpr[2]) == -214,
+            "Malformed library returned the wrong error");
+}
 
 struct WireHost : Host {
     std::vector<std::array<uint32_t,16>> commands;
@@ -21,6 +132,73 @@ struct WireHost : Host {
         return true;
     }
 };
+
+static void duplicate_rpc_test() {
+    using namespace ps2x::iop::detail;
+    WireHost host;
+    IopMemory memory;
+    IopKernel kernel(memory);
+    kernel.reset();
+    IopRpcBridge rpc(host, memory, kernel);
+    rpc.reset();
+    require(memory.zeroRam(0x1000, 0x6000), "RPC fixture memory");
+    struct Executor : IopGuestExecutor {
+        IopMemory& memory;
+        explicit Executor(IopMemory& m) : memory(m) {}
+        uint32_t executeGuestFunction(uint32_t address, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {
+            memory.write32(0x6000, address); return 0x6000;
+        }
+    } executor(memory);
+    const auto queue = [&](uint32_t address) {
+        IopCpuState cpu{}; cpu.gpr[4]=address; cpu.gpr[5]=1;
+        require(rpc.dispatchSifCmdImport(19, cpu), "RPC queue creation");
+    };
+    const auto server = [&](uint32_t data, uint32_t q, uint32_t function) {
+        IopCpuState cpu{}; cpu.gpr[4]=data; cpu.gpr[5]=0xa11ce055;
+        cpu.gpr[6]=function; cpu.gpr[7]=data+0x80; cpu.gpr[29]=0x1000;
+        memory.write32(0x1018, q);
+        require(rpc.dispatchSifCmdImport(17, cpu), "RPC registration");
+    };
+    const auto call = [&](uint32_t expected) {
+        RpcRequest request{}; request.sid=0xa11ce055; request.receive={0x800,4};
+        require(rpc.handleRpc(request, executor).handled && host.word(0x800)==expected,
+                "Duplicate RPC SID replaced the first server in queue order");
+    };
+    const uint32_t mailbox = rpc.readSifRegister(2);
+    const auto packet = [&](std::array<uint32_t,16> words, uint32_t bytes) {
+        words[0] = bytes;
+        require(memory.writeRam(mailbox, words.data(), bytes), "RPC mailbox write");
+        SifTransfer transfer{}; transfer.kind=SifTransferKind::SetDma;
+        transfer.phase=SifTransferPhase::AfterCopy; transfer.destinationAddress=mailbox; transfer.size=bytes;
+        rpc.onSifTransfer(transfer); rpc.flushSifCommands();
+    };
+    std::array<uint32_t,16> init{}; init[2]=0x80000002; init[4]=0x900;
+    packet(init,20);
+    const auto bind = [&](uint32_t expected) {
+        std::array<uint32_t,16> words{}; words[2]=0x80000009;
+        words[5]=0xa00; words[7]=0xb00; words[8]=0xa11ce055;
+        require(host.writeGuest(0xa00, words.data(), sizeof words), "RPC bind original packet");
+        const auto before=host.commands.size(); packet(words,sizeof words);
+        require(host.commands.size()==before+1 && host.commands.back()[9]==expected &&
+                host.commands.back()[10]==expected+0x80,
+                "Native bind selected a different duplicate RPC endpoint");
+    };
+    queue(0x2000); queue(0x2100);
+    server(0x4000, 0x2000, 0x10000);
+    server(0x4100, 0x2100, 0x20000);
+    call(0x10000); bind(0x4000);
+    require(rpc.serverCount()==2, "Duplicate RPC endpoint was discarded");
+    IopCpuState remove{}; remove.gpr[4]=0x4000;
+    require(rpc.dispatchSifCmdImport(24, remove), "RPC removal");
+    call(0x20000); bind(0x4100);
+    // A later registration on the older queue precedes the newer queue.
+    server(0x4200, 0x2000, 0x30000);
+    call(0x30000); bind(0x4200);
+    rpc.removeServersInRange(0x30000, 4);
+    call(0x20000); bind(0x4100);
+    rpc.reset();
+    require(!rpc.hasServer(0xa11ce055) && rpc.serverCount()==0, "RPC reset retained an endpoint");
+}
 
 // Small offline-compiled fixture; no runtime instruction decoder is used after reboot.
 template <uint32_t Word>
@@ -52,7 +230,8 @@ static void post_boot_test() {
     using ps2x::iop::detail::IopEmulator;
     Irx image;
     IopAotModule module;
-    boot_code<0x27bdfff0,0xafbf000c,0x3c1c3344,0x379c5566,0x3c040001,
+    boot_code<0x3c080001,0xad040450,0xad050454,0xad1d0458,
+        0x27bdfff0,0xafbf000c,0x3c1c3344,0x379c5566,0x3c040001,
         0x34840280,0x24050002,0x3c060001,0x34c60440,0x0c004065,0,
         0x3c040001,0x34840200,0x24050000,0x0c004065,0,
         0x3c040001,0x348402c0,0x24050003,0x0c004065,0,
@@ -85,6 +264,8 @@ static void post_boot_test() {
         }
     }
     require(initialized,"Resumable initializer did not progress on the IOP clock");
+    require(word(0x10450)==1 && word(0x10454)>=word(0x10458)+32u && word(0x10454)<0x200000u,
+            "Deferred module initializer lost argc or its stack-owned argv");
     const auto allocation=iop.allocateMemory(32);
     require(allocation>=0x10500 && iop.freeMemory(allocation),"Shared sysmem allocated over a fixed native module");
     bool overlap=false;
@@ -336,8 +517,45 @@ static void boot_contract_test() {
     require(iop.debugSnapshot().emulatorCycles == 0 && !(iop.readSifRegister(4) & 0x40000), "Session reset retained failed bootstrap state");
 }
 
+static void resident_loadfile_test() {
+    Host host;
+    IopSubsystem iop(host);
+    host.file = rpcServer(0x80000006u, 0x12345678u).bytes;
+    require(!iop.canBindRpc(0x80000007u), "An unrelated missing service was acknowledged");
+    for (unsigned reset = 0; reset < 2; ++reset) {
+        iop.reset();
+        require(iop.canBindRpc(0x80000006u), "Disc startup did not start original resident LOADFILE");
+        const auto modules = iop.debugSnapshot().emulatorLoadedModules;
+        require(iop.canBindRpc(0x80000006u) && iop.debugSnapshot().emulatorLoadedModules == modules,
+                "Repeated LOADFILE bind loaded another resident copy");
+        require(iop.handleRpc(request(0x80000006u, 255)).handled && host.word(0x800u) == 0x12345678u,
+                "Resident LOADFILE did not execute its original RPC handler");
+    }
+    iop.reset();
+    uint32_t packet[16]{};
+    packet[0] = 64u;
+    packet[2] = 0x80000009u;
+    packet[8] = 0x80000006u;
+    require(iop.writeMemory(0x800u, packet, sizeof(packet)), "Cannot stage native LOADFILE bind");
+    SifTransfer bind{};
+    bind.kind = SifTransferKind::SetDma;
+    bind.phase = SifTransferPhase::AfterCopy;
+    bind.destinationAddress = 0x800u;
+    bind.size = sizeof(packet);
+    iop.onSifTransfer(bind);
+    require(iop.debugSnapshot().emulatorLoadedModules == 1 && iop.canBindRpc(0x80000006u),
+            "Native SIF bind did not start the same resident LOADFILE service");
+    iop.reset();
+    host.file.clear();
+    require(!iop.canBindRpc(0x80000006u), "Missing LOADFILE falsely published a server");
+}
+
 int main() {
     try {
+        vblank_callback_test();
+        duplicate_library_test();
+        duplicate_rpc_test();
+        resident_loadfile_test();
         post_boot_test();
         boot_primitives_test();
         boot_contract_test();
@@ -428,6 +646,51 @@ int main() {
         iop.runEeCycles(8192);
         RpcRequest threadedRequest{}; threadedRequest.sid=threadedSid; threadedRequest.receive={0x800,4};
         require(iop.handleRpc(threadedRequest).handled&&host.word(0x800)==1,"RPC did not run on its registered IOP thread");
+        const uint32_t delayedRpc[] = {0x27bdffe0,0xafbf001c,0x24040064,0x0c00418b,0,
+            0x0c004189,0,0x3c080001,0xad020400,0x3c020001,0x34420400,
+            0x8fbf001c,0,0x27bd0020,0x03e00008,0};
+        const uint32_t delayImport[] = {0x03e00008,0x24000021,0,0};
+        require(iop.writeMemory(0x10300, delayedRpc, sizeof delayedRpc) &&
+                iop.writeMemory(0x1062c, delayImport, sizeof delayImport), "Cannot install delayed RPC fixture");
+        require(host.writeGuest(0x800, &untouched, 4), "Cannot seed async RPC destination");
+        threadedRequest.mode=1; threadedRequest.clientAddress=0x900;
+        threadedRequest.callToken=0x8877665544332211ull;
+        const auto beforeAsync=host.commands.size();
+        const auto pending=iop.handleRpc(threadedRequest);
+        require(pending.handled && !pending.signalCompletion && !pending.signalNowaitCompletion &&
+                host.word(0x800)==untouched, "NOWAIT RPC completed synchronously");
+        iop.runEeCycles(8);
+        require(host.word(0x800)==untouched && host.commands.size()==beforeAsync,
+                "NOWAIT RPC replied before the server delay elapsed");
+        iop.runEeCycles(100000);
+        require(host.word(0x800)==1 && host.commands.size()==beforeAsync+1 &&
+                host.commands.back()[5]==0 && host.commands.back()[7]==0x900 &&
+                host.commands.back()[4]==0x44332211 && host.commands.back()[6]==0x88776655,
+                "NOWAIT RPC lost its real completion or client token");
+        iop.runEeCycles(100000);
+        require(host.commands.size()==beforeAsync+1, "NOWAIT completion was duplicated");
+        const uint32_t nullReply[] = {0x00001021,0};
+        require(iop.writeMemory(0x10324,nullReply,sizeof nullReply),"Cannot install null RPC reply control");
+        require(host.writeGuest(0x800,&untouched,4),"Cannot seed null RPC destination");
+        ++threadedRequest.callToken;
+        require(iop.handleRpc(threadedRequest).handled,"Null-result RPC was not accepted");
+        iop.runEeCycles(100000);
+        require(host.word(0x800)==untouched && host.commands.size()==beforeAsync+2,
+                "NOWAIT null result copied the request buffer into the caller");
+        threadedRequest.mode=0;
+        require(iop.handleRpc(threadedRequest).handled && host.word(0x800)==untouched,
+                "Synchronous null RPC result copied the request buffer into the caller");
+        threadedRequest.mode=1;
+        require(host.writeGuest(0x800,&untouched,4), "Cannot seed reset destination");
+        ++threadedRequest.callToken;
+        require(iop.handleRpc(threadedRequest).handled, "Cannot queue reset control");
+        iop.reset(); iop.runEeCycles(100000);
+        require(host.word(0x800)==untouched && host.commands.size()==beforeAsync+2,
+                "Reset published a stale NOWAIT result");
+        host.commands.clear(); threaded.install(host);
+        require(iop.loadModuleBuffer(0x1000).startResult==0, "Cannot restore threaded RPC fixture");
+        iop.runEeCycles(8192);
+        threadedRequest.mode=0; threadedRequest.callToken=0; threadedRequest.clientAddress=0;
         Irx fault(0x18000);
         fault.words(0,{0x3c081f80,0x35081548,0x3c090100,0x35290001,0xad090000,0x03e00008,0});
         fault.install(host); bool deviceRejected=false;

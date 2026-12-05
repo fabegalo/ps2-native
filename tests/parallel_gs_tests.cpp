@@ -1,5 +1,8 @@
+#include "ps2_transfer_state.h"
 #include "gs_interface.hpp"
+#include "gs_dump_parser.hpp"
 #include "context.hpp"
+#include "memory_allocator.hpp"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -8,6 +11,7 @@
 #include "pcsx2_gs_dump.h"
 #include "runtime/ps2_memory.h"
 #include <algorithm>
+#include <array>
 #include <cfenv>
 #if defined(_M_X64) || defined(__SSE__)
 #include <xmmintrin.h>
@@ -19,9 +23,63 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <chrono>
+#include <cstdlib>
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
+}
+
+static PFN_vkGetPhysicalDeviceMemoryProperties2 originalBudgetQuery;
+static unsigned budgetQueries;
+static bool pressureOnFirstQuery;
+static VKAPI_ATTR void VKAPI_CALL probeBudget(VkPhysicalDevice gpu, VkPhysicalDeviceMemoryProperties2* properties) {
+    originalBudgetQuery(gpu, properties);
+    ++budgetQueries;
+    if (pressureOnFirstQuery && budgetQueries == 1) {
+        for (auto* next = static_cast<VkBaseOutStructure*>(properties->pNext); next; next = next->pNext)
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) {
+                auto* budget = reinterpret_cast<VkPhysicalDeviceMemoryBudgetPropertiesEXT*>(next);
+                std::fill(std::begin(budget->heapBudget), std::end(budget->heapBudget), 0);
+            }
+    }
+}
+
+static void memoryBudgetQueries(Vulkan::Device& device) {
+    if (!device.get_device_features().supports_memory_budget) return;
+    const auto& properties = device.get_memory_properties();
+    unsigned type = 0;
+    while (type < properties.memoryTypeCount &&
+           !(properties.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ++type;
+    require(type < properties.memoryTypeCount, "host-visible test memory type unavailable");
+    for (bool pressure : {false, true}) {
+        Vulkan::DeviceAllocator allocator;
+        allocator.init(&device);
+        struct Probe {
+            Probe() { originalBudgetQuery = vkGetPhysicalDeviceMemoryProperties2; vkGetPhysicalDeviceMemoryProperties2 = probeBudget; }
+            ~Probe() { vkGetPhysicalDeviceMemoryProperties2 = originalBudgetQuery; }
+        } probe;
+        budgetQueries = 0;
+        pressureOnFirstQuery = pressure;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        const bool allocated = allocator.internal_allocate(4096, type, Vulkan::AllocationMode::LinearDevice,
+            &memory, nullptr, VK_OBJECT_TYPE_DEVICE, 0, nullptr);
+        const auto queries = budgetQueries;
+        if (allocated) allocator.internal_free_no_recycle(4096, type, memory);
+        require(allocated, "budget regression allocation failed");
+        require(queries == (pressure ? 2u : 1u),
+                "budget must be queried once, then refreshed only after garbage collection");
+    }
+    std::cout << "PASS memory budget: one query normally, refresh after collection" << std::endl;
+}
+
+static void captureEnvironment(const std::filesystem::path& path) {
+#ifdef _WIN32
+    _wputenv_s(L"PS2N_GS_CAPTURE", path.c_str());
+#else
+    if (path.empty()) unsetenv("PS2N_GS_CAPTURE");
+    else setenv("PS2N_GS_CAPTURE", path.c_str(), 1);
+#endif
 }
 
 // The CPU device is a test oracle: the production GPU path must not raster twice.
@@ -208,7 +266,22 @@ static void frontendCommands(Vulkan::Device& device) {
     std::ofstream(pipelineCache, std::ios::binary) << "not a pipeline cache, long enough to pass the size check";
     const auto corruptSize = std::filesystem::file_size(pipelineCache);
     for (bool enhanced : {false, true}) {
-        GSRegisters registers{};
+        const auto capture = std::filesystem::temp_directory_path() /
+            (std::filesystem::path(u8"ps2n-\u6355\u83b7-\u00e1-").native() +
+             std::filesystem::path(std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gs").native());
+        auto trigger = capture; trigger += ".trigger";
+        auto partial = capture; partial += ".partial";
+        struct CaptureCleanup {
+            std::filesystem::path output, trigger, partial;
+            ~CaptureCleanup() {
+                std::error_code error;
+                for (const auto& p : {output, trigger, partial}) std::filesystem::remove(p, error);
+            }
+        } cleanup{capture, trigger, partial};
+        std::ofstream(trigger) << "capture";
+        PS2Memory memory;
+        require(memory.initialize(), "production DMA RAM initialization");
+        auto& registers = memory.gs();
         ParallelGS::Reg64<ParallelGS::SMODE1Bits> smode{};
         smode.desc.CMOD = ParallelGS::SMODE1Bits::CMOD_NTSC;
         smode.desc.LC = ParallelGS::SMODE1Bits::LC_ANALOG;
@@ -216,10 +289,12 @@ static void frontendCommands(Vulkan::Device& device) {
         registers.pmode = 1 | (1ull << 5) | (255ull << 8);
         registers.dispfb1 = 1ull << 9; // CT32, FBW=1.
         registers.display1 = 636ull | (25ull << 12) | (3ull << 23) | (255ull << 32) | (63ull << 44);
-        std::vector<uint8_t> vram(vramSize);
         GS host;
-        host.init(vram.data(), vramSize, &registers);
+        host.init(memory.getGSVRAM(), vramSize, &registers);
+        memory.transferState()->gs = &host;
+        captureEnvironment(capture);
         auto production = ps2n_parallel_gs(registers, enhanced, pipelineCache);
+        captureEnvironment("");
         auto* scanoutBackend = production.get();
         host.setRasterBackend(std::move(production));
         host.processGIFPacket(bytes, size);
@@ -232,14 +307,16 @@ static void frontendCommands(Vulkan::Device& device) {
         uint32_t width = 0, height = 0;
         std::vector<uint8_t> pixels;
         for (unsigned frame = 0; frame < 6; ++frame) {
+            if (frame == 1 && enhanced) scanoutBackend->WriteVram(0, 0, 1, 63, 63, 0);
+            if (frame > 0 && frame < 3) host.processGIFPacket(bytes, size);
             registers.vsyncTick = frame;
             GSPresentationRequest request{};
             request.pmode = registers.pmode;
             request.dispfb1 = registers.dispfb1;
             request.display1 = registers.display1;
             request.vsyncTick = frame;
-            const auto expected = scanoutBackend->Present(request);
             host.latchHostPresentationFrame();
+            const auto expected = scanoutBackend->Present(request);
             require(host.copyLatchedHostPresentationFrame(pixels, width, height), "production scanout missing");
             require(pixels.size() == size_t(width) * height * 4, "scanout byte count mismatch");
             require(width == expected.width && height == expected.height && pixels == expected.pixels,
@@ -250,6 +327,33 @@ static void frontendCommands(Vulkan::Device& device) {
                 lit += pixels[i] == 0x12 && pixels[i + 1] == 0x34 && pixels[i + 2] == 0x56;
             }
             require(lit > 0, "real scanout lost the sprite");
+        }
+        if (enhanced) {
+            require(!std::filesystem::exists(capture) && std::filesystem::exists(partial),
+                    "incomplete direct-memory capture was published as a replay");
+        } else {
+            require(std::filesystem::exists(capture) && !std::filesystem::exists(partial),
+                    "bounded GPU command capture was not published");
+            ParallelGS::GSInterface replay;
+            require(replay.init(&device, {}), "replay GPU initialization failed");
+            ParallelGS::GSDumpParser parser;
+#ifdef _WIN32
+            auto* input = _wfopen(capture.c_str(), L"rb");
+#else
+            auto* input = std::fopen(capture.c_str(), "rb");
+#endif
+            require(parser.open_file(input, vramSize, &replay), "captured GPU state was rejected");
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                unsigned frames = 0;
+                while (parser.iterate_until_vsync()) {
+                    require(bool(parser.consume_vsync_result().image), "captured scanout was missing");
+                    ++frames;
+                }
+                require(frames == 2, "capture did not contain exactly two replayable frames");
+                require(!std::memcmp(replay.map_vram_read(0, vramSize), reference.data(), vramSize),
+                        "replayed GPU commands changed the complete 4 MiB VRAM");
+                require(parser.restart(), "capture could not restore its initial state");
+            }
         }
         if (!enhanced) { fidelityWidth = width; fidelityHeight = height; }
         else require(width == 2 * fidelityWidth && height == 2 * fidelityHeight,
@@ -263,6 +367,16 @@ static void frontendCommands(Vulkan::Device& device) {
         require(host.consumeLocalToHostBytes(reinterpret_cast<uint8_t*>(fifo), sizeof fifo) == sizeof fifo,
                 "GPU FIFO byte count mismatch");
         for (auto pixel : fifo) require(pixel == 0x80563412, "GPU FIFO lost VRAM coherence");
+        host.writeRegister(GS_REG_TRXDIR, 1);
+        std::memset(memory.getRDRAM() + 0x4000, 0xff, sizeof fifo);
+        memory.writeIORegister(0x10003c00u, 1u << 23);
+        memory.writeIORegister(0x10009010u, 0x4000);
+        memory.writeIORegister(0x10009020u, 1);
+        memory.writeIORegister(0x10009000u, 0x100);
+        require(std::memcmp(memory.getRDRAM() + 0x4000, fifo, sizeof fifo) == 0 &&
+                !(memory.readIORegister(0x10009000u) & 0x100u),
+                "VIF1 DMA did not receive actual GPU pixels");
+        memory.writeIORegister(0x10003c00u, 0);
         const uint32_t upload[4] = {0x12345678, 0x87654321, 0xaabbccdd, 0x11223344};
         host.uploadImageNative((0x100ull << 32) | (1ull << 48), 0,
                               4ull | (1ull << 32), 0,
@@ -310,6 +424,46 @@ static void frontendCommands(Vulkan::Device& device) {
             const auto later = scanoutBackend->Present(latched);
             require(field && later && field.pixels == later.pixels,
                     "latched scanout used a later CSR field instead of its vblank");
+            // Half-height fields of one static image, including dropped host presentations.
+            for (unsigned phase = 0; phase < 2; ++phase) {
+                for (unsigned y = 0; y < 32; ++y) {
+                    const unsigned c = (2 * y + phase) * 3;
+                    std::fill_n(fields.data() + y * 64, 64, 0xff000000u | c * 0x010101u);
+                }
+                host.uploadImageNative(uint64_t(phase * 32) << 32 | (1ull << 48), 0,
+                    64ull | (32ull << 32), 0, reinterpret_cast<const uint8_t*>(fields.data()),
+                    static_cast<uint32_t>(fields.size() * 4));
+            }
+            host.refreshDisplaySnapshot();
+            latched.smode2 = 3;
+            std::array<std::vector<uint8_t>, 2> referenceFields;
+            for (unsigned i = 0; i < 8; ++i) {
+                latched.vsyncTick = i;
+                latched.dispfb1 = (1ull << 9) | (i & 1);
+                const auto frame = scanoutBackend->Present(latched);
+                require(bool(frame), "interlaced field scanout missing");
+                if (i >= 6) referenceFields[i & 1] = frame.pixels;
+            }
+            for (uint64_t tick : {9ull, 11ull, 12ull, 14ull, 15ull, 16ull}) {
+                latched.vsyncTick = tick;
+                latched.dispfb1 = (1ull << 9) | (tick & 1);
+                require(scanoutBackend->Present(latched).pixels == referenceFields[tick & 1],
+                        "Dropped interlaced presentations shifted a static image");
+            }
+            const auto ntsc = scanoutBackend->Present(latched);
+            smode.desc.CMOD = ParallelGS::SMODE1Bits::CMOD_PAL;
+            registers.smode1 = smode.bits;
+            const auto pal = scanoutBackend->Present(latched);
+            require(pal && pal.height != ntsc.height, "Interlaced mode-change control did not resize");
+            smode.desc.CMOD = ParallelGS::SMODE1Bits::CMOD_NTSC;
+            registers.smode1 = smode.bits;
+            for (uint64_t tick = 17; tick < 21; ++tick) {
+                latched.vsyncTick = tick;
+                latched.dispfb1 = (1ull << 9) | (tick & 1);
+                const auto restored = scanoutBackend->Present(latched);
+                if (tick == 20)
+                    require(restored.pixels == referenceFields[0], "Video mode change retained incompatible field history");
+            }
         }
         std::cout << "PASS production host scanout " << width << 'x' << height
                   << ", VRAM, FIFO, recycled contexts, enhanced=" << enhanced << std::endl;
@@ -395,6 +549,7 @@ int main() try {
     Vulkan::Device device;
     device.set_context(context);
     device.init_frame_contexts(2);
+    memoryBudgetQueries(device); // The loader probe runs before renderer threads start.
     std::cout << "GPU=" << device.get_gpu_properties().deviceName << std::endl;
     drawAndRead(device, ParallelGS::SuperSampling::X1);
     drawAndRead(device, ParallelGS::SuperSampling::X2);

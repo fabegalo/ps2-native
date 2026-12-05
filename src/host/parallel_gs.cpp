@@ -9,9 +9,12 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <array>
+#include <set>
 #ifdef PS2N_PARALLEL_GS
 #include "gs_command_backend.h"
 #include "gs_interface.hpp"
+#include "gs_dump_generator.hpp"
 #include "context.hpp"
 #include "fence.hpp"
 #include "thread_id.hpp"
@@ -44,6 +47,122 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     uint64_t uploadBits_ = 0;
     uint32_t uploadBpp_ = 32;
     uint64_t lastTraceTick_ = ~uint64_t(0);
+    const bool traceGif_ = std::getenv("PS2N_GS_TRACE") || std::getenv("PS2N_GIF_TRACE");
+    uint64_t traceGifTags_[4]{};
+    uint64_t traceImageBytes_ = 0, traceIncompletePackets_ = 0;
+    uint64_t traceBitbltbuf_ = 0, traceTrxreg_ = 0, traceHwregWords_ = 0, traceHwregNonzero_ = 0;
+    std::set<std::array<uint64_t, 3>> traceTransfers_;
+    const std::filesystem::path capturePath_ = [] {
+#ifdef _WIN32
+        const wchar_t* path = _wgetenv(L"PS2N_GS_CAPTURE");
+        if (!path || !*path) return std::filesystem::path{};
+        auto absolute = std::filesystem::absolute(path).native();
+        if (absolute.starts_with(L"\\\\?\\")) return std::filesystem::path(absolute);
+        if (absolute.starts_with(L"\\\\")) return std::filesystem::path(L"\\\\?\\UNC\\" + absolute.substr(2));
+        return std::filesystem::path(L"\\\\?\\" + absolute);
+#else
+        const char* path = std::getenv("PS2N_GS_CAPTURE");
+        return path ? std::filesystem::u8path(path) : std::filesystem::path{};
+#endif
+    }();
+    std::ofstream capture_;
+    bool captureDone_ = false;
+    uint64_t captureTick_ = 0;
+    unsigned captureFrames_ = 0;
+
+    void stopCapture(const char* reason) {
+        if (!capture_.is_open()) return;
+        capture_.close();
+        captureDone_ = true;
+        std::fprintf(stderr, "[ps2n-gs-capture] incomplete: %s; partial file retained\n", reason);
+    }
+    void captureWrite(const void* data, size_t size) {
+        if (!capture_.is_open()) return;
+        if (capture_.tellp() < 0 || uint64_t(capture_.tellp()) + size > 64u * 1024u * 1024u) {
+            stopCapture("64 MiB limit reached");
+            return;
+        }
+        if (!capture_.write(static_cast<const char*>(data), std::streamsize(size))) stopCapture("write failed");
+    }
+    void sendPacket(const void* data, uint32_t size) {
+        gpu_.gif_transfer(0, data, size);
+        if (!capture_.is_open() || !size) return;
+        const uint8_t header[] = {0, 0}; // Transfer, original GIF path.
+        captureWrite(header, sizeof(header));
+        captureWrite(&size, sizeof(size));
+        captureWrite(data, size);
+    }
+    void captureBoundary(const GSPresentationRequest& request) {
+        if (capturePath_.empty() || captureDone_) return;
+        auto partial = capturePath_; partial += ".partial";
+        if (!capture_.is_open()) {
+            auto trigger = capturePath_; trigger += ".trigger";
+            if (!std::filesystem::exists(trigger)) return;
+            captureDone_ = true;
+            if (std::filesystem::exists(capturePath_) || std::filesystem::exists(partial)) {
+                std::fprintf(stderr, "[ps2n-gs-capture] output already exists; not overwritten\n");
+                return;
+            }
+            bool initialized;
+            {
+                ParallelGS::GSDumpGenerator initial;
+#ifdef _WIN32
+                auto* output = _wfopen(partial.c_str(), L"wb");
+#else
+                auto* output = std::fopen(partial.c_str(), "wb");
+#endif
+                initialized = initial.init_file(output, vramSize, gpu_);
+            }
+            if (!initialized) {
+                std::fprintf(stderr, "[ps2n-gs-capture] initial state could not be recorded\n");
+                return;
+            }
+            capture_.open(partial, std::ios::binary | std::ios::app);
+            if (!capture_) {
+                std::fprintf(stderr, "[ps2n-gs-capture] append failed\n");
+                return;
+            }
+            captureDone_ = false;
+            captureTick_ = request.vsyncTick;
+            std::fprintf(stderr, "[ps2n-gs-capture] started at vsync %llu\n",
+                         static_cast<unsigned long long>(captureTick_));
+            return;
+        }
+        if (captureTick_ == request.vsyncTick) return;
+        captureTick_ = request.vsyncTick;
+        const uint8_t registers = 3;
+        captureWrite(&registers, sizeof(registers));
+        const auto& state = gpu_.get_priv_register_state();
+        captureWrite(&state, sizeof(state));
+        const uint8_t vsync[] = {1, static_cast<uint8_t>(request.vsyncTick & 1u)};
+        captureWrite(vsync, sizeof(vsync));
+        if (capture_.is_open() && ++captureFrames_ == 2) {
+            capture_.close();
+            captureDone_ = true;
+            if (capture_.fail()) {
+                std::fprintf(stderr, "[ps2n-gs-capture] close failed; partial file retained\n");
+                return;
+            }
+            std::filesystem::rename(partial, capturePath_);
+            std::fprintf(stderr, "[ps2n-gs-capture] completed: 2 frames, %llu bytes\n",
+                         static_cast<unsigned long long>(std::filesystem::file_size(capturePath_)));
+        }
+    }
+
+    void traceRegister(uint8_t address, uint64_t value) {
+        if (address == GS_REG_BITBLTBUF) traceBitbltbuf_ = value;
+        else if (address == GS_REG_TRXREG) traceTrxreg_ = value;
+        else if (address == GS_REG_HWREG) {
+            ++traceHwregWords_;
+            traceHwregNonzero_ += value != 0;
+        } else if (address == GS_REG_TRXDIR && traceTransfers_.size() < 64 &&
+                   traceTransfers_.insert({traceBitbltbuf_, traceTrxreg_, value}).second) {
+            std::printf("[ps2n-gif-xfer] bitbltbuf=%llx trxreg=%llx dir=%llu\n",
+                static_cast<unsigned long long>(traceBitbltbuf_), static_cast<unsigned long long>(traceTrxreg_),
+                static_cast<unsigned long long>(value));
+            if (traceTransfers_.size() == 64) std::puts("[ps2n-gif-xfer] 64-shape limit reached; further shapes omitted");
+        }
+    }
 
     void readMemory() const {
         std::memcpy(vram_, const_cast<ParallelGS::GSInterface&>(gpu_).map_vram_read(0, vramSize), vramSize);
@@ -87,6 +206,7 @@ public:
                   << " mode=" << (enhanced ? "Enhanced" : "Fidelity") << '\n';
     }
     ~ParallelBackend() override {
+        stopCapture("session ended before two frames completed");
         device_.wait_idle();
         try {
             std::vector<uint8_t> cache(device_.get_pipeline_cache_size());
@@ -111,6 +231,7 @@ public:
     }
     void Reset() override {
         DeviceLock lock(mutex_);
+        stopCapture("GS reset during capture");
         gpu_.flush();
         device_.wait_idle();
         readMemory();
@@ -127,17 +248,50 @@ public:
         // last tag lacks (PATH2 sends an IMAGE tag alone, then re-tags its data).
         // paraLLEl-GS keeps tag state across calls, so give it the same view.
         const uint32_t whole = ps2n_whole_gif_tags(data, size);
-        gpu_.gif_transfer(0, data, whole);
+        if (traceGif_) {
+            for (uint32_t offset = 0; offset < whole;) {
+                uint64_t tag;
+                std::memcpy(&tag, data + offset, sizeof tag);
+                const auto format = (tag >> 58) & 3;
+                const auto payload = ps2n_gif_payload_bytes(tag);
+                ++traceGifTags_[format];
+                if (format >= 2) traceImageBytes_ += payload;
+                if (format == 0) {
+                    uint64_t regs;
+                    std::memcpy(&regs, data + offset + 8, sizeof regs);
+                    const auto nreg = ((tag >> 60) & 15) ? ((tag >> 60) & 15) : 16;
+                    for (uint32_t q = 0; q < payload / 16; ++q) {
+                        if (((regs >> ((q % nreg) * 4)) & 15) != 0xE) continue;
+                        uint64_t value, address;
+                        std::memcpy(&value, data + offset + 16 + q * 16, sizeof value);
+                        std::memcpy(&address, data + offset + 24 + q * 16, sizeof address);
+                        traceRegister(static_cast<uint8_t>(address), value);
+                    }
+                }
+                offset += 16 + payload;
+            }
+            traceIncompletePackets_ += whole != size;
+        }
+        sendPacket(data, whole);
         if (size - whole < 16) return;
         uint64_t tag[2];
         std::memcpy(tag, data + whole, sizeof tag);
         const uint32_t loops = ps2n_gif_loops_in(tag[0], size - whole - 16);
         tag[0] = (tag[0] & ~0x7fffull) | loops;
-        gpu_.gif_transfer(0, tag, sizeof tag);
-        gpu_.gif_transfer(0, data + whole + 16, ps2n_gif_payload_bytes(tag[0]));
+        sendPacket(tag, sizeof tag);
+        sendPacket(data + whole + 16, ps2n_gif_payload_bytes(tag[0]));
     }
     void writeGsRegister(uint8_t address, uint64_t value) override {
         DeviceLock lock(mutex_);
+        if (traceGif_ && !mirroringGsPacket()) traceRegister(address, value);
+        if (capture_.is_open()) {
+            const uint64_t packet[] = {1ull | (1ull << 15) | (1ull << 60), 0xe, value, address};
+            const uint8_t header[] = {0, 0};
+            const uint32_t size = sizeof(packet);
+            captureWrite(header, sizeof(header));
+            captureWrite(&size, sizeof(size));
+            captureWrite(packet, size);
+        }
         gpu_.write_register(static_cast<ParallelGS::RegisterAddr>(address), value);
         directHwreg_ = address == GS_REG_HWREG;
     }
@@ -151,6 +305,7 @@ public:
         localTransfer_ = command.direction == 2;
         // The CPU helper only packs FIFO data and tracks transfer progress; never rasterizes.
         if (command.direction == 1) readMemory();
+        if (command.direction == 1) stopCapture("GS readback is not implemented by the upstream replayer");
         auto bookkeeping = command;
         if (bookkeeping.direction == 2) bookkeeping.direction = 3;
         memory_.BeginTransfer(bookkeeping);
@@ -182,8 +337,8 @@ public:
             while (offset < size) {
                 const auto bytes = std::min<uint32_t>(size - offset, 0x7fff * 16);
                 const uint64_t tag[2] = {uint64_t(bytes / 16) | (2ull << 58), 0};
-                gpu_.gif_transfer(0, tag, sizeof tag);
-                gpu_.gif_transfer(0, data + offset, bytes);
+                sendPacket(tag, sizeof tag);
+                sendPacket(data + offset, bytes);
                 offset += bytes;
             }
         }
@@ -230,6 +385,7 @@ public:
         info.force_progressive = true;
         info.anti_blur = true;
         auto scanout = gpu_.vsync(info);
+        captureBoundary(request);
         PresentationFrame frame;
         if (scanout.image) {
             frame.width = scanout.image->get_width();
@@ -264,18 +420,25 @@ public:
         scanout.image.reset();
         device_.next_frame_context();
         ps2n_trace_scanout(frame, request);
-        if (std::getenv("PS2N_GS_TRACE") && (lastTraceTick_ == ~uint64_t(0) || request.vsyncTick >= lastTraceTick_ + 60)) {
+        if (traceGif_ && (lastTraceTick_ == ~uint64_t(0) || request.vsyncTick >= lastTraceTick_ + 60)) {
             lastTraceTick_ = request.vsyncTick;
             std::printf("[ps2n-scanout] guest=%llu smode1=%llx smode2=%llx pmode=%llx %ux%u enhanced=%d\n",
                 static_cast<unsigned long long>(request.vsyncTick),
                 static_cast<unsigned long long>(values[1]), static_cast<unsigned long long>(request.smode2),
                 static_cast<unsigned long long>(request.pmode), frame.width, frame.height, enhanced_);
             std::fflush(stdout);
+            std::printf("[ps2n-gif] packed=%llu reglist=%llu image=%llu image3=%llu image_bytes=%llu incomplete=%llu\n",
+                static_cast<unsigned long long>(traceGifTags_[0]), static_cast<unsigned long long>(traceGifTags_[1]),
+                static_cast<unsigned long long>(traceGifTags_[2]), static_cast<unsigned long long>(traceGifTags_[3]),
+                static_cast<unsigned long long>(traceImageBytes_), static_cast<unsigned long long>(traceIncompletePackets_));
+            std::printf("[ps2n-gif-hwreg] words=%llu nonzero=%llu\n",
+                static_cast<unsigned long long>(traceHwregWords_), static_cast<unsigned long long>(traceHwregNonzero_));
         }
         return frame;
     }
     bool ClearFramebuffer(const GSContext& context, uint32_t rgba) override {
         DeviceLock lock(mutex_);
+        if (!mirroringGsPacket()) stopCapture("direct framebuffer mutation outside the command stream");
         readMemory();
         const bool result = memory_.ClearFramebuffer(context, rgba);
         if (result) writeMemory();
@@ -292,6 +455,7 @@ public:
     }
     void WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value) override {
         DeviceLock lock(mutex_);
+        stopCapture("direct VRAM mutation outside the command stream");
         readMemory();
         memory_.WriteVram(psm, base, bw, x, y, value);
         writeMemory();
@@ -351,10 +515,14 @@ void ps2n_trace_scanout(const PresentationFrame& frame, const GSPresentationRequ
     // Optional bounded captures, shared by every backend for visual comparison.
     static const char* shots = std::getenv("PS2N_GS_SHOT");
     static unsigned shotCount = 0;
+    static const char* count = std::getenv("PS2N_GS_SHOT_COUNT");
+    static const uint64_t shotLimit = count ? std::clamp<uint64_t>(std::strtoull(count, nullptr, 10), 1, 128) : 12;
+    static const char* interval = std::getenv("PS2N_GS_SHOT_INTERVAL");
+    static const uint64_t shotInterval = interval ? std::clamp<uint64_t>(std::strtoull(interval, nullptr, 10), 1, 60000) : 90;
     static const char* from = std::getenv("PS2N_GS_SHOT_FROM"); // first guest vsync to capture
     static uint64_t nextShot = from ? std::strtoull(from, nullptr, 10) : 0;
     static const bool trace = std::getenv("PS2N_GS_COMPARE") != nullptr;
-    const bool capture = shots && frame && request.vsyncTick >= nextShot && shotCount < 12;
+    const bool capture = shots && frame && request.vsyncTick >= nextShot && shotCount < shotLimit;
     if (!frame || (!trace && !capture)) return;
     size_t stride = static_cast<size_t>(frame.width) * 4u;
     if (frame.pixels.size() != stride * frame.height) {
@@ -372,7 +540,6 @@ void ps2n_trace_scanout(const PresentationFrame& frame, const GSPresentationRequ
         return false;
     };
     if (capture && anyLit()) {
-        nextShot = request.vsyncTick + 90;
         const auto path = std::string(shots) + "/shot-" + std::to_string(request.vsyncTick) + ".ppm";
         if (auto* file = std::fopen(path.c_str(), "wb")) {
             std::fprintf(file, "P6\n%u %u\n255\n", frame.width, frame.height);
@@ -387,6 +554,7 @@ void ps2n_trace_scanout(const PresentationFrame& frame, const GSPresentationRequ
             }
             if (std::fclose(file) != 0) throw std::runtime_error("GS capture close failed");
             ++shotCount;
+            nextShot = request.vsyncTick + shotInterval;
         }
     }
     if (!trace) return;
@@ -397,11 +565,12 @@ void ps2n_trace_scanout(const PresentationFrame& frame, const GSPresentationRequ
         for (unsigned c = 0; c < 3; ++c) { hash ^= frame.pixels[i + c]; hash *= 1099511628211ull; }
         lit += (frame.pixels[i] | frame.pixels[i + 1] | frame.pixels[i + 2]) != 0;
     }
-    std::printf("[ps2n-frame] guest=%llu size=%ux%u rgb=%llx lit=%zu pmode=%llx smode2=%llx dispfb1=%llx display1=%llx\n",
+    std::printf("[ps2n-frame] guest=%llu size=%ux%u rgb=%llx lit=%zu pmode=%llx smode2=%llx dispfb1=%llx display1=%llx dispfb2=%llx display2=%llx\n",
         static_cast<unsigned long long>(request.vsyncTick), frame.width, frame.height,
         static_cast<unsigned long long>(hash), lit, static_cast<unsigned long long>(request.pmode),
         static_cast<unsigned long long>(request.smode2), static_cast<unsigned long long>(request.dispfb1),
-        static_cast<unsigned long long>(request.display1));
+        static_cast<unsigned long long>(request.display1), static_cast<unsigned long long>(request.dispfb2),
+        static_cast<unsigned long long>(request.display2));
     std::fflush(stdout);
 }
 

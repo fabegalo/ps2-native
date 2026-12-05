@@ -3,14 +3,42 @@
 #include "gs_async_backend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/ps2_memory.h"
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <vector>
 
 namespace {
+class HeldPresentation final : public GSRasterBackend {
+public:
+    std::promise<void> entered, release;
+    std::shared_future<void> released = release.get_future().share();
+    void Initialize(uint8_t*, uint32_t) override {}
+    void Reset() override {}
+    void Submit(const GSPrimitiveBatch&) override {}
+    void LoadClut(const GSTex0Reg&, const GSTexClutReg&) override {}
+    void BeginTransfer(const GSTransferCommand&) override {}
+    void UploadImage(const uint8_t*, uint32_t) override {}
+    void Flush() override {}
+    void TextureFlush() override {}
+    void Sync(GSSyncReason) override {}
+    PresentationFrame Present(const GSPresentationRequest&) override {
+        entered.set_value();
+        released.wait();
+        return {};
+    }
+    bool ClearFramebuffer(const GSContext&, uint32_t) override { return false; }
+    uint32_t ConsumeLocalToHostBytes(uint8_t*, uint32_t) override { return 0; }
+    uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0; }
+    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void SnapshotVram(std::vector<uint8_t>& out) const override { out.clear(); }
+    GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+};
+
 void check(bool ok, const char* what) {
     if (!ok) throw std::runtime_error(what);
 }
@@ -89,6 +117,31 @@ std::vector<uint8_t> seeded() {
 }
 
 int main() try {
+    // A later draw must not overtake scanout after its display registers were latched.
+    {
+        GS frontend;
+        GSRegisters registers{};
+        auto vram = seeded();
+        frontend.init(vram.data(), static_cast<uint32_t>(vram.size()), &registers);
+        auto backend = std::make_unique<HeldPresentation>();
+        auto* held = backend.get();
+        auto entered = held->entered.get_future();
+        frontend.setRasterBackend(std::move(backend));
+        auto presentation = std::async(std::launch::async, [&] { frontend.latchHostPresentationFrame(); });
+        entered.wait();
+        std::promise<void> started;
+        auto ready = started.get_future();
+        auto producer = std::async(std::launch::async, [&] {
+            started.set_value();
+            frontend.WriteVram(0, 0, 1, 0, 0, 0x12345678);
+        });
+        ready.wait();
+        const bool overtook = producer.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready;
+        held->release.set_value();
+        presentation.get();
+        producer.get();
+        check(!overtook, "Later GS writes overtook a latched presentation");
+    }
     // Session startup may configure the default CPU renderer, but must keep an attached backend across resets.
     {
         GS frontend;

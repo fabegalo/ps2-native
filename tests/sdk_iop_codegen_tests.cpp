@@ -28,9 +28,43 @@ int main() {
         require(refModule && nativeModule && refModule.base == nativeModule.base && nativeModule.relocationsComplete,
                 "Relocatable fixture did not load");
         IopAotRegistry registry;
+        const auto& firstPatch = kPatches[0];
+        const auto& secondPatch = kPatches[1];
+        native.write32(nativeModule.base + secondPatch.offset, secondPatch.expected ^ 4u);
+        bool rejectedPatch = false;
+        try { registry.bind(kImage, nativeModule.base, nativeModule.size, true, native); }
+        catch (const std::runtime_error&) { rejectedPatch = true; }
+        require(rejectedPatch && registry.empty() &&
+                native.read32(nativeModule.base + firstPatch.offset) == firstPatch.expected,
+                "Failed fixup validation modified or published partially prepared code");
+        native.write32(nativeModule.base + secondPatch.offset, secondPatch.expected);
         require(registry.bind(kImage, nativeModule.base, nativeModule.size, true, native) == kInstructionCount,
                 "Generated module did not bind all executable instructions");
+        for (const auto& patch : kPatches) {
+            require(native.read32(nativeModule.base + patch.offset) == patch.replacement &&
+                    reference.read32(refModule.base + patch.offset) == patch.expected,
+                    "Fixup changed original content or failed to specialize loaded code");
+            reference.write32(refModule.base + patch.offset, patch.replacement);
+        }
         IopCpuCore core(reference);
+        for (uint32_t address = 0x20000; address < 0x20100; address += 4) {
+            reference.write32(address, 0xa5a5a5a5u);
+            native.write32(address, 0xa5a5a5a5u);
+        }
+        IopCpuState clearing;
+        clearing.pc = nativeModule.base;
+        auto expectedClearing = clearing;
+        unsigned clearSteps = 0;
+        while (clearing.pc != nativeModule.base + kClearLoopBytes && clearSteps++ < 200) {
+            const auto ran = registry.execute(clearing, native);
+            require(ran && *ran == core.executeInstruction(expectedClearing) && equal(clearing, expectedClearing),
+                    "Prepared clear loop diverged from the corrected R3000A operations");
+        }
+        require(clearSteps < 200, "Prepared clear loop failed to finish");
+        for (uint32_t address = 0x20000; address < 0x20100; address += 4)
+            require(native.read32(address) == (address < 0x20040 ? 0u : 0xa5a5a5a5u) &&
+                    native.read32(address) == reference.read32(address),
+                    "Prepared clear loop missed its buffer or overwrote its neighbor");
         unsigned compared = 0, copiedCompared = 0;
         for (unsigned index = 0; index < kComparableInstructionCount; ++index) {
             for (unsigned seed = 0; seed < 32; ++seed) {
@@ -97,6 +131,25 @@ int main() {
             try { (void)registry.execute(unsupported, native); }
             catch (const std::runtime_error&) { rejected = true; }
             require(rejected && equal(unsupported, untouched), "Mutable decoding fields executed guessed code");
+        }
+        IopCpuState tampered;
+        tampered.pc = nativeModule.base + firstPatch.offset;
+        native.write32(tampered.pc, firstPatch.expected);
+        bool rejectedTamper = false;
+        try { registry.execute(tampered, native); }
+        catch (const std::runtime_error&) { rejectedTamper = true; }
+        require(rejectedTamper, "Firmware fixup disabled later instruction validation");
+        IopMemory anotherConsole;
+        IopAotRegistry anotherRegistry;
+        for (unsigned reset = 0; reset < 2; ++reset) {
+            anotherRegistry.clear();
+            anotherConsole.reset();
+            const auto loaded = IopModuleLoader::load(kImage, anotherConsole);
+            require(loaded && anotherRegistry.bind(kImage, loaded.base, loaded.size, true, anotherConsole) == kInstructionCount,
+                    "Firmware fixup mutated shared source identity across consoles or resets");
+            for (const auto& patch : kPatches)
+                require(anotherConsole.read32(loaded.base + patch.offset) == patch.replacement,
+                        "Firmware fixup was lost after reset");
         }
         // Hardware-contract checks independent of the differential reference.
         IopCpuState cpu;

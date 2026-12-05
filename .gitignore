@@ -18,6 +18,8 @@ CMakeUserPresets.json
 # Local user-owned content (never commit)
 /bios/
 /games/
+/mc0/
+/mc1/
 *.iso
 *.chd
 *.cso
