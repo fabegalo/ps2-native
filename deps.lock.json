@@ -2813,6 +2813,18 @@
         "files": {
           "ps2xRecomp/src/lib/elf_parser.cpp": "ac45d233f1b4c2f821ba6b317ae3589e9119e0fba412eeb7f0d6f72fee6ccedb"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0210-vif1-worker-default.patch",
+        "sha256": "1adad9d32550a80e48b530c3f42862cd284059997406c4e3352c24fea73de99b",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "352c906a10b158969cc3a1eb0ef8bcfed81a09d2c9d53328741c515a320ec16e",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "4557c4aa8df913fdb53cf6f05dea368f0a5a833bdbd174082362f583ca894223"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "a8083f3076a50eec8dc20fa128494a44a0ecfa4d0d40ccc3961dda75d5ff49c2",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "faee034c876beaeabf3353c3400d098f37d6b70b7001ef650a6bc5bdca565a75"
+        }
       }
     ]
   },

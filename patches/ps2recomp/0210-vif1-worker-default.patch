@@ -1,0 +1,22 @@
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -389,7 +389,7 @@
+         static const bool enabled = []
+         {
+             const char *value = std::getenv("PS2N_VU1_THREAD");
+-            return value && value[0] == '1';
++            return !value || value[0] == '1';
+         }();
+         return enabled;
+     }
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -46,7 +46,7 @@
+ // Bumped whenever EE function overrides or active AOT modules change (cached call lookups).
+ extern std::atomic<uint64_t> g_ps2FunctionBindingGeneration;
+ 
+-// Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
++// Default VIF1/VU1 thread (PS2N_VU1_THREAD=0 disables), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
+ // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
+ // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
+ // GIF/GS submissions wait for the thread first, so PATH3 keeps its order after earlier VIF1 output.

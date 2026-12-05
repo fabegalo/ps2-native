@@ -97,6 +97,29 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void vif_worker_policy_test(bool expectedWorker) {
+    const uint64_t packet[]{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
+    bool submitted = false, onWorker = false;
+    GifArbiter arbiter([&](const uint8_t* data, uint32_t bytes) {
+        require(bytes == sizeof packet && !std::memcmp(data, packet, bytes),
+                "VIF worker policy changed the GIF packet");
+        submitted = true;
+        onWorker = ps2vif1worker::onWorkerThread();
+    });
+    PS2Memory memory;
+    require(memory.initialize(), "VIF worker policy memory initialization");
+    memory.setGifArbiter(&arbiter);
+    std::memcpy(memory.getRDRAM() + 0x4000, packet, sizeof packet);
+    memory.writeIORegister(0x1000A010, 0x4000);
+    memory.writeIORegister(0x1000A020, 2);
+    memory.writeIORegister(0x1000A000, 0x101);
+    memory.processPendingTransfers();
+    ps2vif1worker::sync(memory);
+    require(submitted && onWorker == expectedWorker, "VIF worker policy selected the wrong execution thread");
+    require(!(memory.readIORegister(0x1000A000) & 0x100u) &&
+            (memory.readIORegister(0x1000E010) & 4u), "VIF worker policy lost DMA completion");
+}
+
 void vif_stream_test() {
     PS2Memory whole, split;
     require(whole.initialize() && split.initialize(), "VIF memory initialization");
@@ -1403,11 +1426,16 @@ static void native_sif_command_test() {
             "New session did not reinitialize EE SIF or fabricated BOOTEND");
 }
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     try {
 #if defined(PS2N_HAVE_MICROVU)
         if (argc > 1) require(ps2n_microvu_install(), "microVU integration installation failed");
 #endif
+        if (argc > 2) {
+            require(!std::strcmp(argv[2], "--expect-worker") || !std::strcmp(argv[2], "--expect-inline"),
+                    "Invalid VIF worker policy expectation");
+            vif_worker_policy_test(!std::strcmp(argv[2], "--expect-worker"));
+        }
         missing_thread_entry_test();
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");

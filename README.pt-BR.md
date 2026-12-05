@@ -48,7 +48,7 @@ As imagens vêm dos executáveis nativos que o `ps2n` gera a partir dos discos d
 | Subsistema | Hoje | Ainda falta |
 |---|---|---|
 | **EE (R5900)** | Recompilação estática pelo [PS2Recomp](https://github.com/ran-j/PS2Recomp) com ~170 patches versionados; código que o jogo carrega ou religa é capturado e preparado como módulo nativo | Cobrir mais jogos; saída dos ps2autotests para ELF iniciado sem disco |
-| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; VU1 no microVU do PCSX2 (x86-64), opcionalmente em thread própria (`PS2N_VU1_THREAD=1`, recomendado), com o interpretador do PCSX2 nas demais plataformas | Caminho nativo da VU1 no ARM64 |
+| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; VU1 no microVU do PCSX2 (x86-64), em thread própria por padrão (`PS2N_VU1_THREAD=0` para diagnóstico síncrono), com o interpretador do PCSX2 nas demais plataformas | Caminho nativo da VU1 no ARM64 |
 | **Gráficos** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) em Vulkan (modos Fidelity e Enhanced), GS em thread própria, PATH1/2/3 e vídeo IPU | D3D12/Metal; ajuste de velocidade por cena |
 | **IOP, som e dispositivos** | ps2xIOP com HLE e módulos originais do disco, SPU2 do PCSX2 a 48 kHz, CDVD/DVD-9, memory cards compartilhados, IPU | Mais serviços do IOP; certificar áudio e saves |
 | **Controle** | DualShock 2 pelo SDL3 (botões, analógicos, pressão, vibração, conectar com o jogo aberto), teclado como reserva | Remapeamento no launcher |
@@ -90,7 +90,7 @@ A execução usa o submódulo fixado do [PS2Recomp](https://github.com/ran-j/PS2
 ./out/build/ps2n play seu-disco.cue
 ```
 
-Defina `PS2N_VU1_THREAD=1` antes do `ps2n play` para rodar VIF1/VU1 e a saída do GS em thread própria; é a configuração das imagens acima. `ps2n play` mantém cada jogo preparado em `out/build/games/<id>` e recompila automaticamente quando o runtime reporta um entry point ausente. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
+VIF1/VU1 e a saída do GS rodam em thread própria por padrão, sem precisar definir variável de ambiente. Use `PS2N_VU1_THREAD=0` somente para diagnóstico síncrono. `ps2n play` mantém cada jogo preparado em `out/build/games/<id>` e recompila automaticamente quando o runtime reporta um entry point ausente. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
 
 Caminho experimental de firmware: `ps2n prepare-bios <ROM0> <perfil-do-console> <NVM>` prepara o ELF OSDSYS original, validando revisão/perfil/NVM; `ps2n bios` com os mesmos argumentos também o inicia. Para payloads compactados suportados, a primeira execução captura e verifica a saída do loader original, prepara o módulo OSDSYS descompactado por hash e o relança automaticamente; as seguintes o reutilizam. A revisão validada entra no programa principal original, no mesmo runtime, e aguarda a conclusão do reinício IOP; isso ainda **não** completa o boot do Browser. Os originais permanecem somente para leitura.
 
