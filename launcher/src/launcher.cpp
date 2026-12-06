@@ -69,6 +69,16 @@ QString exe_name(const QString& base) {
     return base;
 #endif
 }
+QString firmware_issue(const LibraryEntry* bios) {
+    if (!bios || bios->kind != ContentKind::Bios || bios->status != ProbeStatus::Valid)
+        return Launcher::tr("Select a valid BIOS first.");
+    const auto* profile = ps2native::find_console_hardware(bios->console_profile);
+    if (!profile || profile->romver != bios->value("romver") || !profile->mechacon)
+        return Launcher::tr("Select a matching console profile in BIOS settings.");
+    if (!bios->nvm_path.empty() && bios->nvm_status != ProbeStatus::Valid)
+        return Launcher::tr("The attached NVM must match the selected console profile.");
+    return {};
+}
 } // namespace
 
 Launcher::Launcher(const QString& data_dir, QObject* parent)
@@ -80,10 +90,17 @@ Launcher::Launcher(const QString& data_dir, QObject* parent)
       recent_(std::make_unique<EntryFilterModel>(game_model_.get())) {
     game_.setProcessChannelMode(QProcess::MergedChannels);
     game_.setStandardOutputFile(QDir(data_dir).filePath(QStringLiteral("ps2n.log")));
+    // The library directory must not redirect the runtime to a different console/card.
     auto environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("PS2N_DATA_DIR"), data_dir_);
     game_.setProcessEnvironment(environment);
-    connect(&game_, &QProcess::stateChanged, this, &Launcher::gameRunningChanged);
+    connect(&game_, &QProcess::stateChanged, this, [this] {
+        emit gameRunningChanged();
+        emit activityChanged();
+    });
+    connect(&game_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            emit notify(QStringLiteral("error"), game_title_, tr("Could not start ps2n: %1").arg(game_.errorString()));
+    });
     connect(&game_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && code == 0)
             emit notify(QStringLiteral("info"), game_title_, tr("Finished."));
@@ -158,6 +175,7 @@ void Launcher::run(std::function<void()> work, QString label) {
 }
 
 QString Launcher::activityText() const {
+    if (gameRunning()) return tr("Active session: %1").arg(game_title_);
     if (pending_tasks_ <= 0 || activity_.isEmpty()) return {};
     const QString current = activity_.last();
     return pending_tasks_ > 1 ? tr("%1 (%2 tasks)").arg(current).arg(pending_tasks_) : current;
@@ -599,6 +617,11 @@ QVariantMap Launcher::entry_map(const LibraryEntry& e) const {
     map.insert(QStringLiteral("nvmStatus"), e.nvm_path.empty() ? QString() : QString::fromLatin1(fe::probe_status_name(e.nvm_status)));
     map.insert(QStringLiteral("nvmError"), qstr(e.nvm_error));
     map.insert(QStringLiteral("nvmInfo"), qmap(e.nvm_info));
+    if (e.kind == ContentKind::Bios) {
+        const auto issue = firmware_issue(&e);
+        map.insert(QStringLiteral("firmwareReady"), issue.isEmpty());
+        map.insert(QStringLiteral("firmwareIssue"), issue);
+    }
     return map;
 }
 
@@ -694,30 +717,36 @@ void Launcher::detachNvm(const QString& biosId) {
 }
 
 bool Launcher::startGame(const QString& id) {
-    return launchGame(id,false);
+    return launchContent(id, ContentKind::Disc, false);
+}
+bool Launcher::startBrowser(const QString& id) {
+    return launchContent(id, ContentKind::Bios, false);
 }
 bool Launcher::prepareGame(const QString& id) {
-    return launchGame(id,true);
+    return launchContent(id, ContentKind::Disc, true);
 }
-bool Launcher::launchGame(const QString& id, bool prepare_only) {
+bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_only) {
     const auto fail = [&](const QString& reason) {
-        emit notify(QStringLiteral("error"), tr("Game not started"), reason);
+        emit notify(QStringLiteral("error"), tr("Session not started"), reason);
         return false;
     };
     const auto* game = library_.find(utf8(id));
-    if (!game || game->kind != ContentKind::Disc || game->status != ProbeStatus::Valid || game->value("platform") != "PlayStation 2")
-        return fail(tr("Select an identified PlayStation 2 disc."));
+    if (!game || game->kind != kind || game->status != ProbeStatus::Valid ||
+        (kind == ContentKind::Disc && game->value("platform") != "PlayStation 2"))
+        return fail(kind == ContentKind::Bios ? tr("Select a valid BIOS first.") : tr("Select an identified PlayStation 2 disc."));
     if (gameRunning()) return fail(tr("Another game is running or being prepared."));
     if (!gameToolAvailable()) return fail(tr("ps2n was not found next to the launcher: %1").arg(gameTool()));
-    // ps2n prepares (PS2Recomp analysis, recompilation, build) and runs the game in its own window.
+    const auto* bios = kind == ContentKind::Bios ? game : library_.find(settings_.active_bios);
+    if (const auto issue = firmware_issue(bios); !issue.isEmpty()) return fail(issue);
+    const QString nvm = bios->nvm_path.empty() ? QStringLiteral("--virtual-nvm") : qpath(bios->nvm_path);
+    // Both paths use the same preparation, runtime and persistent console storage.
     game_title_ = qstr(game->title);
-    QStringList arguments{prepare_only ? QStringLiteral("prepare") : QStringLiteral("play"), qpath(game->path)};
-    if (const auto* bios = library_.find(settings_.active_bios)) {
-        if (bios->kind != ContentKind::Bios || bios->status != ProbeStatus::Valid ||
-            bios->console_profile.empty() || bios->nvm_path.empty() || bios->nvm_status != ProbeStatus::Valid)
-            return fail(tr("Select a valid BIOS, console profile and matching NVM."));
-        arguments << QStringLiteral("--bios") << qpath(bios->path) << qstr(bios->console_profile) << qpath(bios->nvm_path);
-    }
+    QStringList arguments;
+    if (kind == ContentKind::Bios)
+        arguments = {QStringLiteral("bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
+    else
+        arguments = {prepare_only ? QStringLiteral("prepare") : QStringLiteral("play"), qpath(game->path),
+                     QStringLiteral("--bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
     game_.start(gameTool(), arguments);
     emit notify(QStringLiteral("info"), game_title_,
                 prepare_only ? tr("Preparing with PS2Recomp. The first time takes several minutes.")

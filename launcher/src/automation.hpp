@@ -20,6 +20,7 @@ void install_automation_message_handler();
 struct AutomationOptions {
     QStringList imports;          // files or folders, kind detected automatically
     QString screenshot_dir;       // empty: no captures
+    QString launch_id;            // optional real library entry to start after UI checks
     int expect_entries{-1};       // library entries expected after the run (-1: not checked)
     int expect_valid{-1};         // valid entries expected (-1: not checked)
 };
@@ -34,6 +35,7 @@ private:
     void step();
     void wait_idle(const std::function<void()>& next, int timeout_ms = 120000);
     void capture(const QString& name);
+    void launch();
     void fail(const QString& message);
     void finish();
 

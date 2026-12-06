@@ -164,7 +164,7 @@ Flickable {
                     Layout.fillWidth: true
                     available: false
                     title: qsTr("Renderer")
-                    description: qsTr("GS faithful is the reference for correctness; Native enhances output without changing game logic or effects. Your choice is kept for when rendering exists.")
+                    description: qsTr("GS fidelity is active. Native enhancements are not available yet.")
                     iconName: "layers"
                     ChipGroup {
                         enabled: false

@@ -52,7 +52,9 @@ int main(int argc, char* argv[]) {
                                           QStringLiteral("n"));
     const QCommandLineOption window_size({QStringLiteral("window-size")}, QStringLiteral("Initial window size WxH."),
                                          QStringLiteral("size"));
-    parser.addOptions({data_dir, automate, import_option, screenshots, expect_entries, expect_valid, window_size});
+    const QCommandLineOption launch({QStringLiteral("launch")}, QStringLiteral("Start a library entry and wait for its session to finish (automation)."),
+                                    QStringLiteral("id"));
+    parser.addOptions({data_dir, automate, import_option, screenshots, expect_entries, expect_valid, window_size, launch});
     parser.process(app);
 
     QString data = parser.value(data_dir);
@@ -98,6 +100,7 @@ int main(int argc, char* argv[]) {
         ps2launcher::AutomationOptions options;
         options.imports = parser.values(import_option);
         options.screenshot_dir = parser.value(screenshots);
+        options.launch_id = parser.value(launch);
         options.expect_entries = parser.isSet(expect_entries) ? parser.value(expect_entries).toInt() : -1;
         options.expect_valid = parser.isSet(expect_valid) ? parser.value(expect_valid).toInt() : -1;
         automation = std::make_unique<ps2launcher::Automation>(launcher, engine, options);

@@ -51,7 +51,7 @@ QtObject {
         case "invalid-image": return qsTr("Unreadable")
         case "unsupported-format": return qsTr("Unsupported format")
         case "not-ps2": return qsTr("Not a PS2 disc")
-        case "runtime-unavailable": return qsTr("Runtime pending")
+        case "runtime-unavailable": return qsTr("Compatibility unverified")
         case "boots": return qsTr("Boots")
         case "menus": return qsTr("Menus")
         case "in-game": return qsTr("In-game")
@@ -81,7 +81,7 @@ QtObject {
         case "invalid-image": return "alert"
         case "unsupported-format": return "layers"
         case "not-ps2": return "disc"
-        case "runtime-unavailable": return "lock"
+        case "runtime-unavailable": return "disc"
         }
         return "check-circle"
     }

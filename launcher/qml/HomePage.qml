@@ -12,7 +12,7 @@ Flickable {
     signal requestImportBios()
 
     readonly property var bios: Launcher.activeBios
-    readonly property bool biosReady: bios.status === "valid"
+    readonly property bool biosReady: !!bios.firmwareReady
     readonly property bool wide: width > 1180
     // Below this width the hero actions move under the status text instead of squeezing it.
     readonly property bool stackHero: width < 1100
@@ -118,7 +118,7 @@ Flickable {
                         text: page.biosReady
                               ? qsTr("BIOS %1 (%2, %3). Games run through PS2Recomp: open the library and press Play.")
                                   .arg(page.bios.info.version).arg(page.bios.info.region).arg(page.bios.info.romver)
-                              : qsTr("Import your discs and press Play: PS2Recomp recompiles and runs them. A BIOS dumped from your own console identifies the system; ps2-native never bundles or downloads firmware.")
+                              : (page.bios.firmwareIssue || qsTr("Import your discs and press Play: PS2Recomp recompiles and runs them. A BIOS dumped from your own console identifies the system; ps2-native never bundles or downloads firmware."))
                         color: Theme.textMuted
                         font.pixelSize: Theme.bodySize
                         lineHeight: 1.15
@@ -131,16 +131,17 @@ Flickable {
                     AppButton {
                         text: qsTr("Enter PS2 Browser")
                         iconName: "globe"
-                        available: false
-                        reason: qsTr("PS2Recomp runs games directly; the original firmware Browser is not executed.")
-                        visible: page.wide
+                        available: !!page.bios.firmwareReady && Launcher.gameToolAvailable && !Launcher.gameRunning
+                        reason: Launcher.gameRunning ? qsTr("Wait for the running game or preparation to finish.")
+                                : (page.bios.firmwareIssue || qsTr("Select a valid BIOS first."))
+                        onClicked: Launcher.startBrowser(Launcher.activeBiosId)
                     }
                     AppButton {
                         visible: !page.biosReady
-                        text: qsTr("Import BIOS")
+                        text: page.bios.status === "valid" ? qsTr("Configure BIOS") : qsTr("Import BIOS")
                         iconName: "chip"
                         variant: "secondary"
-                        onClicked: page.requestImportBios()
+                        onClicked: page.bios.status === "valid" ? page.navigate(2) : page.requestImportBios()
                     }
                     AppButton {
                         text: qsTr("Open library")
@@ -209,7 +210,8 @@ Flickable {
                         Layout.fillWidth: true
                         labelWidth: 96
                         label: qsTr("NVM")
-                        value: !page.biosReady ? "" : page.bios.nvmStatus === "valid" ? qsTr("%1 · validated").arg(page.bios.nvmInfo.model_name)
+                        value: !page.biosReady ? "" : (page.bios.nvmPath || "").length === 0 ? qsTr("Virtual · persistent")
+                             : page.bios.nvmStatus === "valid" ? qsTr("%1 · validated").arg(page.bios.nvmInfo.model_name)
                              : page.bios.nvmStatus.length > 0 ? Theme.statusLabel(page.bios.nvmStatus) : qsTr("Not attached")
                         valueColor: page.bios.nvmStatus === "invalid" ? Theme.danger : Theme.text
                     }

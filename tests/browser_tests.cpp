@@ -1,6 +1,7 @@
 #include "ps2native/bios.hpp"
 #include "ps2native/sha256.hpp"
 #include "ps2native/io.hpp"
+#include "ps2native/frontend/content.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -93,6 +94,14 @@ int main(int argc, char** argv) {
                 refused([&] { (void)ps2native::load_browser_firmware_files(root / "ROM0.bin",
                     "SCPH-70004:GH-032-11", root / "missing.nvm"); });
                 ps2native::write_file_atomically(root / "original.nvm", nvm);
+                const auto probed = ps2native::frontend::probe_nvm(root / "original.nvm", "SCPH-70004:GH-032-11");
+                require(probed.status == ps2native::frontend::ProbeStatus::Valid &&
+                        probed.info.at("model_name") == hardware->model &&
+                        probed.info.at("sha256") == ps2native::sha256_hex(nvm),
+                        "Launcher failed to validate a matching NVM dump");
+                require(ps2native::frontend::probe_nvm(root / "original.nvm", "SCPH-90000:GH-070").status ==
+                        ps2native::frontend::ProbeStatus::Invalid,
+                        "Launcher accepted another console's NVM");
                 const auto fromDump = ps2native::load_browser_firmware_files(root / "ROM0.bin",
                     "SCPH-70004:GH-032-11", root / "original.nvm");
                 require(!fromDump.nvm.virtualized && fromDump.nvm.bytes == nvm,

@@ -75,7 +75,7 @@ void Automation::wait_idle(const std::function<void()>& next, int timeout_ms) {
     // Idle twice in a row: a finished task may queue the next one (identification after a scan).
     auto idle_ticks = std::make_shared<int>(0);
     connect(timer, &QTimer::timeout, this, [this, timer, clock, idle_ticks, next, timeout_ms] {
-        if (launcher_.loaded() && launcher_.pendingTasks() == 0) ++*idle_ticks;
+        if (launcher_.loaded() && launcher_.pendingTasks() == 0 && !launcher_.gameRunning()) ++*idle_ticks;
         else *idle_ticks = 0;
         if (*idle_ticks >= 3) {
             timer->stop();
@@ -97,7 +97,7 @@ void Automation::step() {
         fail(QStringLiteral("no window"));
         return finish();
     }
-    if (pages_.isEmpty()) return finish();
+    if (pages_.isEmpty()) return launch();
     const QString page = pages_.takeFirst();
     QVariant ok;
     if (!QMetaObject::invokeMethod(window, "automationShow", Q_RETURN_ARG(QVariant, ok), Q_ARG(QVariant, page)) || !ok.toBool())
@@ -111,6 +111,24 @@ void Automation::step() {
         capture(page);
         step();
     });
+}
+
+void Automation::launch() {
+    if (options_.launch_id.isEmpty()) return finish();
+    const auto id = options_.launch_id;
+    options_.launch_id.clear();
+    const auto entry = launcher_.entry(id);
+    connect(&launcher_, &Launcher::notify, this, [this](const QString& level, const QString&, const QString& message) {
+        if (level == QLatin1String("error")) fail(message);
+    });
+    const bool started = entry.value(QStringLiteral("kind")).toString() == QLatin1String("bios")
+        ? launcher_.startBrowser(id) : launcher_.startGame(id);
+    if (!started) {
+        fail(QStringLiteral("requested session was refused"));
+        return finish();
+    }
+    out() << "automation: session started " << id << Qt::endl;
+    wait_idle([this] { out() << "automation: session finished" << Qt::endl; finish(); }, 900000);
 }
 
 void Automation::capture(const QString& name) {

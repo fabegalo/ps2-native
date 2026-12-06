@@ -393,5 +393,17 @@
   "Another game is running or being prepared.": "Outro jogo está em execução ou sendo preparado.",
   "ps2n was not found next to the launcher: %1": "O ps2n não foi encontrado ao lado do launcher: %1",
   "Preparing with PS2Recomp. The first time takes several minutes.": "Preparando com o PS2Recomp. Na primeira vez leva vários minutos.",
-  "Starting. The first time PS2Recomp prepares the game, which takes several minutes.": "Iniciando. Na primeira vez o PS2Recomp prepara o jogo, o que leva vários minutos."
+  "Starting. The first time PS2Recomp prepares the game, which takes several minutes.": "Iniciando. Na primeira vez o PS2Recomp prepara o jogo, o que leva vários minutos.",
+  "Select a valid BIOS first.": "Selecione uma BIOS válida primeiro.",
+  "Select a matching console profile in BIOS settings.": "Selecione um perfil de console correspondente nas configurações da BIOS.",
+  "The attached NVM must match the selected console profile.": "A NVM anexada deve corresponder ao perfil de console selecionado.",
+  "Could not start ps2n: %1": "Não foi possível iniciar o ps2n: %1",
+  "Session not started": "Sessão não iniciada",
+  "Your attached NVM is validated against the selected console profile. The original dump is preserved.": "A NVM anexada é validada com o perfil de console selecionado. O dump original é preservado.",
+  "A persistent virtual NVM stores this console's settings. You can attach a matching NVM dump from your console instead.": "Uma NVM virtual persistente armazena as configurações deste console. Você também pode anexar um dump NVM correspondente do seu console.",
+  "Active session: %1": "Sessão ativa: %1",
+  "Compatibility unverified": "Compatibilidade não verificada",
+  "GS fidelity is active. Native enhancements are not available yet.": "O GS Fidelity está ativo. Melhorias do modo Native ainda não estão disponíveis.",
+  "Configure BIOS": "Configurar BIOS",
+  "Virtual · persistent": "Virtual · persistente"
 }

@@ -93,7 +93,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
-            visible: Launcher.pendingTasks > 0
+            visible: Launcher.pendingTasks > 0 || Launcher.gameRunning
             radius: Theme.radius
             color: Theme.alpha(Theme.accent, 0.08)
             border.color: Theme.alpha(Theme.accent, 0.25)

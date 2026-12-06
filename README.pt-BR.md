@@ -52,7 +52,7 @@ As imagens vêm dos executáveis nativos que o `ps2n` gera a partir dos discos d
 | **Gráficos** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) em Vulkan (modos Fidelity e Enhanced), GS em thread própria, PATH1/2/3 e vídeo IPU | D3D12/Metal; ajuste de velocidade por cena |
 | **IOP, som e dispositivos** | ps2xIOP com HLE e módulos originais do disco, SPU2 do PCSX2 a 48 kHz, CDVD/DVD-9, memory cards compartilhados, IPU | Mais serviços do IOP; certificar áudio e saves |
 | **Controle** | DualShock 2 pelo SDL3 (botões, analógicos, pressão, vibração, conectar com o jogo aberto), teclado como reserva | Remapeamento no launcher |
-| **BIOS / Browser** | OSDSYS original preparado e iniciado no mesmo runtime | Completar o boot do Browser e o ciclo sistema → jogo → sistema |
+| **BIOS / Browser** | OSDSYS original preparado e iniciado no mesmo runtime | Validar mais revisões de firmware e o ciclo sistema → jogo → sistema |
 
 **O registro atualizado e baseado em evidências fica em [STATUS.md](STATUS.md)**; o trabalho ativo está na [próxima tarefa](docs/NEXT-TASK.md).
 
@@ -78,6 +78,8 @@ ctest --test-dir out/build --output-on-failure
 ```
 
 No Windows, também é possível usar o gerador Visual Studio do CMake; em builds com várias configurações, usar `--config Release` para compilar e testar.
+
+Para o launcher desktop, indique o Qt 6.4+ em `CMAKE_PREFIX_PATH`, configure com `-DPS2N_LAUNCHER=ON` e compile `ps2-native`. As bibliotecas e os plugins Qt precisam estar disponíveis ao executável. Importe uma BIOS, escolha seu perfil em **BIOS → Console e NVM** e selecione **Abrir Browser do PS2** ou **Jogar** em um disco. Sem NVM anexada, perfis suportados usam NVM virtual persistente; um dump anexado ausente ou inválido é recusado. Launcher e CLI compartilham o armazenamento do console; `--data-dir` seleciona apenas a biblioteca e as configurações do launcher.
 
 O GitHub Actions compila e testa **Windows x86-64/ARM64, Linux x86-64/ARM64 (incluindo a arquitetura do Steam Deck) e macOS Intel/Apple Silicon**. Compilar nos seis alvos não comprova que os jogos de PS2 funcionam neles.
 

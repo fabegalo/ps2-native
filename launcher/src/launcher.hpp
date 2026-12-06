@@ -113,6 +113,7 @@ public:
     Q_INVOKABLE void attachNvm(const QString& biosId, const QUrl& file);
     Q_INVOKABLE void detachNvm(const QString& biosId);
     Q_INVOKABLE bool startGame(const QString& id);
+    Q_INVOKABLE bool startBrowser(const QString& id);
     Q_INVOKABLE bool prepareGame(const QString& id);
     Q_INVOKABLE void setCoversFolder(const QUrl& folder);
     Q_INVOKABLE void clearCoversFolder();
@@ -156,7 +157,7 @@ private:
     [[nodiscard]] ps2native::frontend::ProbeContext probe_context() const;
 
     QString data_dir_;
-    bool launchGame(const QString& id, bool prepare_only);
+    bool launchContent(const QString& id, ps2native::frontend::ContentKind kind, bool prepare_only);
     QProcess game_;
     QString game_title_;
     ps2native::frontend::Library library_;

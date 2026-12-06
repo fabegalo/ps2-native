@@ -757,9 +757,9 @@ Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs:
         write_file_atomically(elf, firmware.program.bytes);
     // Keep learned entries and unchanged native objects for this exact ROM0.
     if (!fs::exists(game.dir / "config.toml")) analyze(game);
-    write_text(game.dir / "game.txt", "id=" + game.id + "\nelf=" + game.elf + "\nrom0=" + game.rom0 +
+    std::string metadata = "id=" + game.id + "\nelf=" + game.elf + "\nrom0=" + game.rom0 +
         "\nrom0_sha256=" + game.rom0_sha256 + "\nconsole_profile=" + profile +
-        "\nnvm=" + game.nvm + "\nnvm_sha256=" + game.nvm_sha256 + "\n");
+        "\nnvm=" + game.nvm + "\nnvm_sha256=" + game.nvm_sha256 + "\n";
     // Compile ROM IRX in place by identity; never copy original modules into the content tree.
     std::string romModules;
     for (const auto& module : firmware.bios.modules) {
@@ -770,7 +770,18 @@ Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs:
         romModules += "iop_rom_module=" + std::to_string(module.offset) + ":" + std::to_string(module.size) +
             ":" + sha256_hex(image) + "\n";
     }
-    if (!romModules.empty()) write_text(game.dir / "game.txt", read_text(game.dir / "game.txt") + romModules);
+    metadata += romModules;
+    const auto metadataPath = game.dir / "game.txt";
+    const auto previous = fs::exists(metadataPath) ? read_text(metadataPath) : std::string{};
+    std::istringstream lines(previous);
+    for (std::string line; std::getline(lines, line);) {
+        const auto key = line.substr(0, line.find('='));
+        if (key == "id" || key == "elf" || key == "rom0" || key == "rom0_sha256" ||
+            key == "console_profile" || key == "nvm" || key == "nvm_sha256" || key == "iop_rom_module") continue;
+        metadata += line + "\n";
+    }
+    // CMake watches this file: an unchanged Browser must reuse its prepared build.
+    if (metadata != previous) write_text(metadataPath, metadata);
     ensure_prepared(game);
     return game;
 }

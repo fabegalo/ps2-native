@@ -52,7 +52,7 @@ Screenshots are from the native executables built by `ps2n` from the user's own 
 | **Graphics** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) on Vulkan (Fidelity and Enhanced modes), GS on its own thread, PATH1/2/3 and IPU video | D3D12/Metal; per-scene speed tuning |
 | **IOP, sound and devices** | ps2xIOP with HLE and original disc modules, PCSX2 SPU2 at 48 kHz, CDVD/DVD-9, shared memory cards, IPU | More IOP services; audio and save certification |
 | **Input** | DualShock 2 through SDL3 (buttons, sticks, analog pressure, rumble, hotplug), keyboard fallback | Remapping in the launcher |
-| **BIOS / Browser** | Original OSDSYS prepared and started in the same runtime | Completing Browser boot and the system → game → system cycle |
+| **BIOS / Browser** | Original OSDSYS prepared and started in the same runtime | Validate more firmware revisions and the system → game → system cycle |
 
 **The maintained, evidence-based record is [STATUS.md](STATUS.md)**; active work is in [the next engineering task](docs/NEXT-TASK.md).
 
@@ -78,6 +78,8 @@ ctest --test-dir out/build --output-on-failure
 ```
 
 On Windows, the Visual Studio CMake generator is also supported; pass `--config Release` when building and testing a multi-configuration build.
+
+For the desktop launcher, provide Qt 6.4+ through `CMAKE_PREFIX_PATH`, configure with `-DPS2N_LAUNCHER=ON`, and build `ps2-native`. Qt runtime libraries and plugins must be available to the executable. Import a BIOS, choose its profile under **BIOS → Console & NVM**, then select **Enter PS2 Browser** or a disc's **Play** action. With no NVM attached, supported profiles use persistent virtual NVM; an attached missing or invalid dump is refused. The launcher and CLI share console storage; `--data-dir` selects only the launcher's library and settings.
 
 GitHub Actions builds and tests **Windows x86-64/ARM64, Linux x86-64/ARM64 (including the Steam Deck architecture) and macOS Intel/Apple Silicon**. Builds on all six targets are not evidence that real PS2 games work on those hosts.
 

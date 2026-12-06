@@ -197,9 +197,11 @@ Rectangle {
                         AppButton {
                             text: qsTr("Enter PS2 Browser")
                             iconName: "globe"
-                            available: false
+                            available: !!panel.entry.firmwareReady && Launcher.gameToolAvailable && !Launcher.gameRunning
                             compact: true
-                            reason: qsTr("Not available yet: the firmware stops at unmodeled hardware before the Browser.")
+                            reason: Launcher.gameRunning ? qsTr("Wait for the running game or preparation to finish.")
+                                    : (panel.entry.firmwareIssue || qsTr("Select a valid BIOS first."))
+                            onClicked: Launcher.startBrowser(panel.entryId)
                         }
                         AppButton {
                             text: qsTr("Show file")
@@ -280,7 +282,9 @@ Rectangle {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("The 1 KiB EEPROM of your console (configuration, model name, IDs). It is console-specific user data: dump it from the same console as the BIOS. It is validated against the selected profile.")
+                        text: (panel.entry.nvmPath || "").length > 0
+                              ? qsTr("Your attached NVM is validated against the selected console profile. The original dump is preserved.")
+                              : qsTr("A persistent virtual NVM stores this console's settings. You can attach a matching NVM dump from your console instead.")
                         color: Theme.textMuted
                         font.pixelSize: Theme.captionSize + 1
                         wrapMode: Text.WordWrap
