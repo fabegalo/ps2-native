@@ -84,6 +84,8 @@ QString firmware_issue(const LibraryEntry* bios) {
 Launcher::Launcher(const QString& data_dir, QObject* parent)
     : QObject(parent),
       data_dir_(QDir::toNativeSeparators(data_dir)),
+      cover_network_(this),
+      covers_(QDir(data_dir).filePath(QStringLiteral("cache/ps2-covers")), cover_network_, this),
       game_model_(std::make_unique<EntryListModel>(ContentKind::Disc)),
       bios_model_(std::make_unique<EntryListModel>(ContentKind::Bios)),
       games_(std::make_unique<EntryFilterModel>(game_model_.get())),
@@ -107,6 +109,18 @@ Launcher::Launcher(const QString& data_dir, QObject* parent)
         else
             emit notify(QStringLiteral("error"), game_title_,
                         tr("ps2n stopped (exit code %1). See %2 and the logs in the game folder.").arg(code).arg(QDir(data_dir_).filePath(QStringLiteral("ps2n.log"))));
+    });
+    connect(&covers_, &CoverCache::pendingChanged, this, &Launcher::activityChanged);
+    connect(&covers_, &CoverCache::ready, this, [this](const QString& serial, const QString& path) {
+        for (const auto& stored : library_.entries()) {
+            if (stored.kind != ContentKind::Disc || stored.value("platform") != "PlayStation 2" ||
+                stored.value("serial") != utf8(serial) || !stored.value("cover").empty()) continue;
+            auto* entry = library_.find(stored.id);
+            entry->info["cover"] = utf8(path);
+            entry->info["cover_provider"] = "xlenore/ps2-covers";
+            update_entry(*entry);
+            schedule_save();
+        }
     });
     recent_->setSortMode(QStringLiteral("recent"));
     pool_.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 2, 4));
@@ -176,6 +190,7 @@ void Launcher::run(std::function<void()> work, QString label) {
 
 QString Launcher::activityText() const {
     if (gameRunning()) return tr("Active session: %1").arg(game_title_);
+    if (pending_tasks_ == 0 && covers_.pendingCount() > 0) return tr("Downloading game covers…");
     if (pending_tasks_ <= 0 || activity_.isEmpty()) return {};
     const QString current = activity_.last();
     return pending_tasks_ > 1 ? tr("%1 (%2 tasks)").arg(current).arg(pending_tasks_) : current;
@@ -211,6 +226,13 @@ void Launcher::initialize() {
             library_ = std::move(*library);
             settings_ = std::move(*settings);
             library_readonly_ = readonly;
+            for (const auto& entry : library_.entries()) {
+                if (entry.value("cover_provider") == "xlenore/ps2-covers") {
+                    auto* cached = library_.find(entry.id);
+                    cached->info.erase("cover");
+                    cached->info.erase("cover_provider");
+                }
+            }
             game_model_->reset(library_.entries());
             bios_model_->reset(library_.entries());
             if (!settings_.active_bios.empty() && library_.find(settings_.active_bios) == nullptr) settings_.active_bios.clear();
@@ -228,6 +250,7 @@ void Launcher::initialize() {
                 else if (e->kind == ContentKind::Bios && !e->nvm_path.empty()) queue_nvm_probe(id);
             }
             if (settings_.scan_folders_on_start) scan_game_folders(false);
+            for (const auto& entry : library_.entries()) queue_cover(entry);
         }, Qt::QueuedConnection);
     }, tr("Loading library"));
 }
@@ -288,6 +311,7 @@ void Launcher::on_probed(const std::string& id, const fe::ProbeResult& result, c
         fe::apply_probe(*e, result, stamp);
         update_entry(*e);
         schedule_save();
+        queue_cover(*e);
         if (e->kind == ContentKind::Bios && !e->nvm_path.empty()) queue_nvm_probe(id);
         if (batch) {
             if (result.status == ProbeStatus::Valid) ++batch->valid;
@@ -304,6 +328,12 @@ void Launcher::on_probed(const std::string& id, const fe::ProbeResult& result, c
     emit statsChanged();
     if (reprobe_.remove(key)) queue_probe(id);
     if (batch && --batch->remaining == 0 && batch->submitted) batch_done(batch);
+}
+
+void Launcher::queue_cover(const LibraryEntry& entry) {
+    if (entry.kind != ContentKind::Disc || entry.status != ProbeStatus::Valid ||
+        entry.value("platform") != "PlayStation 2" || !entry.value("cover").empty()) return;
+    covers_.request(qstr(entry.value("serial")), cover_downloads_);
 }
 
 void Launcher::queue_nvm_probe(const std::string& id) {

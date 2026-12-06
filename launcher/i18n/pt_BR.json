@@ -405,5 +405,8 @@
   "Compatibility unverified": "Compatibilidade não verificada",
   "GS fidelity is active. Native enhancements are not available yet.": "O GS Fidelity está ativo. Melhorias do modo Native ainda não estão disponíveis.",
   "Configure BIOS": "Configurar BIOS",
-  "Virtual · persistent": "Virtual · persistente"
+  "Virtual · persistent": "Virtual · persistente",
+  "Downloading game covers…": "Baixando capas dos jogos…",
+  "PS2 covers download automatically from xlenore/ps2-covers by disc serial and stay cached offline (64 MiB). Your images next to the disc or in a serial-named folder take priority.": "As capas de PS2 são baixadas automaticamente do xlenore/ps2-covers pelo serial do disco e mantidas em cache offline (64 MiB). Suas imagens ao lado do disco ou em uma pasta por serial têm prioridade.",
+  "Cover source": "Fonte das capas"
 }

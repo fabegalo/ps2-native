@@ -107,14 +107,14 @@ Flickable {
                 SettingRow {
                     Layout.fillWidth: true
                     title: qsTr("Cover images")
-                    description: Launcher.coversFolder.length > 0
-                                 ? qsTr("Covers named after the serial (SLUS-20946.png) are read from %1. An image next to a disc with the same name is also used.").arg(Launcher.coversFolder)
-                                 : qsTr("Use your own images: put one next to the disc with the same name, or choose a folder of images named after the serial. Nothing is downloaded.")
+                    description: qsTr("PS2 covers download automatically from xlenore/ps2-covers by disc serial and stay cached offline (64 MiB). Your images next to the disc or in a serial-named folder take priority.")
+                                 + (Launcher.coversFolder.length > 0 ? "\n" + Launcher.coversFolder : "")
                     iconName: "eye"
                     Row {
                         spacing: 8
                         AppButton { visible: Launcher.coversFolder.length > 0; text: qsTr("Clear"); compact: true; variant: "ghost"; onClicked: Launcher.clearCoversFolder() }
                         AppButton { text: qsTr("Choose folder"); compact: true; onClicked: coversDialog.open() }
+                        AppButton { text: qsTr("Cover source"); compact: true; variant: "ghost"; onClicked: Launcher.openUrl("https://github.com/xlenore/ps2-covers") }
                     }
                 }
                 SettingRow {

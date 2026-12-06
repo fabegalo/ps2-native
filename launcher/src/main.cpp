@@ -54,7 +54,9 @@ int main(int argc, char* argv[]) {
                                          QStringLiteral("size"));
     const QCommandLineOption launch({QStringLiteral("launch")}, QStringLiteral("Start a library entry and wait for its session to finish (automation)."),
                                     QStringLiteral("id"));
-    parser.addOptions({data_dir, automate, import_option, screenshots, expect_entries, expect_valid, window_size, launch});
+    const QCommandLineOption download_covers({QStringLiteral("download-covers")},
+        QStringLiteral("Allow network cover downloads during automation (normally cache-only)."));
+    parser.addOptions({data_dir, automate, import_option, screenshots, expect_entries, expect_valid, window_size, launch, download_covers});
     parser.process(app);
 
     QString data = parser.value(data_dir);
@@ -63,6 +65,7 @@ int main(int argc, char* argv[]) {
     data = QDir(data).absolutePath();
 
     ps2launcher::Launcher launcher(data);
+    launcher.setCoverDownloadsEnabled(!parser.isSet(automate) || parser.isSet(download_covers));
     qmlRegisterSingletonInstance("PS2Native.Backend", 1, 0, "Launcher", &launcher);
     qmlRegisterUncreatableType<ps2launcher::EntryListModel>("PS2Native.Backend", 1, 0, "EntryListModel", QStringLiteral("backend"));
     qmlRegisterUncreatableType<ps2launcher::EntryFilterModel>("PS2Native.Backend", 1, 0, "EntryFilterModel", QStringLiteral("backend"));

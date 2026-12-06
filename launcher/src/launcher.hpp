@@ -4,9 +4,11 @@
 // UI thread only applies results. The library and settings live in the data
 // directory; user files stay where they are.
 #include "entry_model.hpp"
+#include "cover_cache.hpp"
 #include "ps2native/frontend/library.hpp"
 
 #include <QObject>
+#include <QNetworkAccessManager>
 #include <QProcess>
 #include <QSet>
 #include <QThreadPool>
@@ -64,7 +66,8 @@ public:
     EntryListModel* bioses() { return bios_model_.get(); }
     [[nodiscard]] bool gameRunning() const { return game_.state() != QProcess::NotRunning; }
     [[nodiscard]] bool loaded() const { return loaded_; }
-    [[nodiscard]] int pendingTasks() const { return pending_tasks_; }
+    [[nodiscard]] int pendingTasks() const { return pending_tasks_ + covers_.pendingCount(); }
+    void setCoverDownloadsEnabled(bool enabled) { cover_downloads_ = enabled; }
     [[nodiscard]] QString activityText() const;
     [[nodiscard]] QString activeBiosId() const;
     [[nodiscard]] QVariantMap activeBios() const;
@@ -142,6 +145,7 @@ private:
     void finish_task();
     void queue_probe(const std::string& id, const std::shared_ptr<Batch>& batch = {});
     void queue_nvm_probe(const std::string& id);
+    void queue_cover(const ps2native::frontend::LibraryEntry& entry);
     void on_probed(const std::string& id, const ps2native::frontend::ProbeResult& result,
                    const ps2native::frontend::FileStamp& stamp, const std::shared_ptr<Batch>& batch);
     void add_paths(const std::vector<std::pair<std::filesystem::path, ps2native::frontend::ContentKind>>& paths,
@@ -157,6 +161,9 @@ private:
     [[nodiscard]] ps2native::frontend::ProbeContext probe_context() const;
 
     QString data_dir_;
+    QNetworkAccessManager cover_network_;
+    CoverCache covers_;
+    bool cover_downloads_ = true;
     bool launchContent(const QString& id, ps2native::frontend::ContentKind kind, bool prepare_only);
     QProcess game_;
     QString game_title_;

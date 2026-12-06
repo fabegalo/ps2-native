@@ -1,8 +1,8 @@
 # ps2-native desktop launcher (Qt 6 Quick, LGPL-3.0 modules linked dynamically).
-# Qt modules used: Core, Gui, Qml, Quick, QuickControls2 (Basic style), Svg,
+# Qt modules used: Core, Gui, Network, Qml, Quick, QuickControls2 (Basic style), Svg,
 # plus the runtime image-format plugin for the WebP banner when present.
 # No GPL-only Qt module (Charts, Graphs, Quick 3D, Virtual Keyboard...) is used.
-set(PS2N_QT_COMPONENTS Core Gui Qml Quick QuickControls2 Svg)
+set(PS2N_QT_COMPONENTS Core Gui Network Qml Quick QuickControls2 Svg)
 if(PS2N_LAUNCHER STREQUAL "ON")
     find_package(Qt6 6.4 REQUIRED COMPONENTS ${PS2N_QT_COMPONENTS})
 else()
@@ -19,6 +19,7 @@ qt_add_executable(ps2-native WIN32 MACOSX_BUNDLE
     src/main.cpp
     src/launcher.cpp src/launcher.hpp
     src/entry_model.cpp src/entry_model.hpp
+    src/cover_cache.cpp src/cover_cache.hpp
     src/icon_provider.cpp src/icon_provider.hpp
     src/automation.cpp src/automation.hpp
     src/qt_support.hpp src/translation.hpp)
@@ -33,7 +34,7 @@ set_target_properties(ps2-native PROPERTIES
 target_compile_definitions(ps2-native PRIVATE PS2N_VERSION="${PROJECT_VERSION}")
 target_include_directories(ps2-native PRIVATE src)
 target_link_libraries(ps2-native PRIVATE ps2n_content
-    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+    Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
 if(MSVC)
     target_compile_options(ps2-native PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
 else()
@@ -107,6 +108,12 @@ if(APPLE)
 endif()
 
 if(BUILD_TESTING)
+    qt_add_executable(ps2n-cover-tests "${PROJECT_SOURCE_DIR}/tests/launcher_cover_tests.cpp" src/cover_cache.cpp src/cover_cache.hpp)
+    set_target_properties(ps2n-cover-tests PROPERTIES AUTOMOC ON)
+    target_include_directories(ps2n-cover-tests PRIVATE src)
+    target_link_libraries(ps2n-cover-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
+    add_test(NAME launcher-covers COMMAND ps2n-cover-tests)
+    set_tests_properties(launcher-covers PROPERTIES TIMEOUT 30)
     # Scripted run of the real window (offscreen platform): import a synthetic
     # ROM0 and ISO, identify them, visit every page, persist; then a second run
     # restores the library from disk. Requires Qt's offscreen platform plugin.
@@ -138,7 +145,7 @@ if(BUILD_TESTING)
         list(APPEND PS2N_LAUNCHER_TEST_ENV "QT_QPA_PLATFORM_PLUGIN_PATH=${PS2N_QT_PREFIX}/plugins/platforms"
             "QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
-            set_tests_properties(launcher-ui-import launcher-ui-restore PROPERTIES
+            set_tests_properties(launcher-ui-import launcher-ui-restore launcher-covers PROPERTIES
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${PS2N_QT_BIN}")
         endif()
     endif()

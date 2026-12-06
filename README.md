@@ -79,9 +79,11 @@ ctest --test-dir out/build --output-on-failure
 
 On Windows, the Visual Studio CMake generator is also supported; pass `--config Release` when building and testing a multi-configuration build.
 
-For the desktop launcher, provide Qt 6.4+ through `CMAKE_PREFIX_PATH`, configure with `-DPS2N_LAUNCHER=ON`, and build `ps2-native`. Qt runtime libraries and plugins must be available to the executable. Import a BIOS, choose its profile under **BIOS → Console & NVM**, then select **Enter PS2 Browser** or a disc's **Play** action. With no NVM attached, supported profiles use persistent virtual NVM; an attached missing or invalid dump is refused. The launcher and CLI share console storage; `--data-dir` selects only the launcher's library and settings.
+For the desktop launcher, provide Qt 6.4+ through `CMAKE_PREFIX_PATH`, configure with `-DPS2N_LAUNCHER=ON`, and build `ps2-native`. Qt runtime libraries and plugins must be available to the executable. Import a BIOS, choose its profile under **BIOS → Console & NVM**, then select **Enter PS2 Browser** or a disc's **Play** action. With no NVM attached, supported profiles use persistent virtual NVM; an attached missing or invalid dump is refused. The launcher and CLI share console storage; `--data-dir` selects the launcher's library, settings and cover cache.
 
 GitHub Actions builds and tests **Windows x86-64/ARM64, Linux x86-64/ARM64 (including the Steam Deck architecture) and macOS Intel/Apple Silicon**. Builds on all six targets are not evidence that real PS2 games work on those hosts.
+
+The launcher fetches missing PS2 covers by disc serial from [xlenore/ps2-covers](https://github.com/xlenore/ps2-covers), without an API key. Local artwork takes priority. Downloaded images stay in a bounded 64 MiB cache under the launcher data directory and remain usable offline; unavailable covers keep the generated artwork. Cover images are not bundled with the project.
 
 ### Developer tools
 

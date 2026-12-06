@@ -2,8 +2,7 @@ import QtQuick
 import PS2Native
 import PS2Native.Backend
 
-// A user-supplied cover image when one is present next to the disc or in the
-// covers folder; otherwise generated artwork from the disc's own metadata.
+// Local artwork or a downloaded cached cover; generated artwork remains the fallback.
 Item {
     id: art
     property string cover: ""

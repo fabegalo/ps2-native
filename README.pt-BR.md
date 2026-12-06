@@ -79,9 +79,11 @@ ctest --test-dir out/build --output-on-failure
 
 No Windows, também é possível usar o gerador Visual Studio do CMake; em builds com várias configurações, usar `--config Release` para compilar e testar.
 
-Para o launcher desktop, indique o Qt 6.4+ em `CMAKE_PREFIX_PATH`, configure com `-DPS2N_LAUNCHER=ON` e compile `ps2-native`. As bibliotecas e os plugins Qt precisam estar disponíveis ao executável. Importe uma BIOS, escolha seu perfil em **BIOS → Console e NVM** e selecione **Abrir Browser do PS2** ou **Jogar** em um disco. Sem NVM anexada, perfis suportados usam NVM virtual persistente; um dump anexado ausente ou inválido é recusado. Launcher e CLI compartilham o armazenamento do console; `--data-dir` seleciona apenas a biblioteca e as configurações do launcher.
+Para o launcher desktop, indique o Qt 6.4+ em `CMAKE_PREFIX_PATH`, configure com `-DPS2N_LAUNCHER=ON` e compile `ps2-native`. As bibliotecas e os plugins Qt precisam estar disponíveis ao executável. Importe uma BIOS, escolha seu perfil em **BIOS → Console e NVM** e selecione **Abrir Browser do PS2** ou **Jogar** em um disco. Sem NVM anexada, perfis suportados usam NVM virtual persistente; um dump anexado ausente ou inválido é recusado. Launcher e CLI compartilham o armazenamento do console; `--data-dir` seleciona a biblioteca, as configurações e o cache de capas do launcher.
 
 O GitHub Actions compila e testa **Windows x86-64/ARM64, Linux x86-64/ARM64 (incluindo a arquitetura do Steam Deck) e macOS Intel/Apple Silicon**. Compilar nos seis alvos não comprova que os jogos de PS2 funcionam neles.
+
+O launcher busca as capas de PS2 que faltam pelo serial do disco no [xlenore/ps2-covers](https://github.com/xlenore/ps2-covers), sem chave de API. Imagens locais têm prioridade. As capas baixadas ficam em cache de até 64 MiB no diretório de dados do launcher e continuam disponíveis offline; capas ausentes mantêm a arte gerada. As imagens não são distribuídas com o projeto.
 
 ### Ferramentas de desenvolvimento
 
