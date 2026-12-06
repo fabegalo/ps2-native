@@ -2874,6 +2874,17 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "8413168c17aae5f3aded9284171f03b96c9cb4e0fe77cffacc37f4a80c392590"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0215-modload-native-module-start.patch",
+        "sha256": "135297c36fee8e3b4d0865a81eb9e521846a3806dfc096c643ee9077e1f1e565",
+        "base_files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "402039fdba9683a4662eae17c893e3e543155deaf171aefa83832c16746db4ed"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "a62629fb543c56e480a1a1dd495bc7e27b52963435cf1006f9b151b95aad9745"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

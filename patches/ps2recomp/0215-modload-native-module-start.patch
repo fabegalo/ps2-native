@@ -1,0 +1,65 @@
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -45,6 +45,20 @@
+         constexpr uint32_t kCallStackCapacity = (kCallStackLimit - kCallStackBase) / kCallStackSize;
+         constexpr uint64_t kCdvdCompletionCycles = 128u;
+         constexpr uint64_t kSifDmaCompletionCycles = 128u;
++
++        // Original MODLOAD 1.1: ASCII spaces, case-insensitive mc/hd/net/dev, then '0'..':'.
++        bool illegalBootDevice(std::string_view path)
++        {
++            while (!path.empty() && path.front() == ' ') path.remove_prefix(1);
++            for (std::string_view prefix : {"mc", "hd", "net", "dev"}) {
++                if (path.size() <= prefix.size()) continue;
++                bool match = true;
++                for (size_t i = 0; i < prefix.size(); ++i)
++                    match &= (static_cast<unsigned char>(path[i]) | 0x20u) == static_cast<unsigned char>(prefix[i]);
++                if (match && path[prefix.size()] >= '0' && path[prefix.size()] <= ':') return true;
++            }
++            return false;
++        }
+ 
+         uint32_t physicalAddress(uint32_t address)
+         {
+@@ -446,6 +460,32 @@
+                 if (loaded.moduleId < 0 || !imports.findTable("secrman", call.version))
+                     throw std::runtime_error("Original SECRMAN is unavailable or failed to register; prepare the selected console firmware");
+             }
++            if (iequals(call.library, "modload") && (call.ordinal == 7u || call.ordinal == 15u))
++            {
++                if (!a0 || !memory.ownsRamRange(a0, 1u))
++                    throw std::runtime_error("MODLOAD path is outside IOP RAM");
++                const auto limit = kRamSize - physicalAddress(a0);
++                const auto path = memory.readString(a0, limit);
++                if (path.size() == limit) throw std::runtime_error("MODLOAD path is not terminated");
++                const bool illegal = illegalBootDevice(path);
++                if (call.ordinal == 15u) { setV0(illegal ? 1u : 0u); return ImportDisposition::Handled; }
++                // LoadStartModule cannot replace the authenticated KELF path.
++                if (illegal) { setV0(uint32_t(-201)); return ImportDisposition::Handled; }
++                const uint32_t length = cpu.gpr[5], args = cpu.gpr[6], resultAddress = cpu.gpr[7];
++                if ((length && !memory.ownsRamRange(args, length)) ||
++                    (resultAddress && !memory.ownsRamRange(resultAddress, 4u))) {
++                    setV0(uint32_t(-1)); return ImportDisposition::Handled;
++                }
++                std::vector<uint8_t> arguments(length);
++                if (length && !memory.readRam(args, arguments.data(), length)) {
++                    setV0(uint32_t(-1)); return ImportDisposition::Handled;
++                }
++                const auto loaded = loadModule(path, arguments.data(), length);
++                if (loaded.moduleId >= 0 && resultAddress)
++                    memory.write32(resultAddress, static_cast<uint32_t>(loaded.startResult));
++                setV0(static_cast<uint32_t>(loaded.moduleId));
++                return ImportDisposition::Handled;
++            }
+             if (iequals(call.library, "modload") && call.ordinal == 12u)
+             {
+                 secrCardBootCallback = {a0, cpu.gpr[28]};
+@@ -1135,7 +1175,7 @@
+             }
+             const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
+             const uint32_t startResult = callFunction(module.entry, 0u, 0u, 0u, 0u, module.gp,
+-                                                      kMaxCallInstructions, false, &module, rawArguments);
++                                                      kMaxCallInstructions, true, &module, rawArguments);
+             module.resident = startResult == 0u || startResult == 2u;
+             result.moduleId = module.id;
+             result.startResult = static_cast<int32_t>(startResult);

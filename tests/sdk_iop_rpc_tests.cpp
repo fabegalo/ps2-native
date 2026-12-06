@@ -14,6 +14,79 @@
 
 using namespace iop_test;
 
+static void modload_test() {
+    using namespace ps2x::iop::detail;
+    const auto client = [](std::string_view path, unsigned ordinal) {
+        Irx image;
+        constexpr char args[] = "mode=test\0extra=two";
+        require(path.size() < 0x80, "MODLOAD path fixture overflow");
+        image.words(0, {0x27bdffe0, 0xafbf001c, 0x3c040001, 0x34840300,
+            0x24050000u | sizeof(args), 0x3c060001, 0x34c60380,
+            0x3c070001, 0x34e70400, 0x0c004025, 0,
+            0x8fbf001c, 0x27bd0020, 0x03e00008, 0});
+        image.words(0x80, {0x41e00000, 0, 0x101, 0x6c646f6d, 0x0064616f,
+            0x03e00008, 0x24000000u | ordinal, 0});
+        std::memcpy(image.bytes.data() + 0x400, path.data(), path.size());
+        std::memcpy(image.bytes.data() + 0x480, args, sizeof(args));
+        image.words(0x400, {0xfeedface});
+        return image;
+    };
+    // Verified MODLOAD 1.1 classification, including its exact separator range.
+    for (const auto& [path, expected] : std::initializer_list<std::pair<std::string_view, int>>{
+            {"rom0:HDDLOAD", 0}, {"host:module.irx", 0}, {"cdrom0:MODULE;1", 0},
+            {"mc0:/module", 1}, {"  MC1:/module", 1}, {"mc:", 1}, {"mc;", 0},
+            {"mc", 0}, {"hd0:/module", 1}, {"hdd0:/module", 0},
+            {"NET9:/module", 1}, {"Dev:/module", 1}, {"devx:", 0}, {"\tmc0:", 0}, {"", 0}}) {
+        Host host;
+        IopEmulator iop(host);
+        client(path, 15).install(host);
+        require(iop.loadModuleBuffer(0x1000, nullptr, 0).startResult == expected,
+                "MODLOAD changed original boot-device classification");
+    }
+    struct ModuleHost : Host {
+        unsigned opens = 0;
+        uint64_t openHostFile(std::string_view path) override {
+            ++opens;
+            return path == "rom0:CHILD" ? Host::openHostFile(path) : 0;
+        }
+    };
+    Irx child(0x20000);
+    child.words(0, {0x3c030002, 0xac640300, 0x8ca20004, 0,
+        0x90420000, 0, 0xac620304, 0x24020001, 0x03e00008, 0});
+    for (const auto& [path, start] : std::initializer_list<std::pair<std::string_view, unsigned>>{
+            {"rom0:CHILD", 0}, {"rom0:CHILD", 1}, {"rom0:CHILD", 2},
+            {"rom0:MISSING", 0}, {"mc0:/CHILD", 0}}) {
+        ModuleHost host;
+        child.words(0x1c, {0x24020000u | start});
+        host.file = child.bytes;
+        IopEmulator iop(host);
+        client(path, 7).install(host);
+        const auto loaded = iop.loadModuleBuffer(0x1000, nullptr, 0);
+        uint32_t result = 0;
+        require(iop.readMemory(0x10400, &result, sizeof(result)), "Cannot read MODLOAD result");
+        if (std::string_view(path) == "rom0:CHILD") {
+            uint32_t args[2]{};
+            require(loaded.startResult == 2 && result == start && iop.loadedModuleCount() == 2 &&
+                    iop.readMemory(0x20300, args, sizeof(args)) && args[0] == 3 && args[1] == 'm',
+                    "MODLOAD lost real module ID, start return, arguments or caller context");
+        } else {
+            require(loaded.startResult == (std::string_view(path).starts_with("mc") ? -201 : -1) &&
+                    result == 0xfeedface && iop.loadedModuleCount() == 1 &&
+                    host.opens == (std::string_view(path).starts_with("mc") ? 0u : 1u),
+                    "MODLOAD acknowledged a missing/illegal module or changed its result buffer");
+        }
+    }
+    ModuleHost host;
+    child.words(0, {0x0000000d}); // initializer raises an exception instead of returning
+    host.file = child.bytes;
+    IopEmulator iop(host);
+    client("rom0:CHILD", 7).install(host);
+    bool rejected = false;
+    try { (void)iop.loadModuleBuffer(0x1000, nullptr, 0); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "MODLOAD acknowledged an initializer that did not return");
+}
+
 static void vblank_callback_test() {
     using namespace ps2x::iop::detail;
     IopMemory memory;
@@ -552,6 +625,7 @@ static void resident_loadfile_test() {
 
 int main() {
     try {
+        modload_test();
         vblank_callback_test();
         duplicate_library_test();
         duplicate_rpc_test();
