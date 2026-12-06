@@ -99,12 +99,13 @@ void require(bool ok, const char *message) {
 
 void vif_worker_policy_test(bool expectedWorker) {
     const uint64_t packet[]{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
-    bool submitted = false, onWorker = false;
+    bool submitted = false, onWorker = false, eeCompleted = false;
     GifArbiter arbiter([&](const uint8_t* data, uint32_t bytes) {
         require(bytes == sizeof packet && !std::memcmp(data, packet, bytes),
                 "VIF worker policy changed the GIF packet");
         submitted = true;
         onWorker = ps2vif1worker::onWorkerThread();
+        ps2vif1worker::runOnEe([&] { eeCompleted = true; });
     });
     PS2Memory memory;
     require(memory.initialize(), "VIF worker policy memory initialization");
@@ -118,6 +119,16 @@ void vif_worker_policy_test(bool expectedWorker) {
     require(submitted && onWorker == expectedWorker, "VIF worker policy selected the wrong execution thread");
     require(!(memory.readIORegister(0x1000A000) & 0x100u) &&
             (memory.readIORegister(0x1000E010) & 4u), "VIF worker policy lost DMA completion");
+    submitted = eeCompleted = false;
+    memory.writeIORegister(0x1000A010, 0x4000);
+    memory.writeIORegister(0x1000A020, 2);
+    memory.writeIORegister(0x1000A000, 0x101);
+    memory.processPendingTransfers();
+    ps2vif1worker::shutdown(memory);
+    require(submitted && eeCompleted && onWorker == expectedWorker &&
+            !(memory.readIORegister(0x1000A000) & 0x100u),
+            "VIF shutdown lost queued GPU work, EE callbacks or DMA completion");
+    ps2vif1worker::shutdown(memory);
 }
 
 void vif_stream_test() {

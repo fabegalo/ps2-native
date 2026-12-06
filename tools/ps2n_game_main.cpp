@@ -17,6 +17,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "Kernel/Syscalls/Helpers/State.h"
 #include "Kernel/Stubs/MemoryCard.h"
+#include "Kernel/Stubs/Ps2CardImage.h"
 #include "Kernel/Stubs/Pad.h"
 #include "ps2native/bios.hpp"
 #include "ps2native/io.hpp"
@@ -406,8 +407,8 @@ int run_game(int argc, char** argv) {
         std::optional<ps2native::BrowserFirmware> sourceFirmware;
         if (browser || gameFirmware) {
             const auto biosArgs = argv + (gameFirmware ? 1 : 0);
-            sourceFirmware.emplace(ps2native::load_browser_firmware(ps2native::read_file(path(biosArgs[3])), biosArgs[5],
-                ps2native::read_file(path(biosArgs[6])), {std::string(biosArgs[4])}, {std::string(biosArgs[7])}));
+            sourceFirmware.emplace(ps2native::load_browser_firmware_files(path(biosArgs[3]), biosArgs[5],
+                path(biosArgs[6]), {std::string(biosArgs[4])}, {std::string(biosArgs[7])}));
             const auto& firmware = *sourceFirmware;
             if (browser && ps2native::sha256_file(elf) != ps2native::sha256_hex(firmware.program.bytes))
                 throw std::runtime_error("OSDSYS executable does not belong to the selected ROM0");
@@ -446,16 +447,31 @@ int run_game(int argc, char** argv) {
             ps2native::create_directories(vu1);
             pcsx2vu1::aot::setRecordPath(ps2native::path_utf8(vu1 / "recorded.txt").c_str());
         }
+        std::unique_ptr<ps2native::PersistentNvm> persistentNvm;
         PCSX2Audio audio;
         PS2Runtime runtime;
         PS2HostDevices devices{&audio};
-        if (sourceFirmware) { // the user's validated NVM backs the MECHACON S-commands
+        if (sourceFirmware) {
             const auto& nvm = sourceFirmware->nvm;
-            devices.nvm.bytes = nvm.bytes.data();
-            devices.nvm.size = nvm.bytes.size();
             const auto& layout = ps2native::nvm_layout_info(nvm.layout);
             const auto* hardware = ps2native::find_console_hardware(sourceFirmware->console_profile);
             if (!hardware || !hardware->mechacon) throw std::runtime_error("Console profile has no MECHACON version");
+            std::array<uint8_t, 10> identity{};
+            if (nvm.virtualized) ps2card::Image::secureRandom(identity);
+            persistentNvm = std::make_unique<ps2native::PersistentNvm>(stateRoot, sourceFirmware->bios.sha256,
+                *hardware, nvm, identity);
+            devices.nvm.bytes = persistentNvm->bytes().data();
+            devices.nvm.size = persistentNvm->bytes().size();
+            devices.nvm.writeOwner = persistentNvm.get();
+            devices.nvm.write = [](void* owner, size_t offset, const uint8_t* data, size_t size) {
+                try { return static_cast<ps2native::PersistentNvm*>(owner)->write(offset, {data, size}); }
+                catch (const std::exception& error) {
+                    std::cerr << "[nvm] persistence failed: " << error.what() << '\n';
+                    return false;
+                }
+            };
+            std::cerr << "[nvm] source=" << (nvm.virtualized ? "virtual" : "imported")
+                      << " state=" << ps2native::path_utf8(persistentNvm->path()) << '\n';
             std::copy(hardware->mechacon->version.begin(), hardware->mechacon->version.end(), devices.nvm.version.begin());
             devices.nvm.modelName = layout.model_name;
             devices.nvm.ilinkId = layout.ilink_id;

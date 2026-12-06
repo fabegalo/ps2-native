@@ -1,8 +1,7 @@
 #pragma once
 // MECHACON NVM: the EEPROM the MECHACON keeps for each console (configuration
 // blocks, model name, i.LINK and console IDs). It differs per unit, so it is
-// user data: loaded from a dump of the user's own console, never bundled,
-// generated or defaulted.
+// user data: an imported dump or an explicitly selected virtual EEPROM.
 //
 // Image format: 1024 bytes, the 512 16-bit words sceCdReadNVM addresses
 // (0..511), each little-endian, as PS2Ident's DumpMECHACON_EEPROM writes them
@@ -22,6 +21,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <filesystem>
+#include <memory>
 
 namespace ps2native {
 inline constexpr std::size_t kNvmBytes = 1024;
@@ -49,6 +50,7 @@ struct NvmImage {
     std::string sha256;
     NvmLayout layout{NvmLayout::Dragon};
     std::string model_name;
+    bool virtualized = false;
     // Per configuration area, per block: byte 15 matches the sum of 0..14.
     std::array<std::vector<bool>, kNvmConfigAreas> config_checksum_ok;
 
@@ -67,4 +69,24 @@ struct NvmLoadOptions {
 // (PS2Ident database values). Throws std::runtime_error naming the mismatch.
 [[nodiscard]] NvmImage load_nvm_image(std::span<const std::uint8_t> bytes, const ConsoleHardware& hardware,
                                       const NvmLoadOptions& options = {});
+
+inline constexpr std::string_view kVirtualNvmArgument = "--virtual-nvm";
+[[nodiscard]] NvmImage create_virtual_nvm(const ConsoleHardware& hardware);
+
+// One writable EEPROM per ROM/profile/source identity; imported inputs stay read-only.
+class PersistentNvm {
+public:
+    PersistentNvm(const std::filesystem::path& state_root, std::string_view rom_sha256,
+                  const ConsoleHardware& hardware, const NvmImage& seed,
+                  std::span<const std::uint8_t> fresh_identity = {});
+    ~PersistentNvm();
+    [[nodiscard]] std::span<const std::uint8_t> bytes() const noexcept { return bytes_; }
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+    bool write(std::size_t offset, std::span<const std::uint8_t> data);
+private:
+    struct Lease;
+    std::unique_ptr<Lease> lease_;
+    std::filesystem::path path_;
+    std::vector<std::uint8_t> bytes_;
+};
 } // namespace ps2native

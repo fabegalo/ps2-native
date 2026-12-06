@@ -142,6 +142,19 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     cases = table(independent)
     assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
                for pc in (0x200080, 0x200090)), 'Switch with an independent delay slot left its cases untranslated'
+    # A guest load into an unrelated register also leaves the bounded index intact.
+    loaded = independent.copy()
+    loaded[2] = 0x8cca0000  # lw t2,0(a2)
+    cases = table(loaded)
+    assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+               for pc in (0x200080, 0x200090)), 'Independent guard load left switch cases untranslated'
+    code = b'\n'.join(value[0] for name, value in cases.items() if name.endswith('_0x200000.cpp'))
+    assert b'SET_GPR_S32(ctx, 10, (int32_t)READ32(' in code, 'Switch discovery removed the guest guard load'
+    for register in (2, 3, 4):
+        bad = loaded.copy()
+        bad[2] = 0x8cc00000 | (register << 16)
+        cases = table(bad)
+        assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Guard load clobbering a switch register was accepted'
     bad = independent.copy()
     bad[2] = 0x00a0202d  # The delay slot overwrites the switch index.
     cases = table(bad)
@@ -206,6 +219,33 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     bad[65] = 0x200091
     cases = table(bad)
     assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Invalid hoisted table was partially accepted'
+    # A saved register can retain the table high half across calls. The low half
+    # may overwrite the original index after it has already been scaled.
+    hoisted_base = switch.copy()
+    hoisted_base[:14] = [0x3c110020, 0x0c08001c, 0, 0x0c08001c, 0,
+                        0x2c620002, 0x50400011, 0x3c10001f, 0x00031080,
+                        0x26230100, 0x00431021, 0x8c440000, 0x00800008, 0]
+    hoisted_base[28:30] = [0x03e00008, 0]
+    for guard in (0x50400011, 0x10400011):
+        candidate = hoisted_base.copy()
+        candidate[6] = guard
+        cases = table(candidate)
+        assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+                   for pc in (0x200080, 0x200090)), 'Hoisted table base left switch cases untranslated'
+    for clobber in (0x24110000, 0x3c110021):
+        bad = hoisted_base.copy()
+        bad[2] = clobber
+        cases = table(bad)
+        assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Changed table base retained an earlier LUI'
+    bad = hoisted_base.copy()
+    bad[0], bad[9] = 0x3c090020, 0x25230100
+    cases = table(bad)
+    assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Caller-saved table base survived a call'
+    for at, word in ((5, 0x2c630002), (7, 0x3c03001f), (8, 0x000310c0), (65, 0x200091)):
+        bad = hoisted_base.copy()
+        bad[at] = word
+        cases = table(bad)
+        assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Unproven hoisted table was accepted'
     # Raw callback builders need the same address-taken discovery as ELF input.
     callbacks = [0x74000000] * 70
     callbacks[:5] = [0x3c080020, 0x25090080, 0xac890000, 0x03e00008, 0]

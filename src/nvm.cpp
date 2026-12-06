@@ -1,12 +1,25 @@
 #include "ps2native/nvm.hpp"
 
 #include "ps2native/sha256.hpp"
+#include "ps2native/io.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <cerrno>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace ps2native {
 namespace {
@@ -103,5 +116,98 @@ NvmImage load_nvm_image(std::span<const std::uint8_t> bytes, const ConsoleHardwa
             image.config_checksum_ok[area].push_back(sum == block.back());
         }
     return image;
+}
+NvmImage create_virtual_nvm(const ConsoleHardware& hardware) {
+    if (!hardware.mechacon || hardware.romver.size() != 14 || hardware.mechacon->layout != NvmLayout::Dragon)
+        throw std::runtime_error("Virtual NVM needs a verified console profile and EEPROM layout");
+    // Regional EEPROM records and language bytes: pinned PCSX2 CDVD_internal.h.
+    std::string_view region;
+    switch (hardware.romver[4]) {
+        case 'J': region = "JJjpnJJ"; break;
+        case 'A': region = "AAengAU"; break;
+        case 'E': region = "EEengEE"; break;
+        case 'H': region = "HHengJA"; break;
+        case 'C': region = "CCschJC"; break;
+        default: throw std::runtime_error("Virtual NVM regional defaults are not verified for this profile");
+    }
+    const auto& layout = nvm_layout_info(hardware.mechacon->layout);
+    std::vector<std::uint8_t> bytes(kNvmBytes);
+    if (hardware.model.size() >= 16) throw std::runtime_error("Virtual NVM model name exceeds its field");
+    std::copy(hardware.model.begin(), hardware.model.end(), bytes.begin() + layout.model_name);
+    std::copy(hardware.mechacon->model_id.begin(), hardware.mechacon->model_id.end(), bytes.begin() + layout.ilink_id + 1);
+    std::copy(hardware.mechacon->con_model_id.begin(), hardware.mechacon->con_model_id.end(), bytes.begin() + layout.console_id);
+    if (hardware.romver.substr(0, 4) >= "0200")
+        std::copy(region.begin(), region.end(), bytes.begin() + layout.region_parameters);
+    const auto config = layout.config[1].offset + 16;
+    const bool japanese = hardware.romver[4] == 'J', chinese = hardware.romver[4] == 'C';
+    bytes[config] = japanese ? 0x20 : 0x30;
+    bytes[config + 1] = japanese ? 0x20 : chinese ? 0x2b : 0x21;
+    bytes[config + 5] = 0x70;
+    bytes[config + 15] = japanese ? 0x30 : chinese ? 0x4b : 0x41;
+    auto image = load_nvm_image(bytes, hardware);
+    image.virtualized = true;
+    return image;
+}
+
+struct PersistentNvm::Lease {
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit Lease(const std::filesystem::path& path) {
+        handle = CreateFileW(native_io_path(path).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Console NVM is already in use or inaccessible");
+    }
+    ~Lease() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+#else
+    int handle = -1;
+    explicit Lease(const std::filesystem::path& path) {
+        handle = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (handle < 0) throw std::system_error(errno, std::generic_category(), "Cannot open console NVM lease");
+        if (flock(handle, LOCK_EX | LOCK_NB) != 0) {
+            const int error = errno;
+            ::close(handle); handle = -1;
+            throw std::system_error(error, std::generic_category(), "Console NVM is already in use or inaccessible");
+        }
+    }
+    ~Lease() { if (handle >= 0) ::close(handle); }
+#endif
+};
+
+PersistentNvm::PersistentNvm(const std::filesystem::path& root, std::string_view rom,
+                           const ConsoleHardware& hardware, const NvmImage& seed,
+                           std::span<const std::uint8_t> identity) {
+    if (rom.size() != 64 || !std::all_of(rom.begin(), rom.end(), [](unsigned char c) { return std::isxdigit(c); }))
+        throw std::runtime_error("Persistent NVM needs a ROM0 SHA-256 identity");
+    (void)load_nvm_image(seed.bytes, hardware, {seed.sha256});
+    const std::string key = "ps2n-nvm-v1\n" + std::string(rom) + "\n" + std::string(hardware.model) + ":" +
+        std::string(hardware.mainboard) + "\n" + (seed.virtualized ? "virtual-v1" : seed.sha256);
+    const auto digest = sha256_hex({reinterpret_cast<const std::uint8_t*>(key.data()), key.size()});
+    path_ = root / "nvm" / (digest + ".nvm");
+    ps2native::create_directories(path_.parent_path());
+    auto lock = path_; lock += ".lock";
+    lease_ = std::make_unique<Lease>(lock);
+    const bool existing = file_exists(path_);
+    bytes_ = existing ? read_file(path_) : seed.bytes;
+    if (!existing && seed.virtualized) {
+        if (identity.size() != 10) throw std::runtime_error("A new virtual console requires ten host identity bytes");
+        const auto& layout = nvm_layout_info(hardware.mechacon->layout);
+        std::copy_n(identity.begin(), 4, bytes_.begin() + layout.ilink_id + 4);
+        std::copy_n(identity.begin() + 4, 6, bytes_.begin() + layout.console_id + 2);
+    }
+    (void)load_nvm_image(bytes_, hardware);
+    if (!existing) write_file_atomically(path_, bytes_);
+}
+
+PersistentNvm::~PersistentNvm() = default;
+
+bool PersistentNvm::write(std::size_t offset, std::span<const std::uint8_t> data) {
+    if (offset > bytes_.size() || data.size() > bytes_.size() - offset) return false;
+    auto candidate = bytes_;
+    std::copy(data.begin(), data.end(), candidate.begin() + offset);
+    write_file_atomically(path_, candidate);
+    // The device borrows this allocation; preserve its address after every write.
+    std::copy(candidate.begin(), candidate.end(), bytes_.begin());
+    return true;
 }
 } // namespace ps2native

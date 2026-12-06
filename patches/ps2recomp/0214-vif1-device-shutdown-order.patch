@@ -1,0 +1,37 @@
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -56,6 +56,8 @@
+     bool onWorkerThread();
+     // Waits for the thread, runs the EE work it queued and completes the VIF1 DMA. No-op on the worker.
+     void sync(PS2Memory &memory);
++    // After the EE executor joins: drain callbacks and join VIF1 before devices are destroyed.
++    void shutdown(PS2Memory &memory);
+     // Same, only when the thread is already idle. True when it completed a transfer.
+     bool poll(PS2Memory &memory);
+     // Runs fn on the EE thread, in order with the worker's GIF output (now when not on the worker).
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -611,6 +611,13 @@
+             }
+         }
+         applyVif1Worker(*worker, memory);
++    }
++
++    void shutdown(PS2Memory &memory)
++    {
++        try { sync(memory); }
++        catch (...) { stopVif1Worker(memory); throw; }
++        stopVif1Worker(memory);
+     }
+ 
+     bool poll(PS2Memory &memory)
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -645,6 +645,7 @@
+     try
+     {
+         requestStop();
++        ps2vif1worker::shutdown(m_memory);
+         ps2vif1worker::setIdleNotify(m_memory, nullptr);
+         m_memory.transferState()->iop = nullptr;
+         m_memory.transferState()->gs = nullptr;

@@ -1,0 +1,21 @@
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2680,7 +2680,7 @@
+         R5900Decoder decoder;
+         // A bounds-checked switch: SLTIU/BEQZ/LUI/SLL/ADDIU/ADDU/LW/JR. The branch delay slot
+         // either constructs the table base or (independentDelay) is an unrelated ALU instruction
+-        // that runs on both paths and writes none of the switch registers.
++        // or LW that runs on both paths and writes none of the switch registers.
+         const auto matchWordTable = [&](uint32_t pc, bool independentDelay, bool hoistedShift = false) {
+             const uint32_t span = hoistedShift ? 24u : independentDelay ? 32u : 28u;
+             if (pc < base + span) return;
+@@ -2759,7 +2759,8 @@
+                 } else if (delay.opcode == OPCODE_ADDIU || delay.opcode == OPCODE_DADDIU ||
+                            delay.opcode == OPCODE_ANDI || delay.opcode == OPCODE_ORI ||
+                            delay.opcode == OPCODE_XORI || delay.opcode == OPCODE_LUI ||
+-                           delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU) {
++                           delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU ||
++                           delay.opcode == OPCODE_LW) {
+                     written = delay.rt;
+                 } else if ((delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD) && delay.rs == GPR_SP) {
+                     // A stack spill changes memory, but leaves the bound and table registers intact.

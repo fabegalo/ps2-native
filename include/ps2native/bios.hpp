@@ -65,6 +65,10 @@ struct BrowserFirmware {
 [[nodiscard]] BrowserFirmware load_browser_firmware(std::span<const std::uint8_t> rom0,
     std::string_view console_profile, std::span<const std::uint8_t> nvm,
     const BiosLoadOptions& bios_options = {}, const NvmLoadOptions& nvm_options = {});
+// --virtual-nvm explicitly selects a virtual seed; every other source is an original dump.
+[[nodiscard]] BrowserFirmware load_browser_firmware_files(const std::filesystem::path& rom0,
+    std::string_view console_profile, const std::filesystem::path& nvm,
+    const BiosLoadOptions& bios_options = {}, const NvmLoadOptions& nvm_options = {});
 
 // Read-only IOP reboot container; metadata does not imply execution of its IRX files.
 struct IopRebootImage {

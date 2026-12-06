@@ -46,6 +46,12 @@ constexpr std::array kProfiles{
                     "EE 4.3 / GS 1.14 board; 0x4322 read on two SCPH-90001 (EE 4.3, GS 1.14 with ROMVER "
                     "0220AC20060905, and GS 1.15)", 0x30u, "PS2Ident database entry of this model and ROMVER",
                     MechaconInfo{{0x04u, 6u, 12u, 0u}, {0x79u, 0xD4u, 0x20u}, {0x78u, 0xD4u}, NvmLayout::Dragon}, std::uint8_t{0x31}},
+    // PS2Ident.db 4b84d1882b47fbcdcff7d34ef36e9e726512b2e2, mainboard record 40.
+    // Its SPEED data is absent; D_ENABLER was not recorded. Neither is inferred here.
+    ConsoleHardware{"SCPH-50009", "GH-023", "0190CC20030623", std::nullopt, ProfileEvidence::Unknown,
+                    "D_ENABLER not measured for this board", 0x22u, "PS2Ident database record 40",
+                    MechaconInfo{{0x06u, 5u, 4u, 0u}, {0x16u, 0xD4u, 0x20u}, {0x15u, 0xD4u}, NvmLayout::Dragon},
+                    std::uint8_t{0x31}, std::uint16_t{0xFFFF}, std::array<std::uint8_t,2>{0x1B,0x55}},
 };
 } // namespace
 

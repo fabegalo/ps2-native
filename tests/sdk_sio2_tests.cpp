@@ -84,9 +84,19 @@ public:
     void log(LogLevel, std::string_view) override {}
     // Console NVM: empty until a test selects one (S-commands must then refuse to read it).
     std::vector<uint8_t> nvm;
+    bool writableNvm = false, failNvmWrite = false;
     bool mechaconNvm(ps2x::iop::IopMechaconNvm& view) const override {
         if (nvm.empty()) return false;
         view = {nvm.data(), nvm.size(), {0x270, 0x2b0, 0x200}, {4, 2, 7}, {2, 6, 2, 0}, 0x1a0, 0x1e0, 0x1f0};
+        if (writableNvm) {
+            view.writeOwner = const_cast<PadHost*>(this);
+            view.write = [](void* owner, size_t offset, const uint8_t* data, size_t size) {
+                auto& host = *static_cast<PadHost*>(owner);
+                if (host.failNvmWrite || offset > host.nvm.size() || size > host.nvm.size() - offset) return false;
+                std::copy_n(data, size, host.nvm.begin() + offset);
+                return true;
+            };
+        }
         return true;
     }
 };
@@ -245,6 +255,30 @@ int main() try {
         }
         require(scmd(0x43, {}, 1) == std::vector<uint8_t>({0}) && scmd(0x41, {}, 16)[0] == 0x80,
                 "sceCdReadConfig read after sceCdCloseConfig");
+        rejects([&] { scmd(0x0b, {0,1,0x12,0x34}, 1); });
+        romHost.writableNvm = true;
+        require(scmd(0x0b, {0,1,0x12,0x34}, 1) == std::vector<uint8_t>({0}) &&
+                scmd(0x0a, {0,1}, 3) == std::vector<uint8_t>({0,0x12,0x34}),
+                "EEPROM write/read changed byte order or returned stale data");
+        const auto beforeWrite = romHost.nvm;
+        require(scmd(0x0b, {2,0,1,2}, 1) == std::vector<uint8_t>({0xff}) && romHost.nvm == beforeWrite,
+                "Out-of-bounds EEPROM write modified state");
+        romHost.failNvmWrite = true;
+        require(scmd(0x0b, {0,1,0xaa,0xbb}, 1) == std::vector<uint8_t>({0x80}) && romHost.nvm == beforeWrite,
+                "Failed EEPROM persistence acknowledged success or changed reads");
+        romHost.failNvmWrite = false;
+        const std::vector<uint8_t> config(16,0x35), second(16,0x67);
+        require(scmd(0x40, {1,1,2}, 1) == std::vector<uint8_t>({0}) && scmd(0x41, {}, 16)[0] == 0x80,
+                "OpenConfig write mode allowed a read");
+        require(scmd(0x42, config, 1) == std::vector<uint8_t>({0}) &&
+                scmd(0x42, second, 1) == std::vector<uint8_t>({0}) &&
+                scmd(0x42, config, 1) == std::vector<uint8_t>({1}),
+                "Config writes lost their order or crossed the requested session");
+        scmd(0x43, {}, 1); scmd(0x40, {0,1,2}, 1);
+        require(scmd(0x41, {}, 16) == config && scmd(0x41, {}, 16) == second,
+                "Config session reopened with stale EEPROM data");
+        scmd(0x43, {}, 1);
+        require(scmd(0x42, config, 1) == std::vector<uint8_t>({1}), "Config write succeeded after close");
     }
     require(packet(memory,{0x81,0x11,0,0})==std::vector<uint8_t>({0,0,0x2b,0x55}),"Memory-card probe response differs");
     // mcman probes PS1 after a failed first PS2 probe; a PS2 card must not answer it (no 0x5a).

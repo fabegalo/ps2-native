@@ -207,6 +207,7 @@ public:
     }
     ~ParallelBackend() override {
         stopCapture("session ended before two frames completed");
+        gpu_.flush();
         device_.wait_idle();
         try {
             std::vector<uint8_t> cache(device_.get_pipeline_cache_size());

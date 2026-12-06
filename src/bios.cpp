@@ -3,6 +3,7 @@
 namespace { constexpr std::size_t kBiosRomBytes = 4u * 1024u * 1024u; }
 #include "ps2native/sha256.hpp"
 #include "ps2native/console.hpp"
+#include "ps2native/io.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -248,6 +249,16 @@ BrowserFirmware load_browser_firmware(std::span<const std::uint8_t> rom0,
     auto program = parse_ee_elf(rom0.subspan(osdsys->offset, osdsys->size));
     auto unpacked = unpack_ee_payload(program);
     return {std::move(bios), std::move(state), std::move(program), std::string(console_profile), std::move(unpacked)};
+}
+BrowserFirmware load_browser_firmware_files(const std::filesystem::path& rom0, std::string_view profile,
+    const std::filesystem::path& nvm, const BiosLoadOptions& bios_options, const NvmLoadOptions& nvm_options) {
+    const bool virtualized = path_utf8(nvm) == kVirtualNvmArgument;
+    const auto* hardware = find_console_hardware(profile);
+    if (virtualized && !hardware) throw std::runtime_error("Virtual NVM console profile is unknown or ambiguous");
+    const auto bytes = virtualized ? create_virtual_nvm(*hardware).bytes : read_file(nvm);
+    auto firmware = load_browser_firmware(read_file(rom0), profile, bytes, bios_options, nvm_options);
+    firmware.nvm.virtualized = virtualized;
+    return firmware;
 }
 const BiosModule* IopRebootImage::find(std::string_view name) const noexcept {
     const auto it=std::find_if(modules.begin(),modules.end(),[&](const auto& module){return module.name==name;});

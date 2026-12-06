@@ -1,0 +1,84 @@
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -54,7 +54,7 @@
+         std::array<uint32_t, 5> arguments{};
+     };
+ 
+-    // The user's own MECHACON NVM dump (512 little-endian words), where its OpenConfig
++    // The console's selected MECHACON EEPROM (512 little-endian words), where its OpenConfig
+     // areas 0-2 sit for this MECHACON generation, and the console model's MECHACON version
+     // (region, major, minor, system type); the SDK never supplies or defaults them.
+     struct IopMechaconNvm
+@@ -65,6 +65,8 @@
+         std::array<uint8_t, 3> configBlocks{};
+         std::array<uint8_t, 4> version{};
+         uint16_t modelName = 0, ilinkId = 0, consoleId = 0; // NVM byte offsets (16, 8, 8 bytes)
++        void* writeOwner = nullptr;
++        bool (*write)(void*, size_t, const uint8_t*, size_t) = nullptr; // persists before acknowledging
+     };
+ 
+     class IopHost
+--- a/ps2xIOP/src/emulator/core/iop_magicgate.h
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
+@@ -30,7 +30,7 @@
+         unsigned port=0,phase=0;
+         bool authenticated=false;
+     } m_mecha;
+-    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; } m_config; // OpenConfig session
++    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; bool writing=false; } m_config; // OpenConfig session
+     std::array<Card,2> m_cards{};
+     Card& identity(IopHost& host,unsigned port);
+ };
+--- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+@@ -145,8 +145,8 @@
+         break;
+     }
+     // NVM-backed S-commands (PCSX2 CDVD.cpp cdvdReadNVM/cdvdReadConfig, ps2sdk cdvdman).
+-    if(command==0x03 || command==0x0a || command==0x12 || command==0x17 ||
+-       command==0x40 || command==0x41 || command==0x43) {
++    if(command==0x03 || command==0x0a || command==0x0b || command==0x12 || command==0x17 ||
++       command==0x40 || command==0x41 || command==0x42 || command==0x43) {
+         IopMechaconNvm nvm;
+         if(!host.mechaconNvm(nvm) || nvm.size<1024)
+             throw std::runtime_error("CDVD S-command needs the console's MECHACON NVM, which was not provided");
+@@ -173,16 +173,35 @@
+             if(word>=512) {output={0xff};return true;}
+             output={0,nvm.bytes[word*2+1],nvm.bytes[word*2]};return true;
+         }
+-        if(command==0x40) { // sceCdOpenConfig (3:1): mode (0 read), area, block count
++        if(command==0x0b) { // sceCdWriteNVM (4:1): address and value arrive high byte first.
++            if(input.size()!=4)return fail();
++            const unsigned word=(unsigned(input[0])<<8)|input[1];
++            if(word>=512) {output={0xff};return true;}
++            if(!nvm.write)return false;
++            const uint8_t bytes[]{input[3],input[2]};
++            if(!nvm.write(nvm.writeOwner,word*2,bytes,2))return fail();
++            return true;
++        }
++        if(command==0x42) { // sceCdWriteConfig (16:1): commit one block through the same EEPROM.
++            if(input.size()!=16)return fail();
++            if(!c.open || !c.writing || c.index>=c.blocks) {output={1};return true;}
++            if(c.index>=nvm.configBlocks[c.area])return true;
++            if(!nvm.write)return false;
++            const size_t offset=size_t(nvm.configOffset[c.area])+size_t(c.index)*16u;
++            if(offset>nvm.size || 16u>nvm.size-offset)throw std::runtime_error("MECHACON NVM write exceeds the image");
++            if(!nvm.write(nvm.writeOwner,offset,input.data(),input.size()))return fail();
++            ++c.index;return true;
++        }
++        if(command==0x40) { // sceCdOpenConfig (3:1): mode (0 read, 1 write), area, block count
+             if(input.size()!=3 || input[1]>2)return fail();
+-            if(input[0]!=0)return false; // writing needs NVM persistence, not modelled yet
+-            c={true,input[1],input[2],0};return true;
++            if(input[0]>1 || (input[0]==1 && !nvm.write))return false;
++            c={true,input[1],input[2],0,input[0]==1};return true;
+         }
+         if(command==0x43) { if(!input.empty())return fail(); c={};return true; } // sceCdCloseConfig (0:1)
+         // sceCdReadConfig (0:16): the next 16-byte block; past the session or area it reads zero.
+         if(!input.empty())return fail();
+         output.assign(16,0);
+-        if(!c.open) {output[0]=0x80;return true;}
++        if(!c.open || c.writing) {output[0]=0x80;return true;}
+         if(c.index>=c.blocks || c.index>=nvm.configBlocks[c.area])return true;
+         const size_t offset=size_t(nvm.configOffset[c.area])+size_t(c.index++)*16u;
+         if(offset+16u>nvm.size)throw std::runtime_error("MECHACON NVM configuration area exceeds the NVM image");

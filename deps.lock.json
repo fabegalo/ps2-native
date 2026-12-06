@@ -2825,6 +2825,55 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "a8083f3076a50eec8dc20fa128494a44a0ecfa4d0d40ccc3961dda75d5ff49c2",
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "faee034c876beaeabf3353c3400d098f37d6b70b7001ef650a6bc5bdca565a75"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0211-mechacon-persistent-eeprom.patch",
+        "sha256": "bd7d7530439b7ad8676c098487179d8ba857f6c522f48cdd8aa5b89ce6d48ad9",
+        "base_files": {
+          "ps2xIOP/include/ps2x/iop/iop_host.h": "3cc8b91109c0f47a3f648fa6947f3907f402c3946c3e19d581a941fe5b78668a",
+          "ps2xIOP/src/emulator/core/iop_magicgate.h": "63a6c042fed1298024474c962158bafcf76e8b43275c7bf97aadd25d1201b806",
+          "ps2xIOP/src/emulator/core/iop_magicgate.cpp": "aa7804db9c5c3b587a15e02e11b60562b2fc7b8d814ae3d38fbf433fc7c039d8"
+        },
+        "files": {
+          "ps2xIOP/include/ps2x/iop/iop_host.h": "ac8ac0d83bfbed18bad057e3c6d480aaae56e3c5c276e410e500a305182d902d",
+          "ps2xIOP/src/emulator/core/iop_magicgate.h": "d59ae42879811159de96209d7f062f6a4a4e1506401a742d840d806f1a78cd6c",
+          "ps2xIOP/src/emulator/core/iop_magicgate.cpp": "b410fdcf18b9b1934cfbe18a880ac4a269b81a79ef5eee6a96348b0253eb074b"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0212-raw-switch-independent-load.patch",
+        "sha256": "1968708373abaf1cd5ddcb1250be621d98263a42be4e488e05d10b682f819847",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "ac45d233f1b4c2f821ba6b317ae3589e9119e0fba412eeb7f0d6f72fee6ccedb"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "163d105260572fd6c27b69aea80850d446cd0452448ef921de9290369b02124a"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0213-raw-switch-hoisted-base.patch",
+        "sha256": "1f131182a2c1aa882896e58cae9a2d3a4157be31a16f5adb03ef32fb23003cf3",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "163d105260572fd6c27b69aea80850d446cd0452448ef921de9290369b02124a"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "dc71f6c23d645f274232caab0fc6525319e5ec26526b14ad1afbadbe94799249"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0214-vif1-device-shutdown-order.patch",
+        "sha256": "827e70b49bf872911204276f452aea6a892e570e6952452f5ae3edfe57629e86",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "faee034c876beaeabf3353c3400d098f37d6b70b7001ef650a6bc5bdca565a75",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "a8083f3076a50eec8dc20fa128494a44a0ecfa4d0d40ccc3961dda75d5ff49c2",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "acbe8a3ce2c775e86334a5f54ad1931a915fbebc5bfa056a252451bbc5b5983d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "ded54cc455244c3635e3080e0347ba3ad905e948e3721dcf7a049e3f5e716f33",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "2e05d37b3118d81f522e0b22421c3d4ebed673123a2ab5010dabad413daace06",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "8413168c17aae5f3aded9284171f03b96c9cb4e0fe77cffacc37f4a80c392590"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -162,11 +162,11 @@ void append_resident_iop_modules(std::string& metadata, const BiosImage& bios) {
 }
 
 void select_console_firmware(const fs::path& rom0, const std::string& profile, const fs::path& nvm) {
-    const auto firmware = load_browser_firmware(read_file(rom0), profile, read_file(nvm));
+    const auto firmware = load_browser_firmware_files(rom0, profile, nvm);
     Game game;
     game.rom0 = path_utf8(fs::absolute(rom0)); game.rom0_sha256 = firmware.bios.sha256;
     game.console_profile = profile;
-    game.nvm = path_utf8(fs::absolute(nvm)); game.nvm_sha256 = firmware.nvm.sha256;
+    game.nvm = path_utf8(nvm) == kVirtualNvmArgument ? std::string(kVirtualNvmArgument) : path_utf8(fs::absolute(nvm)); game.nvm_sha256 = firmware.nvm.sha256;
     const auto selected = console_firmware_path();
     ps2native::create_directories(selected.parent_path());
     write_text(selected, firmware_metadata(game));
@@ -179,8 +179,8 @@ bool attach_console_firmware(Game& game) {
     if (selected.rom0.empty() || selected.rom0_sha256.empty() || selected.console_profile.empty() ||
         selected.nvm.empty() || selected.nvm_sha256.empty())
         throw std::runtime_error("Incomplete selected console firmware; run ps2n use-bios");
-    const auto firmware = load_browser_firmware(read_file(from_utf8(selected.rom0)), selected.console_profile,
-        read_file(from_utf8(selected.nvm)), {selected.rom0_sha256}, {selected.nvm_sha256});
+    const auto firmware = load_browser_firmware_files(from_utf8(selected.rom0), selected.console_profile,
+        from_utf8(selected.nvm), {selected.rom0_sha256}, {selected.nvm_sha256});
     const bool sameFirmware = game.rom0_sha256 == selected.rom0_sha256;
     game.rom0=selected.rom0; game.rom0_sha256=selected.rom0_sha256;
     game.console_profile=selected.console_profile; game.nvm=selected.nvm; game.nvm_sha256=selected.nvm_sha256;
@@ -619,15 +619,15 @@ bool restore_runtime_stubs(const Game& game);
 void ensure_prepared(Game& game, bool configure = false) {
     configure = attach_console_firmware(game) || configure;
     if (game.browser()) {
-        const auto firmware = load_browser_firmware(read_file(from_utf8(game.rom0)), game.console_profile,
-            read_file(from_utf8(game.nvm)), {game.rom0_sha256}, {game.nvm_sha256});
+        const auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
+            from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
         if (sha256_file(game.dir / "cd" / from_utf8(game.elf)) != sha256_hex(firmware.program.bytes))
             throw std::runtime_error("Prepared OSDSYS differs from the selected ROM0");
     }
     const auto prepare_modules = [&] {
         if (game.browser()) {
-            const auto firmware = load_browser_firmware(read_file(from_utf8(game.rom0)), game.console_profile,
-                read_file(from_utf8(game.nvm)), {game.rom0_sha256}, {game.nvm_sha256});
+            const auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
+                from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
             if (auto module = exec_module(game, firmware)) prepare_module(*module);
         }
         for (const auto& module : loaded_modules(game)) prepare_module(module);
@@ -743,14 +743,14 @@ void analyze(const Game& game) {
 }
 
 Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs::path& nvm) {
-    const auto firmware = load_browser_firmware(read_file(rom0), profile, read_file(nvm));
+    const auto firmware = load_browser_firmware_files(rom0, profile, nvm);
     Game game;
     game.id = "bios-" + firmware.bios.sha256;
     game.dir = games_root() / game.id;
     game.elf = "OSDSYS";
     game.rom0 = path_utf8(fs::absolute(rom0)); game.rom0_sha256 = firmware.bios.sha256;
     game.console_profile = profile;
-    game.nvm = path_utf8(fs::absolute(nvm)); game.nvm_sha256 = firmware.nvm.sha256;
+    game.nvm = path_utf8(nvm) == kVirtualNvmArgument ? std::string(kVirtualNvmArgument) : path_utf8(fs::absolute(nvm)); game.nvm_sha256 = firmware.nvm.sha256;
     ps2native::create_directories(game.dir / "cd");
     const auto elf = game.dir / "cd" / game.elf;
     if (!fs::exists(elf) || sha256_file(elf) != sha256_hex(firmware.program.bytes))
@@ -891,8 +891,8 @@ int run(Game game) {
     std::optional<ExecModule> module;
     std::optional<BrowserFirmware> firmware;
     if (game.browser()) {
-        firmware = load_browser_firmware(read_file(from_utf8(game.rom0)), game.console_profile,
-            read_file(from_utf8(game.nvm)), {game.rom0_sha256}, {game.nvm_sha256});
+        firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
+            from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
         module = exec_module(game, *firmware);
     }
     for (int round = 0; round < kMaxLearningRounds; ++round) {
@@ -958,13 +958,13 @@ int run(Game game) {
 
 int usage() {
     std::cerr << "Usage: ps2n prepare <disc.bin|.cue|.iso|program.elf>\n"
-                 "       ps2n use-bios <ROM0> <console-profile> <NVM>\n"
-                 "       ps2n prepare-bios <ROM0> <console-profile> <NVM>\n"
-                 "       ps2n bios <ROM0> <console-profile> <NVM>\n"
+                 "       ps2n use-bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
+                 "       ps2n prepare-bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
+                 "       ps2n bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
                  "       ps2n build <game-id|game-dir>    reuse content; update native artifacts\n"
                  "       ps2n run <game-id|game-dir>\n"
                  "       ps2n play <disc.bin|.cue|.iso>\n"
-                 "prepare/build/run/play also accept --bios <ROM0> <console-profile> <NVM>\n"
+                 "prepare/build/run/play also accept --bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
                  "Games are kept in " << path_utf8(games_root()) << "\n";
     return 2;
 }
