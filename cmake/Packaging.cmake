@@ -16,7 +16,7 @@ endif()
 if(BUILD_TESTING AND TARGET ps2-native)
     add_custom_target(ps2n-release-checks DEPENDS
         ps2n ps2n-content-tests ps2_runtime kzspu2_test ps2n-spu2-pcm-tests ps2n-sdk-sio2-tests ps2n-sdk-magicgate-tests ps2n-sdk-iop-rpc-tests ps2n-sdk-card-tests ps2n-sdk-memory-card-io-tests ps2n-sdk-iop-sysclib-tests ps2n-audio-device-tests ps2n-sdk-iop-aot-tests ps2n-sdk-iop-codegen-tests ps2n-sdk-vu1-aot-tests ps2n-sdk-memory-tests
-        ps2-native ps2n-launcher-fixtures ps2n-cover-tests ps2n-sdk-probe)
+        ps2-native ps2n-launcher-fixtures ps2n-cover-tests ps2n-setup-tests ps2n-sdk-probe)
 endif()
 
 if(BUILD_TESTING AND TARGET granite-math)

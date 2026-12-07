@@ -14,6 +14,7 @@
 #include <QGuiApplication>
 #include <QProcessEnvironment>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QUuid>
 #include <QRegularExpression>
 #include <QLocale>
@@ -98,6 +99,38 @@ Launcher::Launcher(const QString& data_dir, QObject* parent)
     // The library directory must not redirect the runtime to a different console/card.
     auto environment = QProcessEnvironment::systemEnvironment();
     game_.setProcessEnvironment(environment);
+#ifdef _WIN32
+    const auto app = QCoreApplication::applicationDirPath();
+    const auto sdk = QDir::toNativeSeparators(QDir(app).filePath(QStringLiteral("sdk")));
+    const auto script = QDir::toNativeSeparators(QDir(sdk).filePath(QStringLiteral("scripts/setup-windows.ps1")));
+    if (QFileInfo::exists(script)) {
+        const auto powershell = QDir::toNativeSeparators(QDir(qEnvironmentVariable("SystemRoot")).filePath(
+            QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe")));
+        const QString architecture =
+#ifdef _M_ARM64
+            QStringLiteral("arm64");
+#else
+            QStringLiteral("x64");
+#endif
+        setup_ = std::make_unique<PreparationSetup>(QStringList{gameTool(), QStringLiteral("--check-setup")},
+            QStringList{powershell, QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"), QStringLiteral("-File"), script,
+                QStringLiteral("-SdkRoot"), sdk, QStringLiteral("-Architecture"), architecture,
+                QStringLiteral("-CacheDirectory"), QDir::toNativeSeparators(QDir(data_dir_).filePath(QStringLiteral("cache/setup"))),
+                QStringLiteral("-Install")}, QDir(data_dir_).filePath(QStringLiteral("setup.log")), this);
+        connect(setup_.get(), &PreparationSetup::changed, this, [this] { emit gameRunningChanged(); emit activityChanged(); });
+        connect(setup_.get(), &PreparationSetup::consentRequired, this, &Launcher::setupRequired);
+        connect(setup_.get(), &PreparationSetup::ready, this, [this] {
+            auto pending = std::move(pending_setup_); pending_setup_ = {};
+            if (pending) pending();
+        });
+        connect(setup_.get(), &PreparationSetup::cancelled, this, [this] { pending_setup_ = {}; });
+        connect(setup_.get(), &PreparationSetup::failed, this, [this](const QString& message) {
+            pending_setup_ = {};
+            emit notify(QStringLiteral("error"), tr("Windows setup"), message);
+        });
+    }
+#endif
     connect(&game_, &QProcess::stateChanged, this, [this] {
         emit gameRunningChanged();
         emit activityChanged();
@@ -205,6 +238,7 @@ void Launcher::run(std::function<void()> work, QString label) {
 }
 
 QString Launcher::activityText() const {
+    if (setup_ && setup_->busy()) return setup_->statusText();
     if (gameRunning()) return tr("Active session: %1").arg(game_title_);
     if (pending_tasks_ == 0 && covers_.pendingCount() > 0) return tr("Downloading game covers…");
     if (pending_tasks_ <= 0 || activity_.isEmpty()) return {};
@@ -827,6 +861,14 @@ bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_o
     if (!gameToolAvailable()) return fail(tr("ps2n was not found next to the launcher: %1").arg(gameTool()));
     const auto* bios = kind == ContentKind::Bios ? game : library_.find(settings_.active_bios);
     if (const auto issue = firmware_issue(bios); !issue.isEmpty()) return fail(issue);
+    if (setup_ && !setup_preflight_done_) {
+        pending_setup_ = [this, id, kind, prepare_only, console_mode] {
+            QScopedValueRollback<bool> checked(setup_preflight_done_, true);
+            launchContent(id, kind, prepare_only, console_mode);
+        };
+        if (!setup_->check()) { pending_setup_ = {}; return false; }
+        return true;
+    }
     const QString nvm = bios->nvm_path.empty() ? QStringLiteral("--virtual-nvm") : qpath(bios->nvm_path);
     // Both paths use the same preparation, runtime and persistent console storage.
     game_title_ = qstr(game->title);
@@ -849,15 +891,24 @@ bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_o
         arguments = {prepare_only ? QStringLiteral("prepare") : QStringLiteral("play"), qpath(game->path),
                      QStringLiteral("--bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
     game_.start(gameTool(), arguments);
+    game_.closeWriteChannel(); // Console input uses the pad and supervisor control file.
     emit notify(QStringLiteral("info"), game_title_,
                 prepare_only ? tr("Preparing with PS2Recomp. The first time takes several minutes.")
                              : tr("Starting. The first time PS2Recomp prepares the game, which takes several minutes."));
     return true;
 }
 void Launcher::stopGame() {
+    if (setup_ && setup_->busy()) {
+        if (setup_->installing())
+            emit notify(QStringLiteral("info"), tr("Windows setup"), tr("Finish or cancel setup in the Microsoft installer."));
+        else setup_->cancel();
+        return;
+    }
     if (consoleRunning()) { sendConsoleCommand(QStringLiteral("stop")); return; }
     if (gameRunning()) game_.kill();
 }
+void Launcher::acceptSetup() { if (setup_) setup_->accept(); }
+void Launcher::cancelSetup() { if (setup_) setup_->cancel(); }
 
 int Launcher::gameCount() const { return game_model_->count(); }
 int Launcher::identifiedGameCount() const {

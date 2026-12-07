@@ -24,6 +24,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -112,7 +113,7 @@ void initialize_package() {
     package_data = fs::absolute(package_data).lexically_normal();
     std::vector<fs::path> required{recompiler(), analyzer(), root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"};
 #ifdef _WIN32
-    required.insert(required.end(), {cmake_tool(), root / "tools/ninja.exe", root / "tools/python/python.exe"});
+    required.insert(required.end(), {cmake_tool(), root / "tools/ninja.exe", root / "tools/python/python.exe", root / "sdk/scripts/setup-windows.ps1"});
 #endif
     for (const auto& file : required)
         if (!fs::is_regular_file(file)) throw std::runtime_error("Incomplete alpha package: " + path_utf8(file));
@@ -401,12 +402,28 @@ void recompile(const Game& game) {
 
 // The build tree was configured inside a compiler environment; rebuilds started
 // from the launcher or a plain shell must see the same one.
+struct SetupRequired : std::runtime_error { using std::runtime_error::runtime_error; };
 void apply_build_environment() {
 #ifdef _WIN32
     if (!package_root.empty()) {
         static bool initialized = false;
         if (initialized) return;
         ps2native::create_directories(build_root());
+        const auto setup_log = build_root() / "setup-check.log";
+        const auto* system = _wgetenv(L"SystemRoot");
+        if (!system) throw std::runtime_error("SystemRoot is unavailable");
+        const auto script = package_root / "sdk/scripts/setup-windows.ps1";
+        const int setup = run_process(fs::path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe",
+            {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path_utf8(script),
+             "-SdkRoot", path_utf8(package_root / "sdk"), "-Architecture",
+#ifdef _M_ARM64
+             "arm64"
+#else
+             "x64"
+#endif
+            }, package_root / "sdk", setup_log);
+        if (setup == 2) throw SetupRequired("Windows build components need setup. Use the launcher to configure them. " + read_text(setup_log));
+        if (setup != 0) throw std::runtime_error("Windows setup check failed. See " + path_utf8(setup_log));
         const auto log = build_root() / "msvc-setup.log";
         const auto* windows = _wgetenv(L"SystemRoot");
         if (!windows) throw std::runtime_error("SystemRoot is unavailable");
@@ -1353,6 +1370,9 @@ template <class C> int main_impl(int argc, C** argv) {
             return run(ready ? load_game(path_utf8(existing)) : prepare(argument));
         }
         return usage();
+    } catch (const SetupRequired& error) {
+        std::cerr << "ps2n: " << error.what() << "\n";
+        return 2;
     } catch (const std::exception& error) {
         std::cerr << "ps2n: " << error.what() << "\n";
         return 1;

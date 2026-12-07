@@ -417,5 +417,18 @@
   "Console command pending": "Comando do console pendente",
   "Wait for the console to receive the previous command.": "Aguarde o console receber o comando anterior.",
   "Disc not prepared": "Disco não preparado",
-  "Start a new console session to prepare this disc before inserting it.": "Inicie uma nova sessão do console para preparar este disco antes de inseri-lo."
+  "Start a new console session to prepare this disc before inserting it.": "Inicie uma nova sessão do console para preparar este disco antes de inseri-lo.",
+  "Set up Windows components": "Configurar componentes do Windows",
+  "Windows needs a few additional components to prepare your games. The launcher can download the official Microsoft installer with the required components selected. It may ask for administrator permission and use several GB. Your games and saves are preserved.": "O Windows precisa de alguns componentes adicionais para preparar seus jogos. O launcher pode baixar o instalador oficial da Microsoft com os componentes necessários selecionados. Ele poderá pedir autorização de administrador e usar vários GB. Seus jogos e saves serão preservados.",
+  "Not now": "Agora não",
+  "Configure and continue": "Configurar e continuar",
+  "Checking Windows components…": "Verificando os componentes do Windows…",
+  "Windows components need setup.": "Os componentes do Windows precisam ser configurados.",
+  "Follow the Microsoft installer to finish setup.": "Siga o instalador da Microsoft para concluir a configuração.",
+  "Windows setup": "Configuração do Windows",
+  "Could not start Windows setup: %1": "Não foi possível iniciar a configuração do Windows: %1",
+  "Windows setup did not finish (code %1). See %2.": "A configuração do Windows não terminou (código %1). Consulte %2.",
+  "Windows setup is unavailable in this package.": "A configuração do Windows não está disponível neste pacote.",
+  "Restart Windows before preparing your games.": "Reinicie o Windows antes de preparar seus jogos.",
+  "Finish or cancel setup in the Microsoft installer.": "Conclua ou cancele a configuração no instalador da Microsoft."
 }

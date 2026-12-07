@@ -158,7 +158,7 @@ jobs:
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=$arch"
           $extra = @()
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
-          $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests")
+          $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests", "ps2n-setup-tests")
           if ("${{ inputs.package_all }}" -eq "true") {
             $extra += @("-DPS2N_PARALLEL_GS=ON")
             $targets = @("ps2n-release-checks")
@@ -179,7 +179,7 @@ jobs:
           if [ "${{ inputs.package_all }}" = "true" ]; then
             cmake --build out/build --parallel 2 --target ps2n-release-checks
           else
-            cmake --build out/build --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests
+            cmake --build out/build --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests ps2n-setup-tests
           fi
 
       - name: Test launcher core and UI

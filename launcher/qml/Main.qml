@@ -25,9 +25,11 @@ ApplicationWindow {
 
     // Automation hook (tests and screenshots): shows a page, or a page in a given state.
     function automationShow(name) {
+        if (name !== "home-setup") setupDialog.close()
         if (name !== "home") toasts.clear()
         switch (name) {
         case "home": currentPage = 0; return true
+        case "home-setup": currentPage = 0; setupDialog.open(); return true
         case "library": libraryPage.selectedId = ""; currentPage = 1; return true
         case "library-detail": {
             currentPage = 1
@@ -41,6 +43,50 @@ ApplicationWindow {
         case "about": currentPage = 4; return true
         }
         return false
+    }
+
+    Dialog {
+        id: setupDialog
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(window.width - 64, 560)
+        padding: 20
+        title: qsTr("Set up Windows components")
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { color: Theme.surface; radius: Theme.radius; border.color: Theme.borderStrong }
+        header: Label {
+            text: setupDialog.title
+            color: Theme.text
+            font.pixelSize: Theme.titleSize
+            font.bold: true
+            padding: 20
+            wrapMode: Text.WordWrap
+        }
+        contentItem: Label {
+            text: qsTr("Windows needs a few additional components to prepare your games. The launcher can download the official Microsoft installer with the required components selected. It may ask for administrator permission and use several GB. Your games and saves are preserved.")
+            wrapMode: Text.WordWrap
+            color: Theme.textMuted
+        }
+        footer: Item {
+            implicitHeight: 80
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 12
+                Item { Layout.fillWidth: true }
+                AppButton { text: qsTr("Not now"); onClicked: setupDialog.reject() }
+                AppButton {
+                    text: qsTr("Configure and continue")
+                    variant: "primary"
+                    onClicked: { setupDialog.close(); Launcher.acceptSetup() }
+                }
+            }
+        }
+        onRejected: Launcher.cancelSetup()
+    }
+    Connections {
+        target: Launcher
+        function onSetupRequired() { setupDialog.open() }
     }
 
     FileDialog {

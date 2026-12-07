@@ -1,6 +1,14 @@
 @echo off
 setlocal
 set "PS2N_TARGET=%~1"
+rem Do not inherit a different Visual Studio environment from the launcher shell.
+set "VSCMD_VER="
+set "VCToolsVersion="
+set "WindowsSDKVersion="
+set "WindowsSdkDir="
+set "VCINSTALLDIR="
+set "VSINSTALLDIR="
+set "VSCMD_SKIP_SENDTELEMETRY=1"
 if not defined PS2N_TARGET set "PS2N_TARGET=x64"
 if /I "%PS2N_TARGET%"=="arm64" (set "PS2N_COMPONENT=Microsoft.VisualStudio.Component.VC.Tools.ARM64") else (set "PS2N_COMPONENT=Microsoft.VisualStudio.Component.VC.Tools.x86.x64")
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -18,3 +26,6 @@ if errorlevel 1 exit /b 1
 set INCLUDE
 set LIB
 set PATH
+set VCToolsVersion
+set WindowsSdkDir
+set WindowsSDKVersion

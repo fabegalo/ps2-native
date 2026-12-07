@@ -18,6 +18,7 @@ message(STATUS "ps2-native launcher: Qt ${Qt6_VERSION} found, building ps2-nativ
 qt_add_executable(ps2-native WIN32 MACOSX_BUNDLE
     src/main.cpp
     src/launcher.cpp src/launcher.hpp
+    src/preparation_setup.cpp src/preparation_setup.hpp
     src/entry_model.cpp src/entry_model.hpp
     src/cover_cache.cpp src/cover_cache.hpp
     src/icon_provider.cpp src/icon_provider.hpp
@@ -108,6 +109,18 @@ if(APPLE)
 endif()
 
 if(BUILD_TESTING)
+    qt_add_executable(ps2n-setup-tests "${PROJECT_SOURCE_DIR}/tests/preparation_setup_tests.cpp" src/preparation_setup.cpp src/preparation_setup.hpp)
+    set_target_properties(ps2n-setup-tests PROPERTIES AUTOMOC ON)
+    target_include_directories(ps2n-setup-tests PRIVATE src)
+    target_link_libraries(ps2n-setup-tests PRIVATE Qt6::Core)
+    add_test(NAME launcher-setup COMMAND ps2n-setup-tests)
+    set_tests_properties(launcher-setup PROPERTIES TIMEOUT 75)
+    if(WIN32)
+        add_test(NAME launcher-windows-setup COMMAND "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe"
+            -NoProfile -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/tests/windows_setup_tests.ps1"
+            -Directory "${CMAKE_BINARY_DIR}/windows-setup-test")
+        set_tests_properties(launcher-windows-setup PROPERTIES TIMEOUT 60)
+    endif()
     qt_add_executable(ps2n-cover-tests "${PROJECT_SOURCE_DIR}/tests/launcher_cover_tests.cpp" src/cover_cache.cpp src/cover_cache.hpp)
     set_target_properties(ps2n-cover-tests PROPERTIES AUTOMOC ON)
     target_include_directories(ps2n-cover-tests PRIVATE src)
@@ -145,7 +158,7 @@ if(BUILD_TESTING)
         list(APPEND PS2N_LAUNCHER_TEST_ENV "QT_QPA_PLATFORM_PLUGIN_PATH=${PS2N_QT_PREFIX}/plugins/platforms"
             "QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
         if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
-            set_tests_properties(launcher-ui-import launcher-ui-restore launcher-covers PROPERTIES
+            set_tests_properties(launcher-ui-import launcher-ui-restore launcher-covers launcher-setup PROPERTIES
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${PS2N_QT_BIN}")
         endif()
     endif()

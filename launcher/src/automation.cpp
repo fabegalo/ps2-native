@@ -50,7 +50,11 @@ QQuickWindow* window_of(QQmlApplicationEngine& engine) {
 
 Automation::Automation(Launcher& launcher, QQmlApplicationEngine& engine, AutomationOptions options, QObject* parent)
     : QObject(parent), launcher_(launcher), engine_(engine), options_(std::move(options)) {
-    pages_ = {QStringLiteral("home"), QStringLiteral("library"), QStringLiteral("library-detail"), QStringLiteral("bios"),
+    pages_ = {QStringLiteral("home"),
+#ifdef _WIN32
+              QStringLiteral("home-setup"),
+#endif
+              QStringLiteral("library"), QStringLiteral("library-detail"), QStringLiteral("bios"),
               QStringLiteral("bios-detail"), QStringLiteral("settings"), QStringLiteral("about")};
 }
 

@@ -5,6 +5,7 @@
 // directory; user files stay where they are.
 #include "entry_model.hpp"
 #include "cover_cache.hpp"
+#include "preparation_setup.hpp"
 #include "ps2native/frontend/library.hpp"
 
 #include <QObject>
@@ -65,10 +66,10 @@ public:
     EntryFilterModel* games() { return games_.get(); }
     EntryFilterModel* recentGames() { return recent_.get(); }
     EntryListModel* bioses() { return bios_model_.get(); }
-    [[nodiscard]] bool gameRunning() const { return game_.state() != QProcess::NotRunning; }
+    [[nodiscard]] bool gameRunning() const { return game_.state() != QProcess::NotRunning || (setup_ && setup_->busy()); }
     [[nodiscard]] bool consoleRunning() const { return gameRunning() && !session_control_.isEmpty(); }
     [[nodiscard]] bool loaded() const { return loaded_; }
-    [[nodiscard]] int pendingTasks() const { return pending_tasks_ + covers_.pendingCount(); }
+    [[nodiscard]] int pendingTasks() const { return pending_tasks_ + covers_.pendingCount() + (setup_ && setup_->busy() ? 1 : 0); }
     void setCoverDownloadsEnabled(bool enabled) { cover_downloads_ = enabled; }
     [[nodiscard]] QString activityText() const;
     [[nodiscard]] QString activeBiosId() const;
@@ -127,6 +128,8 @@ public:
     Q_INVOKABLE void setCoversFolder(const QUrl& folder);
     Q_INVOKABLE void clearCoversFolder();
     Q_INVOKABLE void stopGame();
+    Q_INVOKABLE void acceptSetup();
+    Q_INVOKABLE void cancelSetup();
     Q_INVOKABLE void openFolder(const QString& path) const;
     Q_INVOKABLE void openUrl(const QString& url) const;
     Q_INVOKABLE void copyText(const QString& text) const;
@@ -135,6 +138,7 @@ public:
 
 signals:
     void gameRunningChanged();
+    void setupRequired();
     void loadedChanged();
     void activityChanged();
     void activeBiosChanged();
@@ -172,6 +176,9 @@ private:
     bool cover_downloads_ = true;
     bool launchContent(const QString& id, ps2native::frontend::ContentKind kind, bool prepare_only, bool console_mode = false);
     QProcess game_;
+    std::unique_ptr<PreparationSetup> setup_;
+    std::function<void()> pending_setup_;
+    bool setup_preflight_done_{};
     QString game_title_;
     QString session_control_;
     QSet<QString> session_discs_;
