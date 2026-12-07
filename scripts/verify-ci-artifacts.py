@@ -47,6 +47,18 @@ def verify_assets(directory, version, remote=None):
     return sorted(expected)
 
 
+def draft_assets(repository, tag):
+    # Draft tags are found by gh's GraphQL lookup, not REST's published-tag endpoint.
+    lookup = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--repo', repository,
+                                                '--json', 'apiUrl,isDraft'], text=True))
+    if not lookup['isDraft']:
+        raise ValueError('Only an unpublished draft may pass the publication gate')
+    release = json.loads(subprocess.check_output(['gh', 'api', lookup['apiUrl']], text=True))
+    if not release['draft']:
+        raise ValueError('Release was published before the draft verification completed')
+    return release['assets']
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repository', required=True)
@@ -66,9 +78,6 @@ if __name__ == '__main__':
         if args.release_tag:
             if args.release_tag != 'v' + args.version:
                 parser.error('Release tag must match the package version')
-            release = json.loads(subprocess.check_output(['gh', 'api', 'repos/' + args.repository + '/releases/tags/' + args.release_tag], text=True))
-            if not release['draft']:
-                raise ValueError('Only an unpublished draft may pass the publication gate')
-            remote = release['assets']
+            remote = draft_assets(args.repository, args.release_tag)
         for name in verify_assets(args.assets, args.version, remote):
             print('Verified release asset: ' + name)

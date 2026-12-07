@@ -272,6 +272,17 @@ def deploy_dependencies(executables, search, destination, dumpbin):
             if source.resolve() != target.resolve():
                 copy(source, target)
             pending.append(source)
+    return seen
+
+
+def deploy_python_dependencies(directory, search, dumpbin):
+    roots = [p for p in directory.iterdir() if p.suffix.lower() in {'.exe', '.pyd'}
+             or (p.name.lower().startswith('python') and p.suffix.lower() == '.dll')]
+    used = deploy_dependencies(roots, [directory, *search], directory, dumpbin)
+    # Official embeds may include extra CRT variants that no bundled module imports.
+    for path in directory.glob('vcruntime*.dll'):
+        if path.name.lower() not in used:
+            path.unlink()
 
 
 def download_python(destination, architecture="x64"):
@@ -455,6 +466,7 @@ def deploy_windows(build, output, cache, architecture):
     deploy_dependencies([tools / 'ps2_recomp.exe', tools / 'ps2_analyzer.exe'], search, tools, compiler.with_name('dumpbin.exe'))
     deploy_dependencies([tools / 'cmake/bin/cmake.exe'], search, tools / 'cmake/bin', compiler.with_name('dumpbin.exe'))
     deploy_dependencies([tools / 'ninja.exe'], search, tools, compiler.with_name('dumpbin.exe'))
+    deploy_python_dependencies(tools / 'python', search, compiler.with_name('dumpbin.exe'))
     for path in (compiler.parents[7] / 'Licenses').rglob('*'):
         if path.is_file() and path.name in {'ThirdPartyNotices.txt', 'Redist.txt'}:
             copy(path, output / 'licenses/Microsoft' / path.relative_to(compiler.parents[7] / 'Licenses'))

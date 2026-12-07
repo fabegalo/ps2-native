@@ -57,6 +57,27 @@ class PackageIntegrity(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify.verify_binary(binary, 'native', other)
 
+    def test_python_keeps_imported_crt_and_dynamic_provider_files(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ['python.exe', 'python315.dll', '_ssl.pyd', 'libssl.dll',
+                         'vcruntime140.dll', 'vcruntime140_1.dll', 'dynamic-provider.dll']:
+                (root / name).write_bytes(b'public fixture')
+            imports = {'python.exe': '    python315.dll\n    vcruntime140.dll\n',
+                       '_ssl.pyd': '    libssl.dll\n', 'libssl.dll': '    vcruntime140.dll\n',
+                       'python315.dll': '', 'vcruntime140.dll': '', 'vcruntime140_1.dll': ''}
+            with patch.dict(package.os.environ, {'SystemRoot': str(root / 'system')}), \
+                    patch.object(package, 'run', side_effect=lambda args: imports[args[-1].name]):
+                package.deploy_python_dependencies(root, [], Path('dumpbin'))
+                self.assertTrue((root / 'vcruntime140.dll').is_file())
+                self.assertTrue((root / 'dynamic-provider.dll').is_file())
+                self.assertFalse((root / 'vcruntime140_1.dll').exists())
+                (root / 'vcruntime140_1.dll').write_bytes(b'public fixture')
+                imports['_ssl.pyd'] += '    vcruntime140_1.dll\n'
+                package.deploy_python_dependencies(root, [], Path('dumpbin'))
+                self.assertTrue((root / 'vcruntime140_1.dll').is_file())
+
     @unittest.skipIf(sys.platform == 'win32', 'Native POSIX symlinks')
     def test_tar_preserves_confined_links_and_modes(self):
         import os, tarfile
@@ -119,6 +140,21 @@ class PackageIntegrity(unittest.TestCase):
             (root / next(name for name in names if name.endswith('.zip'))).write_bytes(b'modified')
             with self.assertRaises(ValueError):
                 gate.verify_assets(root, 'test')
+
+    def test_release_gate_finds_an_unpublished_draft_by_its_api_url(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('release_gate', Path(__file__).parents[1] / 'scripts/verify-ci-artifacts.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with patch.object(gate.subprocess, 'check_output', side_effect=[
+                json.dumps(dict(isDraft=True, apiUrl='https://api.github.com/repos/owner/repo/releases/123')),
+                json.dumps(dict(draft=True, assets=[dict(name='verified')]))]) as command:
+            self.assertEqual(gate.draft_assets('owner/repo', 'vtest'), [dict(name='verified')])
+            self.assertEqual(command.call_args_list[-1].args[0],
+                             ['gh', 'api', 'https://api.github.com/repos/owner/repo/releases/123'])
+        with patch.object(gate.subprocess, 'check_output', return_value=json.dumps(dict(isDraft=False))):
+            with self.assertRaises(ValueError):
+                gate.draft_assets('owner/repo', 'vtest')
 
     def test_old_and_new_cmake_architecture_format(self):
         for architecture in ['x64', '"x64"']:
