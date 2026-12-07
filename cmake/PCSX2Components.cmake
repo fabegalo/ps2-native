@@ -59,4 +59,5 @@ foreach(_option JOYSTICK HAPTIC HIDAPI)
     set(SDL_${_option} ON CACHE BOOL "" FORCE)
 endforeach()
 set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
-add_subdirectory("${PROJECT_SOURCE_DIR}/external/sdl3" sdl3 EXCLUDE_FROM_ALL SYSTEM)
+# Pinned SDL headers must precede a host SDL installation (notably Homebrew).
+add_subdirectory("${PROJECT_SOURCE_DIR}/external/sdl3" sdl3 EXCLUDE_FROM_ALL)

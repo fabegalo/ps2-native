@@ -84,6 +84,18 @@ void compare(u64 end = ~0ull,
         std::cerr << "upper=0x" << std::hex << Upper << " lower=0x" << Lower << std::dec
                   << " first byte=" << at << " fmac offset=" << offsetof(VURegs, fmac)
                   << " stride=" << sizeof(VURegs) << '\n';
+        if (at < sizeof vuRegs) {
+            const auto word = at / sizeof(u32);
+            u32 actualWord, expectedWord;
+            std::memcpy(&actualWord, a + word * sizeof(u32), sizeof(u32));
+            std::memcpy(&expectedWord, b + word * sizeof(u32), sizeof(u32));
+            std::cerr << std::hex << "actual=0x" << actualWord << " expected=0x" << expectedWord
+                      << " fs=" << before[1].VF[(Upper >> 11) & 31].UL[0]
+                      << ',' << before[1].VF[(Upper >> 11) & 31].UL[1]
+                      << ',' << before[1].VF[(Upper >> 11) & 31].UL[2]
+                      << ',' << before[1].VF[(Upper >> 11) & 31].UL[3]
+                      << " q=" << before[1].VI[REG_Q].UL << std::dec << '\n';
+        }
         throw std::runtime_error("Native VU1 state differs from the interpreter");
     }
 }
