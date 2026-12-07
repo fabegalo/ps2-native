@@ -3206,15 +3206,15 @@
       "files": 871,
       "directory": "external/parallel-gs/Granite",
       "archive": "out/dependencies/graphics-granite.tar.gz",
-      "tree_sha256": "1fb10e886fbc22d19f864e844f96287599a966fe519c854118d7c9343b45e7e0",
+      "tree_sha256": "6d6955a55ff10b72b5cec3adcd9d82d1d575dc941baae0a65ce2ce582a8af865",
       "excluded_directories": [
         "third_party/volk",
         "third_party/khronos/vulkan-headers",
         "third_party/rapidjson"
       ],
       "patch": {
-        "file": "patches/granite/0001-refresh-budget-after-collection.patch",
-        "sha256": "2a731ff54577aabf76b157873c9bc002791e9110788708477944c0a05e092d2f",
+        "file": "patches/granite/0002-native-platform-ports.patch",
+        "sha256": "fc0dc45aaa17871b52eb3ca93bcba12b76cfdb8c5a9db860190048a54225ca21",
         "base_tree_sha256": "dd669ae7a14a3b7b0fd3d41679bf29f0529506a974d5dc6535c4aa91a2c73393"
       }
     },

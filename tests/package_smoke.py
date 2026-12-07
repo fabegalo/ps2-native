@@ -9,6 +9,7 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('package', type=Path)
 parser.add_argument('data', type=Path)
+parser.add_argument('--fixture', type=Path, required=True)
 args = parser.parse_args()
 package, data = args.package.resolve(), args.data.resolve()
 metadata = json.loads((package / 'package-manifest.json').read_text(encoding='utf-8'))
@@ -44,4 +45,4 @@ subprocess.run([str(build / ('bin/ps2n-sdk-probe' + suffix))], env=env, check=Tr
 env['QT_QPA_PLATFORM'] = 'offscreen'
 env['QT_QUICK_BACKEND'] = 'software'
 subprocess.run([str(payload / ('ps2-native' + suffix)), '--automate', '--data-dir', str(data / 'launcher'),
-                '--expect-entries', '0', '--expect-valid', '0'], env=env, check=True, timeout=120)
+                '--import', str(args.fixture.resolve()), '--expect-entries', '1', '--expect-valid', '1'], env=env, check=True, timeout=120)

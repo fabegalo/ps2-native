@@ -142,7 +142,7 @@ jobs:
         run: |
           extra=()
           if [ "${{ inputs.package_all }}" = "true" ]; then
-            extra+=(-DPS2N_PARALLEL_GS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+            extra+=(-DPS2N_PARALLEL_GS=ON)
           fi
           cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
 
@@ -160,7 +160,7 @@ jobs:
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
           $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests")
           if ("${{ inputs.package_all }}" -eq "true") {
-            $extra += @("-DPS2N_PARALLEL_GS=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
+            $extra += @("-DPS2N_PARALLEL_GS=ON")
             $targets = @("ps2n-release-checks")
           }
           if ("${{ inputs.package_all }}" -eq "true") {
@@ -187,7 +187,7 @@ jobs:
 
       - name: Test native runtime and content
         if: inputs.package_all
-        run: ctest --test-dir out/build -C Release -R "^(content|spu2|spu2-pcm.*|sdk-recompiler-incremental|sdk-sio2|sdk-magicgate|sdk-iop-rpc|sdk-card|sdk-memory-card-io|sdk-iop-sysclib|audio-device|sdk-iop-aot|sdk-iop-codegen|sdk-vu1-aot|sdk-memory)$" --output-on-failure
+        run: ctest --test-dir out/build -C Release -R "^(content|spu2|spu2-pcm.*|sdk-recompiler-incremental|sdk-sio2|sdk-magicgate|sdk-iop-rpc|sdk-card|sdk-memory-card-io|sdk-iop-sysclib|audio-device|sdk-iop-aot|sdk-iop-codegen|sdk-vu1-aot|sdk-memory|granite-host|granite-scalar)$" --output-on-failure
 
       - name: Stage and test native alpha
         if: inputs.package_all
@@ -203,7 +203,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python scripts/verify-package.py "$package"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python tests/package_smoke.py "$package" "$data"
+          & $python tests/package_smoke.py "$package" "$data" --fixture out/build/fixtures/synthetic-ps2.iso
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Upload verified native candidate
