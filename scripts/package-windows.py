@@ -219,6 +219,25 @@ def download_python(destination):
         files.extractall(destination)
 
 
+def deploy_build_tools(tools):
+    entries = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']
+    cmake = cached_download(entries['cmake'], ROOT / 'out/dependencies')
+    with zipfile.ZipFile(cmake) as files:
+        for item in files.infolist():
+            relative = Path(*Path(item.filename).parts[1:])
+            if item.is_dir() or not (relative.as_posix() == 'bin/cmake.exe' or relative.parts[0] == 'share'
+                                    or relative.name.lower() in {'copyright.txt', 'license.txt'}):
+                continue
+            destination = tools / 'cmake' / relative
+            if not destination.resolve().is_relative_to((tools / 'cmake').resolve()):
+                raise ValueError('Unsafe CMake archive member')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(files.read(item))
+    ninja = cached_download(entries['ninja'], ROOT / 'out/dependencies')
+    with zipfile.ZipFile(ninja) as files:
+        (tools / 'ninja.exe').write_bytes(files.read('ninja.exe'))
+
+
 def source_archive(destination, build):
     # Tracked project files and locked upstream sources, never out/games/BIOS/user state.
     names = run(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=ROOT).splitlines()
@@ -341,10 +360,8 @@ def main():
     tools = output / 'tools'
     for directory, name in [('ps2xRecomp', 'ps2_recomp.exe'), ('ps2xAnalyzer', 'ps2_analyzer.exe')]:
         copy(build / 'ps2recomp-tools' / directory / name, tools / name)
-    cmake = Path(cache['CMAKE_COMMAND']).parents[1]
-    copy(cmake / 'bin/cmake.exe', tools / 'cmake/bin/cmake.exe')
-    shutil.copytree(cmake / 'share', tools / 'cmake/share')
-    copy(Path(cache['CMAKE_MAKE_PROGRAM']), tools / 'ninja.exe')
+    deploy_build_tools(tools)
+    cmake = tools / 'cmake'
     emit_sdk(build, output, cache)
     download_python(tools / 'python')
     for directory in [output, tools, tools / 'cmake/bin']:
