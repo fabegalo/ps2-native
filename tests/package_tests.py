@@ -87,11 +87,13 @@ class PackageIntegrity(unittest.TestCase):
     def test_native_link_escapes_preserve_frameworks_and_whole_archives(self):
         words = ['-Xlinker', '-force_load', '-Xlinker', '/pasta portátil/libspu2.a',
                  '-framework', 'CoreFoundation', '-Xlinker', '-framework', '-Xlinker', 'Cocoa',
+                 '-weak_framework', 'GameController', '-Xlinker', '-weak_framework', '-Xlinker', 'CoreHaptics',
                  '/WHOLEARCHIVE:"C:/pasta portátil/spu2.lib"', '-Wl,--whole-archive']
         self.assertEqual(list(package.link_items(words)), [
             ('/pasta portátil/libspu2.a', True), ('-framework CoreFoundation', False),
-            ('-framework Cocoa', False), ('C:/pasta portátil/spu2.lib', True), ('-Wl,--whole-archive', False)])
-        for words in [['-force_load'], ['-Xlinker'], ['-framework', '-Xlinker']]:
+            ('-framework Cocoa', False), ('-weak_framework GameController', False), ('-weak_framework CoreHaptics', False),
+            ('C:/pasta portátil/spu2.lib', True), ('-Wl,--whole-archive', False)])
+        for words in [['-force_load'], ['-Xlinker'], ['-framework', '-Xlinker'], ['-weak_framework']]:
             with self.assertRaises(ValueError):
                 list(package.link_items(words))
 

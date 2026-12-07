@@ -110,12 +110,12 @@ def link_items(words):
             word = take()
         except StopIteration:
             return
-        if word in {'-framework', '-force_load'}:
+        if word in {'-framework', '-weak_framework', '-force_load'}:
             try:
                 argument = take()
             except StopIteration:
                 raise ValueError('Incomplete native link option: ' + word) from None
-            yield ('-framework ' + argument, False) if word == '-framework' else (argument, True)
+            yield (argument, True) if word == '-force_load' else (word + ' ' + argument, False)
         elif word.startswith('/WHOLEARCHIVE:'):
             yield word[len('/WHOLEARCHIVE:'):].strip('"'), True
         else:
@@ -172,7 +172,7 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     fragments = [word for fragment in probe['link']['commandFragments'] if fragment['role'] == 'libraries'
                  for word in shlex.split(fragment['fragment'], posix=not target_platform.startswith('windows-'))]
     for name, whole in link_items(fragments):
-        if name.startswith('-framework '):
+        if name.startswith(('-framework ', '-weak_framework ')):
             libraries.append(name)
             continue
         source = Path(name)
@@ -207,7 +207,7 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
         elif re.fullmatch(r'[A-Za-z0-9_.-]+\.lib', name) or (not target_platform.startswith('windows-') and (name.startswith(('-l', '-Wl,', '-F')) or name == '-pthread')):
             libraries.append(name)
         else:
-            raise ValueError('Unresolved link dependency: ' + name)
+            raise ValueError('Unresolved link dependency: ' + name + '; native link contract: ' + json.dumps(fragments))
     if not content:
         raise ValueError('Content archive missing from SDK contract')
     definitions = [d['define'] for d in probe['compileGroups'][0].get('defines', [])]
