@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Stage the Windows x64 alpha from a Release build; never publish it."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import sys
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADERS = {'.h', '.hpp', '.hh', '.hxx', '.inc', '.inl'}
+
+
+def sha(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def copy(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, destination)
+
+
+def cached_download(entry, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    archive = directory / entry.get('filename', Path(entry['url']).name)
+    if not archive.exists():
+        temporary = archive.with_suffix(archive.suffix + '.pending')
+        try:
+            with urllib.request.urlopen(entry['url'], timeout=60) as source, temporary.open('wb') as output:
+                count = 0
+                while data := source.read(1024 * 1024):
+                    count += len(data)
+                    if count > 256 * 1024 * 1024:
+                        raise ValueError('Dependency download exceeds its size limit')
+                    output.write(data)
+            if sha(temporary) != entry['sha256']:
+                raise ValueError('Dependency download hash mismatch: ' + archive.name)
+            temporary.replace(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+    if sha(archive) != entry['sha256']:
+        raise ValueError('Dependency cache hash mismatch: ' + archive.name)
+    return archive
+
+
+def run(args, **kwargs):
+    return subprocess.check_output([str(x) for x in args], text=True, encoding='utf-8', errors='replace', **kwargs)
+
+
+def cache_values(build):
+    values = {}
+    for line in (build / 'CMakeCache.txt').read_text(encoding='utf-8').splitlines():
+        match = re.match(r'([^/#][^:]*):[^=]+=(.*)', line)
+        if match:
+            values[match[1]] = match[2]
+    return values
+
+
+def target_model(build, name):
+    reply = build / '.cmake/api/v1/reply'
+    index = json.loads(max(reply.glob('index-*.json'), key=lambda p: p.stat().st_mtime_ns).read_text())
+    model = json.loads((reply / index['reply']['codemodel-v2']['jsonFile']).read_text())
+    config = next(c for c in model['configurations'] if c['name'] == 'Release')
+    target = next(t for t in config['targets'] if t['name'] == name)
+    return json.loads((reply / target['jsonFile']).read_text())
+
+
+def cmake_quote(value):
+    if ';' in value or '\n' in value or ']==]' in value:
+        raise ValueError('Unsupported CMake argument in SDK contract')
+    return '[==[' + value + ']==]'
+
+
+def abi_identity(files, minimum_msvc):
+    contract = str(minimum_msvc) + '\n' + '\n'.join(name + ':' + digest for name, digest in sorted(files.items())
+                                                  if not name.startswith('lib/'))
+    return hashlib.sha256(contract.encode('utf-8')).hexdigest()
+
+
+def emit_sdk(build, destination, cache):
+    sdk = destination / 'sdk'
+    probe = target_model(build, 'ps2n-sdk-probe')
+    includes = probe['compileGroups'][0]['includes']
+    # Keep relative header relationships inside each verified source tree.
+    def mapped(path):
+        path = Path(path).resolve()
+        if path.is_relative_to(build):
+            relative = path.relative_to(build)
+            if any(p in {'games', 'ee-aot', 'iop-aot'} for p in relative.parts):
+                raise ValueError('Content-derived SDK dependency: ' + str(path))
+            return sdk / 'build-headers' / relative
+        if path.is_relative_to(ROOT):
+            return sdk / path.relative_to(ROOT)
+        raise ValueError('SDK header is outside the verified source/build trees: ' + str(path))
+
+    package_includes = []
+    for entry in includes:
+        path = Path(entry['path'])
+        target = mapped(path)
+        package_includes.append('${CMAKE_CURRENT_LIST_DIR}/' + target.relative_to(sdk).as_posix())
+        for file in path.rglob('*'):
+            if file.is_file() and file.suffix.lower() in HEADERS and '.git' not in file.parts:
+                copy(file, target / file.relative_to(path))
+    for relative in ['include', 'src/host', 'tools', 'external/ps2recomp/ps2xRuntime/src/lib',
+                     'external/ps2recomp/ps2xIOP/src']:
+        for file in (ROOT / relative).rglob('*'):
+            if file.is_file() and file.suffix.lower() in HEADERS:
+                copy(file, sdk / file.relative_to(ROOT))
+    for relative in ['tools/ps2n_game_main.cpp', 'tools/ps2n_hw_watch.cpp',
+                     'tests/sdk_package_probe.cpp', 'external/ps2recomp/ps2xTest/src/test_function_table.cpp',
+                     'cmake/PS2NativeGame.cmake', 'cmake/PreparedContent.cmake',
+                     'external/ps2recomp/ps2xRuntime/cmake/PS2EEAot.cmake',
+                     'external/ps2recomp/ps2xRuntime/cmake/ReleaseMode.cmake',
+                     'external/ps2recomp/ps2xIOP/cmake/PS2IOPAot.cmake',
+                     'external/ps2recomp/ps2xIOP/tools/iop_aot.py']:
+        copy(ROOT / relative, sdk / relative)
+    copy(ROOT / 'scripts/package-msvc.cmd', sdk / 'msvc.cmd')
+    copy(ROOT / 'cmake/templates/PortableSDK.cmake', sdk / 'CMakeLists.txt')
+    libraries = []
+    content = None
+    fragments = [word for fragment in probe['link']['commandFragments'] if fragment['role'] == 'libraries'
+                 for word in shlex.split(fragment['fragment'], posix=False)]
+    for fragment in fragments:
+        name = fragment.strip().strip('"')
+        whole = name.startswith('/WHOLEARCHIVE:')
+        if whole:
+            name = name[len('/WHOLEARCHIVE:'):].strip('"')
+        source = Path(name)
+        if not source.is_absolute():
+            source = build / source
+        if source.is_file():
+            if source.name.startswith(('ps2n-iop-', 'ps2n-ee-', 'ps2n-game-')):
+                raise ValueError('Content-derived archive in SDK')
+            target = sdk / 'lib' / source.name
+            if target.exists() and sha(target) != sha(source):
+                raise ValueError('Conflicting SDK archive names: ' + source.name)
+            copy(source, target)
+            value = '${CMAKE_CURRENT_LIST_DIR}/lib/' + source.name
+            if whole:
+                value = '$<LINK_LIBRARY:WHOLE_ARCHIVE,' + value + '>'
+            if source.name == 'ps2n_content.lib':
+                content = value
+            else:
+                libraries.append(value)
+        elif re.fullmatch(r'[A-Za-z0-9_.-]+\.lib', name):
+            libraries.append(name)
+        else:
+            raise ValueError('Unresolved link dependency: ' + name)
+    if not content:
+        raise ValueError('Content archive missing from SDK contract')
+    definitions = [d['define'] for d in probe['compileGroups'][0].get('defines', [])]
+    lines = ['add_library(ps2_runtime INTERFACE)',
+             'target_include_directories(ps2_runtime INTERFACE']
+    lines += ['  "' + x.replace('"', '\\"') + '"' for x in package_includes]
+    lines += [')', 'target_compile_definitions(ps2_runtime INTERFACE']
+    lines += ['  ' + cmake_quote(x) for x in definitions]
+    lines += [')', 'target_compile_options(ps2_runtime INTERFACE /utf-8)', 'target_link_libraries(ps2_runtime INTERFACE']
+    lines += ['  "' + x + '"' for x in libraries]
+    lines += [')', 'add_library(ps2_iop INTERFACE)', 'target_link_libraries(ps2_iop INTERFACE ps2_runtime)']
+    for alias in ['ps2n_pcsx2_audio', 'ps2n_sdl_pad', 'ps2n_pcsx2_microvu', 'ps2n_gs_host_link']:
+        lines += ['add_library(' + alias + ' INTERFACE)']
+    lines += ['add_library(ps2n_content STATIC IMPORTED)',
+              'set_target_properties(ps2n_content PROPERTIES IMPORTED_LOCATION "' + content + '")']
+    (sdk / 'runtime-sdk.cmake').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    compiler_file = max((build / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'), key=lambda p: p.stat().st_mtime_ns)
+    version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "(\d+)\.(\d+)\.', compiler_file.read_text(encoding='utf-8'))
+    if not version:
+        raise ValueError('Cannot identify the SDK compiler ABI')
+    minimum_msvc = int(version[1]) * 100 + int(version[2])
+    identity = {'format': 1, 'platform': 'windows-x64', 'minimum_msvc': minimum_msvc,
+                'ps2recomp_commit': json.loads((ROOT / 'deps.lock.json').read_text())['ps2recomp']['commit'],
+                'files': {p.relative_to(sdk).as_posix(): sha(p) for p in sorted(sdk.rglob('*'))
+                          if p.is_file() and p != sdk / 'ps2n-sdk.json'}}
+    identity['abi_sha256'] = abi_identity(identity['files'], minimum_msvc)
+    (sdk / 'ps2n-sdk.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+
+
+def deploy_dependencies(executables, search, destination, dumpbin):
+    pending = list(executables)
+    seen = set()
+    windows = Path(os.environ['SystemRoot']).resolve()
+    while pending:
+        binary = pending.pop()
+        if binary.name.lower() in seen:
+            continue
+        seen.add(binary.name.lower())
+        text = run([dumpbin, '/nologo', '/dependents', binary])
+        for name in re.findall(r'^\s+([A-Za-z0-9_.-]+\.dll)\s*$', text, re.M | re.I):
+            source = next((p / name for p in search if (p / name).is_file()), None)
+            if source is None:
+                if name.lower().startswith(('api-ms-', 'ext-ms-')) or (windows / 'System32' / name).exists():
+                    continue
+                raise ValueError('Missing DLL: ' + name + ' required by ' + binary.name)
+            if source.resolve().is_relative_to(windows):
+                continue
+            target = destination / name
+            if source.resolve() != target.resolve():
+                copy(source, target)
+            pending.append(source)
+
+
+def download_python(destination):
+    entry = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']['python']
+    archive = cached_download(entry, ROOT / 'out/dependencies')
+    with zipfile.ZipFile(archive) as files:
+        for item in files.infolist():
+            if not (destination / item.filename).resolve().is_relative_to(destination.resolve()):
+                raise ValueError('Unsafe Python archive member')
+        files.extractall(destination)
+
+
+def source_archive(destination, build):
+    # Tracked project files and locked upstream sources, never out/games/BIOS/user state.
+    names = run(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=ROOT).splitlines()
+    files = {ROOT / name for name in names if (ROOT / name).is_file() and not name.startswith('external/')}
+    for directory in (ROOT / 'external').iterdir():
+        if directory.is_dir():
+            files.update(p for p in directory.rglob('*') if p.is_file() and not any(
+                x in {'.git', '__pycache__', 'build', 'out'} for x in p.relative_to(directory).parts))
+    with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(files):
+            archive.write(path, 'ps2-native/' + path.relative_to(ROOT).as_posix())
+        directories = list((build / '_deps').glob('*-src')) + list((build / 'ps2recomp-tools/_deps').glob('*-src'))
+        for directory in directories:
+            for path in sorted(directory.rglob('*')):
+                if path.is_file() and '.git' not in path.parts and '__pycache__' not in path.parts:
+                    archive.write(path, 'ps2-native/build-dependencies/' + directory.name + '/' + path.relative_to(directory).as_posix())
+        # The SDK's pin checks require Git. Export only its current commit/tree,
+        # not history, remote settings, reflogs or the maintainer's Git metadata.
+        with tempfile.TemporaryDirectory(prefix='source-pin-', dir=destination.parent) as temporary:
+            repo = ROOT / 'external/ps2recomp'
+            git = Path(temporary) / '.git'
+            (git / 'objects/pack').mkdir(parents=True)
+            (git / 'refs/heads').mkdir(parents=True)
+            commit = run(['git', 'rev-parse', 'HEAD'], cwd=repo).strip()
+            objects = {commit, run(['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo).strip()}
+            for line in run(['git', 'ls-tree', '-r', '-t', '--format=%(objecttype) %(objectname)', 'HEAD'], cwd=repo).splitlines():
+                kind, identity = line.split()
+                if kind in {'tree', 'blob'}:
+                    objects.add(identity)
+            pack = git / 'objects/pack/source.pack'
+            with pack.open('wb') as stream:
+                subprocess.run(['git', 'pack-objects', '--stdout'], cwd=repo,
+                               input=('\n'.join(sorted(objects)) + '\n').encode(), stdout=stream, check=True)
+            run(['git', 'index-pack', pack])
+            (git / 'HEAD').write_text('ref: refs/heads/export\n')
+            (git / 'refs/heads/export').write_text(commit + '\n')
+            (git / 'shallow').write_text(commit + '\n')
+            (git / 'config').write_text('[core]\nrepositoryformatversion = 0\nbare = false\nfilemode = false\nautocrlf = true\n')
+            run(['git', '--git-dir=' + str(git), 'read-tree', commit])
+            for path in git.rglob('*'):
+                if path.is_file():
+                    archive.write(path, 'ps2-native/external/ps2recomp/.git/' + path.relative_to(git).as_posix())
+
+
+def deploy_sources_and_notices(output, cmake):
+    inputs = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']
+    entries = {**inputs['qt_sources'], **inputs.get('native_sources', {})}
+    for module, entry in entries.items():
+        source = cached_download(entry, ROOT / 'out/dependencies/alpha-sources')
+        copy(source, output / 'sources' / source.name)
+        with tarfile.open(source) as archive:
+            for member in archive:
+                relative = Path(*Path(member.name).parts[1:])
+                if member.isfile() and ('LICENSES' in relative.parts or relative.name.upper().startswith(('LICENSE', 'COPYING', 'COPYRIGHT', 'NOTICE', 'AUTHORS'))):
+                    target = output / 'licenses/dependencies' / module / relative
+                    if not target.resolve().is_relative_to((output / 'licenses/dependencies').resolve()):
+                        raise ValueError('Unsafe dependency notice path')
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.extractfile(member).read())
+    for directory in (cmake / 'doc').glob('cmake-*'):
+        for path in directory.rglob('*'):
+            if path.is_file() and path.name.lower() in {'copyright.txt', 'license.txt', 'copying'}:
+                copy(path, output / 'licenses/CMake' / path.relative_to(directory))
+    copy(output / 'tools/python/LICENSE.txt', output / 'licenses/Python/LICENSE.txt')
+
+
+def archive_package(output, archive):
+    archive = archive.resolve()
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    checksum = archive.with_suffix(archive.suffix + '.sha256')
+    if archive.exists() or checksum.exists():
+        raise ValueError('Archive/checksum already exists; preserve the previous candidate')
+    if archive.is_relative_to(output.resolve()):
+        raise ValueError('Archive must be outside the package')
+    pending = archive.with_suffix(archive.suffix + '.pending')
+    try:
+        with zipfile.ZipFile(pending, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as files:
+            for path in sorted(output.rglob('*')):
+                if path.is_file():
+                    files.write(path, path.relative_to(output).as_posix())
+        with zipfile.ZipFile(pending) as files:
+            if files.testzip() is not None:
+                raise ValueError('ZIP integrity verification failed')
+        pending.replace(archive)
+        checksum.write_text(sha(archive) + '  ' + archive.name + '\n', encoding='ascii')
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--archive', type=Path, help='Optional local ZIP and SHA-256 (never a GitHub Release)')
+    args = parser.parse_args()
+    build, output = args.build.resolve(), args.output.resolve()
+    if args.archive and (args.archive.exists() or args.archive.with_suffix(args.archive.suffix + '.sha256').exists()):
+        parser.error('Archive/checksum already exists; preserve the previous candidate')
+    if os.name != 'nt':
+        parser.error('Windows x64 MSVC packaging runs on Windows')
+    cache = cache_values(build)
+    if cache.get('CMAKE_BUILD_TYPE') != 'Release' or cache.get('PS2N_PARALLEL_GS') != 'ON':
+        parser.error('A Release build with paraLLEl-GS is required')
+    compiler_file = max(build.glob('CMakeFiles/*/CMakeCXXCompiler.cmake'), key=lambda p: p.stat().st_mtime_ns)
+    compiler_contract = compiler_file.read_text(encoding='utf-8')
+    if 'set(CMAKE_CXX_COMPILER_ID "MSVC")' not in compiler_contract or 'set(CMAKE_CXX_COMPILER_ARCHITECTURE_ID x64)' not in compiler_contract:
+        parser.error('The package requires a native MSVC x64 build')
+    subprocess.run([shutil.which('pwsh') or 'powershell.exe', '-NoProfile', '-File',
+                    str(ROOT / 'scripts/apply-sdk-patches.ps1'), '-Check'], check=True)
+    output.mkdir(parents=True, exist_ok=False)
+    binaries = Path(cache.get('CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE', str(build)))
+    qt = Path(cache['Qt6_DIR']).parents[2]
+    compiler = Path(cache['CMAKE_CXX_COMPILER'])
+    crt_root = compiler.parents[6] / 'Redist/MSVC'
+    crt = max(crt_root.glob('*/x64/Microsoft.VC*.CRT'), key=lambda p: p.parts[-3])
+    os.environ['VCINSTALLDIR'] = str(compiler.parents[6]) + os.sep
+    os.environ['VSINSTALLDIR'] = str(compiler.parents[7]) + os.sep
+    for name in ['ps2-native.exe', 'ps2n.exe']:
+        copy(binaries / name, output / name)
+    tools = output / 'tools'
+    for directory, name in [('ps2xRecomp', 'ps2_recomp.exe'), ('ps2xAnalyzer', 'ps2_analyzer.exe')]:
+        copy(build / 'ps2recomp-tools' / directory / name, tools / name)
+    cmake = Path(cache['CMAKE_COMMAND']).parents[1]
+    copy(cmake / 'bin/cmake.exe', tools / 'cmake/bin/cmake.exe')
+    shutil.copytree(cmake / 'share', tools / 'cmake/share')
+    copy(Path(cache['CMAKE_MAKE_PROGRAM']), tools / 'ninja.exe')
+    emit_sdk(build, output, cache)
+    download_python(tools / 'python')
+    for directory in [output, tools, tools / 'cmake/bin']:
+        for dll in crt.glob('*.dll'):
+            copy(dll, directory / dll.name)
+    run([qt / 'bin/windeployqt.exe', '--release', '--no-translations', '--qmldir', ROOT / 'launcher/qml',
+         '--dir', output, output / 'ps2-native.exe'])
+    search = [output, binaries, qt / 'bin', build / 'ThirdParty/ffmpeg-prefix/src/ffmpeg_external/bin']
+    deploy_dependencies([output / 'ps2n.exe', binaries / 'ps2n-sdk-probe.exe'], search, output, compiler.with_name('dumpbin.exe'))
+    deploy_dependencies([tools / 'ps2_recomp.exe', tools / 'ps2_analyzer.exe'], search, tools, compiler.with_name('dumpbin.exe'))
+    deploy_dependencies([tools / 'cmake/bin/cmake.exe'], search, tools / 'cmake/bin', compiler.with_name('dumpbin.exe'))
+    deploy_dependencies([tools / 'ninja.exe'], search, tools, compiler.with_name('dumpbin.exe'))
+    for relative in ['LICENSE', 'README.md', 'README.pt-BR.md', 'deps.lock.json', 'STATUS.md', 'CONTRIBUTING.md']:
+        copy(ROOT / relative, output / relative)
+    shutil.copytree(ROOT / 'docs', output / 'docs')
+    shutil.copytree(ROOT / 'licenses', output / 'licenses', dirs_exist_ok=True)
+    for path in (compiler.parents[7] / 'Licenses').rglob('*'):
+        if path.is_file() and path.name in {'ThirdPartyNotices.txt', 'Redist.txt'}:
+            copy(path, output / 'licenses/Microsoft' / path.relative_to(compiler.parents[7] / 'Licenses'))
+    copy(ROOT / 'scripts/verify-package.py', output / 'verify-package.py')
+    deploy_sources_and_notices(output, cmake)
+    source_archive(output / 'sources.zip', build)
+    manifest = {'format': 1, 'version': '0.1.0-alpha.1', 'platform': 'windows-x64',
+                'source_commit': run(['git', 'rev-parse', 'HEAD'], cwd=ROOT).strip(),
+                'published': False,
+                'files': {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file()}}
+    (output / 'package-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    run([sys.executable, ROOT / 'scripts/verify-package.py', output])
+    if args.archive:
+        archive_package(output, args.archive)
+    print(json.dumps({'package': str(output), 'files': len(manifest['files']),
+                      'bytes': sum(p.stat().st_size for p in output.rglob('*') if p.is_file())}))
+
+
+if __name__ == '__main__':
+    main()

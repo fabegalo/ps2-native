@@ -1,5 +1,9 @@
 # Decisão de licença — 2026-11-03
 
+## Candidata alpha Windows x64 — pacote local
+
+O SDK pré-compilado continua contendo a obra combinada GPL-3.0. `sources.zip` inclui o projeto, as árvores verificadas e os patches; `sources/` acompanha as fontes das dependências binárias fixadas em `windows_alpha_tools` de `deps.lock.json`. Os textos originais de licença e avisos acompanham `licenses/` e essas fontes. Qt permanece ligado dinamicamente, permitindo substituir suas DLLs; o runtime e os executáveis preparados podem ser reconstruídos pelas interfaces CMake existentes. Python embutido, CMake, Ninja, FFmpeg e suas dependências preservam seus termos próprios; os DLLs MSVC são os redistribuíveis app-local da instalação usada no build. O pacote não contém firmware, jogos, traduções proprietárias, saves ou dados do usuário. Esta preparação local não publica uma release.
+
 ## PS2Recomp como camada de execução — 10/11/2026
 
 Cada `ps2n-game-<id>` liga o `ps2_runtime`/`ps2xIOP` do PS2Recomp (GPL-3.0)

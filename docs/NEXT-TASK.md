@@ -1,5 +1,9 @@
 # Próxima execução — Killzone, God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
 
+## Atual — candidata Windows x64 e CI de release (07/12/2026)
+
+O mantenedor priorizou um CI de release como no x360: `release.yml` reutiliza o workflow do launcher para compilar/testar Windows x64, montar SDK portátil e ZIP + SHA-256 e guardar artefatos do Actions, sem tag ou GitHub Release. A escolha do SDK pré-compilado já foi aprovada. A validação do pacote e do SDK no runner continua pendente; os testes sem conteúdo não certificam Browser ou gameplay. A preparação local do Super pelo SDK foi iniciada, mas ainda não valida execução portátil. No CI principal Linux x64 permanece uma diferença de propagação de NaN entre VU1 AOT e interpretador (`MULq`); não foi ocultada nem considerada corrigida. A correção ARM64 do spin hint do GS está no patch 0230, aguardando CI.
+
 ## Atual — ciclo original pelo supervisor e launcher (07/12/2026)
 
 O comando `ps2n console` e as ações do launcher compartilham um `PS2Runtime`, a mídia CDVD, cartões e NVM persistentes. Preparam OSDSYS, PS2LOGO e módulos dos discos antes da sessão; traduções ausentes continuam erros explícitos, sem reiniciar o console para aprendê-las. `Jogar` conserva o caminho direto e fechar a janela encerra a sessão.

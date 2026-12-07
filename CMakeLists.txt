@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(ps2-native VERSION 0.1.0 LANGUAGES C CXX)
+set(PS2N_VERSION_LABEL "${PROJECT_VERSION}-alpha.1")
 if(APPLE)
     enable_language(OBJC)  # GLFW (raylib) and SDL3 CoreAudio, before any subdirectory
 endif()
@@ -47,6 +48,7 @@ target_include_directories(ps2n PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(ps2n PRIVATE ps2n_content)
 add_dependencies(ps2n ps2recomp_tools)
 target_compile_definitions(ps2n PRIVATE
+    PS2N_VERSION="${PS2N_VERSION_LABEL}"
     PS2N_GAMES_DIR="${PS2N_GAMES_DIR}"
     PS2N_BINARY_DIR="${CMAKE_BINARY_DIR}"
     PS2N_RUNTIME_DIR="$<TARGET_FILE_DIR:ps2n>"
@@ -56,34 +58,7 @@ target_compile_definitions(ps2n PRIVATE
     PS2N_EXE_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")
 
 # Each prepared game becomes the target ps2n-game-<id>.
-set(PS2N_BUILD_GAME "" CACHE STRING "Add this prepared game to the build; empty configures all")
-if(NOT DEFINED PS2N_CONFIGURED_GAMES)
-    set(PS2N_CONFIGURED_GAMES "" CACHE INTERNAL "Game targets retained to preserve Ninja dependency records")
-endif()
-if(PS2N_BUILD_GAME)
-    list(APPEND PS2N_CONFIGURED_GAMES "${PS2N_BUILD_GAME}")
-endif()
-file(GLOB _ps2n_games LIST_DIRECTORIES true CONFIGURE_DEPENDS "${PS2N_GAMES_DIR}/*")
-foreach(_game IN LISTS _ps2n_games)
-    get_filename_component(_id "${_game}" NAME)
-    if(PS2N_BUILD_GAME AND NOT _id IN_LIST PS2N_CONFIGURED_GAMES)
-        continue()
-    endif()
-    if(IS_DIRECTORY "${_game}/generated" AND EXISTS "${_game}/game.txt")
-        ps2n_add_game(${_id} "${_game}/generated")
-        list(APPEND PS2N_CONFIGURED_GAMES "${_id}")
-    endif()
-endforeach()
-list(REMOVE_DUPLICATES PS2N_CONFIGURED_GAMES)
-set(PS2N_CONFIGURED_GAMES "${PS2N_CONFIGURED_GAMES}" CACHE INTERNAL "Game targets retained to preserve Ninja dependency records" FORCE)
-
-# Prepared EE content modules compile independently of the original entry ELF.
-file(GLOB _ps2n_ee_modules LIST_DIRECTORIES true CONFIGURE_DEPENDS "${CMAKE_BINARY_DIR}/ee-aot/*/g")
-foreach(_generated IN LISTS _ps2n_ee_modules)
-    get_filename_component(_module "${_generated}" DIRECTORY)
-    get_filename_component(_identity "${_module}" NAME)
-    ps2x_add_ee_aot_module(ps2n-ee-${_identity} "${_generated}")
-endforeach()
+include(cmake/PreparedContent.cmake)
 
 # Desktop launcher (Qt 6 Quick). AUTO builds it only when Qt is found.
 set(PS2N_LAUNCHER "AUTO" CACHE STRING "Build the ps2-native desktop launcher (Qt 6): AUTO, ON or OFF")
@@ -311,3 +286,5 @@ if(BUILD_TESTING)
     target_link_libraries(ps2n-content-tests PRIVATE ps2n_content)
     add_test(NAME content COMMAND ps2n-content-tests "${CMAKE_CURRENT_BINARY_DIR}/content-tests")
 endif()
+
+include(cmake/WindowsPackage.cmake)

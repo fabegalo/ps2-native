@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
+#include <cwctype>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -33,7 +35,34 @@ namespace {
 constexpr int kMaxLearningRounds = 32;
 
 fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
-fs::path games_root() { return from_utf8(PS2N_GAMES_DIR); }
+fs::path package_root;
+fs::path package_data;
+fs::path build_root() { return package_root.empty() ? from_utf8(PS2N_BINARY_DIR) : package_data / "native/build"; }
+fs::path games_root() { return package_root.empty() ? from_utf8(PS2N_GAMES_DIR) : package_data / "native/games"; }
+fs::path recompiler() { return package_root.empty() ? from_utf8(PS2N_RECOMP_EXE) : package_root / "tools/ps2_recomp.exe"; }
+fs::path analyzer() { return package_root.empty() ? from_utf8(PS2N_ANALYZER_EXE) : package_root / "tools/ps2_analyzer.exe"; }
+fs::path cmake_tool() { return package_root.empty() ? from_utf8(PS2N_CMAKE_COMMAND) : package_root / "tools/cmake/bin/cmake.exe"; }
+fs::path runtime_directory() { return package_root.empty() ? from_utf8(PS2N_RUNTIME_DIR) : build_root() / "bin"; }
+
+void initialize_package() {
+#ifdef _WIN32
+    wchar_t* executable = nullptr;
+    if (_get_wpgmptr(&executable) != 0 || !executable)
+        throw std::runtime_error("cannot locate the running executable");
+    const auto root = fs::path(executable).parent_path();
+    std::error_code error;
+    if (!fs::exists(root / "sdk/ps2n-sdk.json") && fs::equivalent(root, from_utf8(PS2N_RUNTIME_DIR), error)) return;
+    package_root = root;
+    if (const auto* data = _wgetenv(L"PS2N_DATA_DIR"); data && *data) package_data = data;
+    else if (const auto* local = _wgetenv(L"LOCALAPPDATA"); local && *local)
+        package_data = fs::path(local) / "ps2-native";
+    else throw std::runtime_error("LOCALAPPDATA is unavailable; set PS2N_DATA_DIR to a writable directory");
+    package_data = fs::absolute(package_data).lexically_normal();
+    for (const auto& file : {recompiler(), analyzer(), cmake_tool(), root / "tools/ninja.exe",
+                            root / "tools/python/python.exe", root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"})
+        if (!fs::is_regular_file(file)) throw std::runtime_error("Incomplete alpha package: " + path_utf8(file));
+#endif
+}
 
 std::string read_text(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -140,7 +169,7 @@ Game load_game(const std::string& selector) {
 }
 
 fs::path console_firmware_path() {
-    return console_state_root(games_root().parent_path() / "console") / "firmware.txt";
+    return console_state_root(package_root.empty() ? games_root().parent_path() / "console" : package_data / "console") / "firmware.txt";
 }
 
 std::string firmware_metadata(const Game& game) {
@@ -242,7 +271,7 @@ bool restore_heuristic_stores(const Game& game) {
 std::string generation_inputs(const Game& game) {
     const auto selected = sha256_file(game.dir / "cd" / from_utf8(game.elf));
     const auto metadata = game.dir / "generation.inputs";
-    std::string result = "ps2n-generation-v1\n" + sha256_file(PS2N_RECOMP_EXE) + "\n" + selected +
+    std::string result = "ps2n-generation-v1\n" + sha256_file(recompiler()) + "\n" + selected +
         "\n" + sha256_file(game.dir / "config.toml") + "\n" + sha256_file(metadata) + "\n";
     std::istringstream description(read_text(metadata));
     std::string line;
@@ -309,7 +338,7 @@ void recompile(const Game& game) {
     const auto generated = game.dir / game.native_output;
     ps2native::create_directories(generated);
     const auto before = generation_inputs(game);
-    run_tool(PS2N_RECOMP_EXE, {"config.toml"}, game.dir, game.dir / "recomp.log");
+    run_tool(recompiler(), {"config.toml"}, game.dir, game.dir / "recomp.log");
     const auto outputs = generation_outputs(game);
     if (generation_inputs(game) != before || outputs == "missing")
         throw std::runtime_error("preparation inputs changed or native output is missing; receipt not published");
@@ -319,6 +348,47 @@ void recompile(const Game& game) {
 // The build tree was configured inside a compiler environment; rebuilds started
 // from the launcher or a plain shell must see the same one.
 void apply_build_environment() {
+#ifdef _WIN32
+    if (!package_root.empty()) {
+        static bool initialized = false;
+        if (initialized) return;
+        ps2native::create_directories(build_root());
+        const auto log = build_root() / "msvc-setup.log";
+        const auto* windows = _wgetenv(L"SystemRoot");
+        if (!windows) throw std::runtime_error("SystemRoot is unavailable");
+        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd"},
+                                     package_root / "sdk", log);
+        if (code != 0)
+            throw std::runtime_error("Install Visual Studio Build Tools: Desktop development with C++ (MSVC x64 and Windows SDK). See " + path_utf8(log));
+        const auto bytes = read_text(log);
+        if (bytes.size() % 2) throw std::runtime_error("Invalid MSVC environment encoding");
+        std::wstring wide;
+        for (size_t i = 0; i < bytes.size(); i += 2)
+            wide += wchar_t(uint8_t(bytes[i]) | uint16_t(uint8_t(bytes[i + 1])) << 8);
+        std::wistringstream lines(wide);
+        bool have_include = false, have_lib = false, have_path = false;
+        for (std::wstring line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == L'\r') line.pop_back();
+            const auto equal = line.find(L'=');
+            if (equal == line.npos) continue;
+            auto name = line.substr(0, equal);
+            for (auto& c : name) c = std::towupper(c);
+            if (name != L"INCLUDE" && name != L"LIB" && name != L"LIBPATH" && name != L"PATH") continue;
+            if (_wputenv_s(name.c_str(), line.substr(equal + 1).c_str()) != 0)
+                throw std::runtime_error("Cannot configure MSVC environment");
+            have_include |= name == L"INCLUDE";
+            have_lib |= name == L"LIB";
+            have_path |= name == L"PATH";
+        }
+        if (!have_include || !have_lib || !have_path)
+            throw std::runtime_error("Incomplete MSVC environment; check the Windows SDK installation");
+        // Keep the compiler locale consistent between configuration and builds.
+        if (_wputenv_s(L"VSLANG", L"1033") != 0)
+            throw std::runtime_error("Cannot configure MSVC diagnostic language");
+        initialized = true;
+        return;
+    }
+#endif
     for (const auto& [name, value] : ps2n_build::kEnvironment) {
         if (value.empty()) continue;
 #ifdef _WIN32
@@ -347,12 +417,28 @@ void build(const Game& game, bool configure) {
     std::cout << "Building " << game.id << "...\n";
     apply_build_environment();
     // Add the selected game without dropping dependency records for previous targets.
-    const auto cache = fs::path(PS2N_BINARY_DIR) / "CMakeCache.txt";
-    if (configure || !fs::exists(cache) || !configured_game(read_text(cache), game.id))
-        run_tool(PS2N_CMAKE_COMMAND, {"-DPS2N_BUILD_GAME=" + game.id, fs::path(PS2N_BINARY_DIR).string()},
-                 PS2N_BINARY_DIR, game.dir / "configure.log");
-    run_tool(PS2N_CMAKE_COMMAND, {"--build", fs::path(PS2N_BINARY_DIR).string(), "--target", "ps2n-game-" + game.id},
-             PS2N_BINARY_DIR, game.dir / "build.log");
+    const auto cache = fs::path(build_root()) / "CMakeCache.txt";
+    if (configure || !fs::exists(cache) || !configured_game(read_text(cache), game.id) ||
+        (!package_root.empty() && !fs::exists(build_root() / "build.ninja"))) {
+        if (package_root.empty())
+            run_tool(cmake_tool(), {"-DPS2N_BUILD_GAME=" + game.id, path_utf8(build_root())},
+                     build_root(), game.dir / "configure.log");
+        else {
+            std::vector<std::string> args{"-S", path_utf8(package_root / "sdk"), "-B", path_utf8(build_root()),
+                "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPS2N_BUILD_GAME=" + game.id,
+                "-DPS2N_GAMES_DIR:PATH=" + path_utf8(games_root()),
+                "-DCMAKE_MAKE_PROGRAM=" + path_utf8(package_root / "tools/ninja.exe"),
+                "-DPython3_EXECUTABLE=" + path_utf8(package_root / "tools/python/python.exe")};
+            if (fs::exists(cache)) {
+                const auto utf8 = (package_root / "sdk").generic_u8string();
+                const auto source = "CMAKE_HOME_DIRECTORY:INTERNAL=" + std::string(utf8.begin(), utf8.end());
+                if (read_text(cache).find(source + "\n") == std::string::npos) args.emplace_back("--fresh");
+            }
+            run_tool(cmake_tool(), args, build_root(), game.dir / "configure.log");
+        }
+    }
+    run_tool(cmake_tool(), {"--build", path_utf8(build_root()), "--target", "ps2n-game-" + game.id},
+             build_root(), game.dir / "build.log");
 }
 
 struct ExecModule {
@@ -422,7 +508,7 @@ std::optional<ExecModule> exec_module(const Game& game, const BrowserFirmware& f
     if (sha256_file(binary) != identity) throw std::runtime_error("prepared executable image changed");
     ExecModule module;
     module.game.id = identity;
-    module.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / identity;
+    module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
     module.game.elf = path_utf8(binary);
     module.game.native_output = "g";
     module.base = base; module.size = size;
@@ -450,7 +536,7 @@ std::vector<ExecModule> loaded_modules(const Game& game) {
             throw std::runtime_error("loaded-image receipt differs from its image: " + path_utf8(item.path()));
         ExecModule module;
         module.game.id = identity;
-        module.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / identity;
+        module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
         module.game.elf = path_utf8(binary);
         module.game.native_output = "g";
         module.base = base; module.size = size;
@@ -496,7 +582,7 @@ std::vector<ExecModule> xff_modules(const Game& game) {
         const auto identity = sha256_hex(linked.text);
         ExecModule module;
         module.game.id = identity;
-        module.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / identity;
+        module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
         module.game.native_output = "g";
         module.base = code.address; module.size = code.size;
         ps2native::create_directories(module.game.dir);
@@ -609,7 +695,7 @@ void prepare_module(const ExecModule& module) {
     // A recapture can list more starts (code pointers); keep the entry points learned since.
     if (!fs::exists(module.game.dir / "config.toml")) write_text(module.game.dir / "config.toml", module.config);
     else (void)add_entry_points(module.game, module.entries);
-    run_tool(PS2N_RECOMP_EXE, {"config.toml", "--describe-inputs", "generation.inputs"},
+    run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
         module.game.dir, module.game.dir / "recomp.log");
     if (!generation_current(module.game)) recompile(module.game);
 }
@@ -644,9 +730,10 @@ void ensure_prepared(Game& game, bool configure = false) {
     };
     apply_build_environment();
     // Configuring requires every captured module translated, and building the tools configures.
-    if (fs::exists(fs::path(PS2N_RECOMP_EXE))) prepare_modules();
-    run_tool(PS2N_CMAKE_COMMAND, {"--build", fs::path(PS2N_BINARY_DIR).string(), "--target", "ps2recomp_tools"},
-             PS2N_BINARY_DIR, game.dir / "build.log");
+    if (fs::exists(fs::path(recompiler()))) prepare_modules();
+    if (package_root.empty())
+        run_tool(cmake_tool(), {"--build", path_utf8(build_root()), "--target", "ps2recomp_tools"},
+                 build_root(), game.dir / "build.log");
     prepare_modules();  // a rebuilt recompiler regenerates; unchanged inputs are skipped
     // Functions of the game's own image that captured modules import: declared together instead of
     // one learning round (session, recompile, build) per first call.
@@ -677,7 +764,7 @@ void ensure_prepared(Game& game, bool configure = false) {
     restore_heuristic_stores(game);
     restore_runtime_stubs(game);
     ps2native::create_directories(game.dir / "generated");
-    run_tool(PS2N_RECOMP_EXE, {"config.toml", "--describe-inputs", "generation.inputs"},
+    run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");
     if (!generation_current(game)) recompile(game);
     generate_vu1_blocks(game);
@@ -685,7 +772,7 @@ void ensure_prepared(Game& game, bool configure = false) {
 }
 
 fs::path game_executable(const Game& game) {
-    return fs::path(PS2N_RUNTIME_DIR) / from_utf8("ps2n-game-" + game.id + PS2N_EXE_SUFFIX);
+    return fs::path(runtime_directory()) / from_utf8("ps2n-game-" + game.id + PS2N_EXE_SUFFIX);
 }
 
 // Library code runs as the game's own recompiled code, like reference ports;
@@ -736,7 +823,7 @@ bool restore_runtime_stubs(const Game& game) {
 
 void analyze(const Game& game) {
     const auto elf = game.dir / "cd" / from_utf8(game.elf);
-    run_tool(PS2N_ANALYZER_EXE, {path_utf8(elf), "config.toml"}, game.dir, game.dir / "analyzer.log");
+    run_tool(analyzer(), {path_utf8(elf), "config.toml"}, game.dir, game.dir / "analyzer.log");
     std::istringstream original(read_text(game.dir / "config.toml"));
     std::string config;
     for (std::string line; std::getline(original, line);) {
@@ -894,7 +981,7 @@ std::string prepare_console_elf(const Game& game) {
     const auto identity = sha256_hex(image);
     ExecModule module;
     module.game.id = identity;
-    module.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / identity;
+    module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
     module.game.elf = path_utf8(executable);
     module.game.native_output = "g";
     module.base = base; module.size = static_cast<uint32_t>(image.size());
@@ -954,7 +1041,7 @@ void prepare_console_firmware(const Game& browser) {
         if (!fs::exists(binary) || sha256_file(binary) != payloadIdentity) write_file_atomically(binary, unpacked->bytes);
         ExecModule payload;
         payload.game.id = payloadIdentity;
-        payload.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / payloadIdentity;
+        payload.game.dir = fs::path(build_root()) / "ee-aot" / payloadIdentity;
         payload.game.elf = path_utf8(fs::absolute(binary)); payload.game.native_output = "g";
         payload.config = "[general]\ninput=" + quoted_toml_path(fs::absolute(binary)) +
             "\noutput=\"g\"\nmodule_id=\"" + payloadIdentity + "\"\n[raw_image]\nload_address=" +
@@ -976,7 +1063,7 @@ int run_console(Game game, const fs::path& control, const std::string& initial) 
         throw std::runtime_error("Console firmware payload was not prepared before execution");
     std::vector<std::string> arguments{game.elf, "--bios", game.rom0, game.rom0_sha256,
         game.console_profile, game.nvm, game.nvm_sha256, "--console", path_utf8(fs::absolute(control)), initial,
-        "--state-root", path_utf8(console_state_root(games_root().parent_path() / "console"))};
+        "--state-root", path_utf8(console_state_root(package_root.empty() ? games_root().parent_path() / "console" : package_data / "console"))};
     // Console sessions never restart for missing code: report the preparation gap intact.
     bool missing = false;
     std::string tail;
@@ -1054,7 +1141,7 @@ int run(Game game) {
                 game.console_profile,game.nvm,game.nvm_sha256});
         }
         arguments.emplace_back("--state-root");
-        arguments.emplace_back(path_utf8(console_state_root(games_root().parent_path() / "console")));
+        arguments.emplace_back(path_utf8(console_state_root(package_root.empty() ? games_root().parent_path() / "console" : package_data / "console")));
         const auto code = run_process(game_executable(game), arguments, game.dir / "cd", log,
             [&](std::string_view output) {
                 // Keep a short overlap so a report split across reads is still seen.
@@ -1120,6 +1207,16 @@ int usage() {
 
 template <class C> int main_impl(int argc, C** argv) {
     try {
+        initialize_package();
+        if (argc == 2 && path_utf8(fs::path(argv[1])) == "--version") {
+            std::cout << "ps2-native " << PS2N_VERSION << '\n';
+            return 0;
+        }
+        if (argc == 2 && path_utf8(fs::path(argv[1])) == "--check-setup") {
+            apply_build_environment();
+            std::cout << "Preparation setup ready" << (package_root.empty() ? " (developer build)" : " (packaged Windows x64 SDK)") << "\n";
+            return 0;
+        }
         if (argc >= 7 && path_utf8(fs::path(argv[1])) == "console") {
             auto browser = prepare_browser(fs::path(argv[2]), path_utf8(fs::path(argv[3])), fs::path(argv[4]), false);
             fs::path control;

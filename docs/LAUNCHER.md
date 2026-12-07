@@ -1,5 +1,16 @@
 # Launcher desktop — arquitetura, contratos e validação
 
+## Alpha Windows x64 — preparação local
+
+A candidata `0.1.0-alpha.1` usa o launcher e supervisor atuais com o mesmo runtime PS2Recomp pré-compilado. Consulte os [requisitos e passos da alpha](../README.pt-BR.md#candidata-alpha-windows-x64-não-publicada). O SDK é relocável: não usa a árvore de build do mantenedor, e as funções CMake de módulos EE/IOP/VU e jogos são compartilhadas com o build de desenvolvimento.
+
+Para montar o pacote a partir de um build MSVC x64/Ninja Release com Qt e paraLLEl-GS, solicite o codemodel CMake criando `out/build/.cmake/api/v1/query/codemodel-v2` antes da configuração; compile `ps2n`, `ps2-native` e `ps2n-sdk-probe`. Execute `python scripts/package-windows.py --build out/build --output <pasta-nova>`. O alvo probe não contém firmware/jogo e fornece o contrato de headers, defines e bibliotecas do SDK pela file API do CMake. Ferramentas/fontes fixadas em `deps.lock.json` são baixadas quando ausentes e verificadas por SHA-256. O script não publica, cria tag ou faz push. O workflow `Release candidate - Windows x64` reutiliza o build do launcher, monta e verifica o pacote, testa o SDK em ambiente limpo e anexa ZIP + SHA-256 como artefatos do Actions por sete dias. Roda em push/PR e manualmente; não cria tag nem GitHub Release. Esse teste não comprova boot ou gameplay.
+
+O pacote inclui `package-manifest.json` e `verify-package.py`; execute o verificador antes da distribuição e após copiar/extrair. O manifesto detecta arquivos alterados, ausentes e extras; não é assinatura digital. Sources e notices acompanham as dependências. Não incluir BIOS, discos, saves, NVM, capas baixadas nem traduções de conteúdo do usuário.
+
+## Histórico anterior à integração atual
+
+
 A política atual é AOT + HLE nativo: a BIOS/interface original e os jogos são alvos obrigatórios. HLE pode fornecer serviços de sistema, mas não telas substitutas. Interpretadores ficam somente em binários de validação. O comportamento de diagnóstico descrito abaixo é histórico e não autoriza fallback no produto. Ver [AGENTS.md](../AGENTS.md) e [arquitetura](ARCHITECTURE.md).
 
 O executável `ps2-native` é o launcher desktop de desenvolvimento: organiza os dumps de BIOS, a NVM do console e as imagens de disco **do próprio usuário** e executa o diagnóstico de boot existente (`ps2n-boot`). Ele **não substitui** o Browser, a System Configuration nem o boot de disco do firmware: essas telas pertencem ao sistema original e só aparecerão quando o runtime puder executá-lo. Nenhuma tela do sistema é simulada; ações indisponíveis aparecem bloqueadas com o motivo.

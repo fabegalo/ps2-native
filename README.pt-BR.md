@@ -16,6 +16,16 @@
 
 > **Experimental, mas já roda jogos comerciais.** God of War, Shadow of the Colossus e Super Bust-A-Move iniciam a partir do disco do próprio usuário, são recompilados antecipadamente e rodam de forma nativa, com imagem, som e controle. A compatibilidade ainda é restrita, a velocidade varia por cena e nada aqui é um lançamento. CI aprovada não comprova jogabilidade em cada plataforma.
 
+## Candidata alpha Windows x64 (não publicada)
+
+O pacote local `0.1.0-alpha.1` inclui launcher, ferramentas PS2Recomp, SDK do runtime pré-compilado, CMake, Ninja e Python embutido. Para preparar conteúdo, instale **Visual Studio Build Tools com Desenvolvimento para desktop com C++, MSVC x64 na versão `minimum_msvc` indicada em `sdk/ps2n-sdk.json` ou mais recente e Windows SDK**. BIOS e discos devem ser seus e autorizados; não acompanham o pacote. O modo Fidelity exige GPU/driver Vulkan; a validação de hardware é Windows 11 x64 / RTX 4070.
+
+Extraia a pasta completa, execute `ps2n.exe --check-setup` e abra `ps2-native.exe`. Importe BIOS/disco, selecione o perfil correspondente e use Jogar ou as ações do console. O primeiro preparo compila o software original e pode levar vários minutos e ocupar vários GiB. O pacote não instala programas nem baixa compilador automaticamente. Confira os arquivos com `tools\python\python.exe verify-package.py .`.
+
+Conteúdo preparado fica em `%LOCALAPPDATA%/ps2-native/native`; cartões/NVM ficam em `%LOCALAPPDATA%/ps2-native/console`. `PS2N_DATA_DIR` seleciona uma raiz de dados compartilhada explícita. `--data-dir` do launcher altera biblioteca/configurações, sem redirecionar o armazenamento do console. Nunca apague a pasta `console` para limpar cache de build.
+
+A compatibilidade ainda é limitada. Killzone apresenta ruído forte no áudio, artefatos e baixo desempenho; está fora do conjunto validado para a alpha. Uma falha de formatação do Browser permanece sem causa confirmada, apesar de novas tentativas isoladas bem-sucedidas. Outras plataformas, todas as revisões de firmware, boot DVD9 pelo console, jogos completos e velocidade estável não estão certificados. Consulte [as evidências e limitações atuais](docs/NEXT-TASK.md). O pacote local inclui fontes, avisos das dependências, manifesto de arquivos e verificador; nenhuma release foi publicada.
+
 ## O que é o ps2-native?
 
 O objetivo é executar os **jogos e a BIOS/Browser originais do PlayStation 2** em computadores modernos, seguindo o modelo do x360-native: o código do jogo é traduzido estaticamente (**AOT**) para código nativo e o resto do console vem de um runtime compartilhado com serviços HLE nativos. Cada jogo passa pelo mesmo fluxo genérico (**Importar → Preparar → Jogar**), não por um port individual: quando um título novo falha, a correção vai para o componente compartilhado.

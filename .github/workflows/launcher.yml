@@ -16,6 +16,9 @@ on:
       - "tests/content_tests.cpp"
       - "tests/iso_image.hpp"
       - "tools/**"
+      - "scripts/package*"
+      - "scripts/verify-package.py"
+      - "tests/package*"
       - "cmake/**"
       - "CMakeLists.txt"
       - "deps.lock.json"
@@ -23,6 +26,11 @@ on:
       - ".github/workflows/launcher.yml"
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      windows_alpha:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,25 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x86-64 (Qt 6.8.3)
-            os: windows-2025
-            arch: x64
-          - name: Windows ARM64 (Qt 6.8.3)
-            os: windows-11-arm
-            arch: ARM64
-          - name: Linux x86-64 (Ubuntu Qt 6.4)
-            os: ubuntu-24.04
-            arch: x64
-          - name: Linux ARM64 (Ubuntu Qt 6.4)
-            os: ubuntu-24.04-arm
-            arch: ARM64
-          - name: macOS Intel x86-64 (Homebrew Qt)
-            os: macos-15-intel
-            arch: x64
-          - name: macOS Apple Silicon ARM64 (Homebrew Qt)
-            os: macos-15
-            arch: ARM64
+        include: >-
+          ${{ fromJSON(inputs.windows_alpha &&
+          '[{"name":"Windows x86-64 (Qt 6.8.3)","os":"windows-2025","arch":"x64"}]' ||
+          '[{"name":"Windows x86-64 (Qt 6.8.3)","os":"windows-2025","arch":"x64"},{"name":"Windows ARM64 (Qt 6.8.3)","os":"windows-11-arm","arch":"ARM64"},{"name":"Linux x86-64 (Ubuntu Qt 6.4)","os":"ubuntu-24.04","arch":"x64"},{"name":"Linux ARM64 (Ubuntu Qt 6.4)","os":"ubuntu-24.04-arm","arch":"ARM64"},{"name":"macOS Intel x86-64 (Homebrew Qt)","os":"macos-15-intel","arch":"x64"},{"name":"macOS Apple Silicon ARM64 (Homebrew Qt)","os":"macos-15","arch":"ARM64"}]') }}
     runs-on: ${{ matrix.os }}
     env:
       QT_QPA_PLATFORM: offscreen
@@ -146,15 +139,63 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products * -property installationPath
+          if (-not $installation) { throw "Visual Studio C++ tools not found" }
+          Import-Module "$installation\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          $arch = "${{ matrix.arch }}".ToLowerInvariant()
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=$arch"
           $extra = @()
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
-          cmake -S . -B out/build -G "Visual Studio 18 2026" -A "${{ matrix.arch }}" -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX" @extra
+          $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests")
+          if ("${{ inputs.windows_alpha }}" -eq "true") {
+            python scripts/fetch-pcsx2-components.py --group graphics_devices
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Force out/build/.cmake/api/v1/query | Out-Null
+            New-Item -ItemType File -Force out/build/.cmake/api/v1/query/codemodel-v2 | Out-Null
+            $extra += "-DPS2N_PARALLEL_GS=ON"
+            $targets += "ps2n-sdk-probe"
+          }
+          if ("${{ inputs.windows_alpha }}" -eq "true") {
+            cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX" @extra
+          } else {
+            cmake -S . -B out/build -G "Visual Studio 18 2026" -A "${{ matrix.arch }}" -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX" @extra
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build out/build --config Release --parallel 2 --target @targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build launcher and its tools
+        if: runner.os != 'Windows'
         run: cmake --build out/build --config Release --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests
 
       - name: Test launcher core and UI
-        run: ctest --test-dir out/build -C Release -R "^launcher-" --output-on-failure
+        run: ctest --test-dir out/build -C Release -R "^(launcher-|package-integrity-fixtures)" --output-on-failure
 
-# Developer-only proof of concept. No publishing or release automation.
+      - name: Stage and test Windows x64 alpha
+        if: inputs.windows_alpha
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP "Alpha portÃ¡til Windows x64"
+          $data = Join-Path $env:RUNNER_TEMP "alpha-sdk-data"
+          $archive = Join-Path $env:RUNNER_TEMP "ps2-native-0.1.0-alpha.1-windows-x64.zip"
+          python scripts/package-windows.py --build out/build --output "$package" --archive "$archive"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/verify-package.py "$package"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/package_smoke.py "$package" "$data"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Upload verified Windows x64 candidate
+        if: inputs.windows_alpha
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ps2-native-0.1.0-alpha.1-windows-x64
+          path: |
+            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-windows-x64.zip
+            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+# Actions artifacts only. No tag or GitHub Release is created.

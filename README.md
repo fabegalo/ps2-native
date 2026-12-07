@@ -14,7 +14,17 @@
 
 </div>
 
-> **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow, speed varies by scene and nothing here is a release. Passing CI does not prove gameplay on every platform.
+> **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow, speed varies by scene; the first Windows x64 alpha is being prepared locally. Passing CI does not prove gameplay on every platform.
+
+## Windows x64 alpha candidate (not published)
+
+The local `0.1.0-alpha.1` package includes the launcher, PS2Recomp tools, precompiled runtime SDK, CMake, Ninja and embedded Python. Preparation still requires **Visual Studio Build Tools with Desktop development with C++, MSVC x64 at least the `minimum_msvc` version recorded in `sdk/ps2n-sdk.json`, and the Windows SDK**. Use your own authorized BIOS and disc images; none are included. A Vulkan-capable GPU and its driver are required for Fidelity mode; the hardware validation is Windows 11 x64 / RTX 4070.
+
+Extract the entire package, run `ps2n.exe --check-setup`, then open `ps2-native.exe`. Import a BIOS and disc, select the matching console profile, and use Play or the console actions. The first preparation compiles the original software and may take several minutes and multiple GiB. The package does not install software or download a compiler automatically. Verify its files with `tools\python\python.exe verify-package.py .`.
+
+Prepared content is stored under `%LOCALAPPDATA%/ps2-native/native`; console cards and NVM use `%LOCALAPPDATA%/ps2-native/console`. `PS2N_DATA_DIR` selects an explicit shared data root. The launcher's `--data-dir` changes its library/settings, not the console's persistent storage. Never delete the console directory to clear a build cache.
+
+This is experimental software with narrow compatibility. Killzone has unresolved loud audio noise, graphical artifacts and low performance; it is outside the verified alpha set. A reported Browser formatting failure remains unexplained despite successful isolated retries. Other platforms, all firmware revisions, DVD9 console boot, complete games and stable frame rates are not certified. See [the current evidence and limitations](docs/NEXT-TASK.md). Local packages include source archives, dependency notices, a file manifest and its verifier; no release has been published.
 
 ## What is ps2-native?
 

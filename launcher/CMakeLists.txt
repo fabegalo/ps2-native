@@ -31,7 +31,7 @@ set_target_properties(ps2-native PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME ps2-native
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
-target_compile_definitions(ps2-native PRIVATE PS2N_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(ps2-native PRIVATE PS2N_VERSION="${PS2N_VERSION_LABEL}")
 target_include_directories(ps2-native PRIVATE src)
 target_link_libraries(ps2-native PRIVATE ps2n_content
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)

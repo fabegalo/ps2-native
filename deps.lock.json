@@ -3121,6 +3121,17 @@
           "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "b6f8d06fc344cbc193c687024064c20bf237923117cd3957c97131bb74ab359d",
           "ps2xRuntime/CMakeLists.txt": "a53176c2a42ed02f089599d06233941ed7d40bcbe56183f3fc58871356dba5d6"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0230-fix-arm64-gs-spin-hint.patch",
+        "sha256": "0743cfc65531508bc9e2ff6e29ec61f73c31e8c750a1ad49e05de1e40fab3110",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "b6f8d06fc344cbc193c687024064c20bf237923117cd3957c97131bb74ab359d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "be33991df7024ac439a1c6c5e33e3642bffc2300e82f35fcd24e2e04bbd55e81"
+        }
       }
     ]
   },
@@ -3278,6 +3289,189 @@
       "tests/cpu/ee_simd/funnel.elf": "4f06ab69df1300c7b04d17bb02decfeccbe9d8d35ad85a1eff353cc51b2a52d3",
       "tests/cpu/ee_simd/funnel.expected": "ab2ff94c10c98dc908debbf440598d66cca9a349b118aad537410cbcee412c7e",
       "LICENSE.md": "46d9b612667d324da59b8a7bb0adf3be40f6a3eff68ade1b246d667181564edf"
+    }
+  },
+  "windows_alpha_tools": {
+    "python": {
+      "version": "3.15.2",
+      "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip",
+      "sha256": "d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62",
+      "license": "PSF-2.0",
+      "source_url": "https://www.python.org/ftp/python/3.15.2/Python-3.15.2.tar.xz"
+    },
+    "qt_sources": {
+      "qtbase": {
+        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz",
+        "sha256": "56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80"
+      },
+      "qtdeclarative": {
+        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtdeclarative-everywhere-src-6.8.3.tar.xz",
+        "sha256": "1f03a2b8f5588b4face7da87926e9b2c1372b3a32157c52df07a75067a9db1af"
+      },
+      "qtsvg": {
+        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtsvg-everywhere-src-6.8.3.tar.xz",
+        "sha256": "35eb516460f00f264eb504baa253432384351cf23fb9980a5857190e8deef438"
+      },
+      "qtimageformats": {
+        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtimageformats-everywhere-src-6.8.3.tar.xz",
+        "sha256": "049bfb99845e4801672aca07c3c4fc4c140f932a3a33faa899419579e33ef1c8"
+      }
+    },
+    "native_sources": {
+      "ffmpeg-build": {
+        "url": "https://codeload.github.com/System233/ffmpeg-msvc-prebuilt/tar.gz/26dba63b3c0563bb9c01288a1682b1e03b6ef92d",
+        "filename": "ffmpeg-build-26dba63b3c05.tar.gz",
+        "sha256": "3a9f95dac266afbd1af04e3a30c302e59a826aa04d93734c6d3aa73a57298fab",
+        "repo": "System233/ffmpeg-msvc-prebuilt",
+        "commit": "26dba63b3c0563bb9c01288a1682b1e03b6ef92d"
+      },
+      "ffmpeg": {
+        "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/b08d7969c550a804a59511c7b83f2dd8cc0499b8",
+        "filename": "ffmpeg-b08d7969c550.tar.gz",
+        "sha256": "02fa6d9827da3b6786e4df821218cc036db2b4481e7f48267c2dcda695633afc",
+        "repo": "FFmpeg/FFmpeg",
+        "commit": "b08d7969c550a804a59511c7b83f2dd8cc0499b8"
+      },
+      "ffmpeg-sdl": {
+        "url": "https://codeload.github.com/libsdl-org/SDL/tar.gz/c98c4fbff6d8f3016a3ce6685bf8f43433c3efcc",
+        "filename": "ffmpeg-sdl-c98c4fbff6d8.tar.gz",
+        "sha256": "f317865b415d06c9cc24a705d21f77ed5a944c438630faec43ba26b41914ffde",
+        "repo": "libsdl-org/SDL",
+        "commit": "c98c4fbff6d8f3016a3ce6685bf8f43433c3efcc"
+      },
+      "freetype": {
+        "url": "https://codeload.github.com/freetype/freetype/tar.gz/42608f77f20749dd6ddc9e0536788eaad70ea4b5",
+        "filename": "freetype-42608f77f207.tar.gz",
+        "sha256": "68ce87bb59ea209eb7350f41a94a27519ce16b37011b475a1e62d4abee154b66",
+        "repo": "freetype/freetype",
+        "commit": "42608f77f20749dd6ddc9e0536788eaad70ea4b5"
+      },
+      "fribidi": {
+        "url": "https://codeload.github.com/fribidi/fribidi/tar.gz/68162babff4f39c4e2dc164a5e825af93bda9983",
+        "filename": "fribidi-68162babff4f.tar.gz",
+        "sha256": "fa34a057a414c85f7e1f3c0fd717bc93d74d370ed474ef2feca90868b4938f72",
+        "repo": "fribidi/fribidi",
+        "commit": "68162babff4f39c4e2dc164a5e825af93bda9983"
+      },
+      "harfbuzz": {
+        "url": "https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/9ef44a2d67ac870c1f7f671f6dc98d08a2579865",
+        "filename": "harfbuzz-9ef44a2d67ac.tar.gz",
+        "sha256": "c82a779d9144c383f23f9d7cc8125e96ec90b137be767a9cc9c47a32502b15fb",
+        "repo": "harfbuzz/harfbuzz",
+        "commit": "9ef44a2d67ac870c1f7f671f6dc98d08a2579865"
+      },
+      "libass": {
+        "url": "https://codeload.github.com/libass/libass/tar.gz/e46aedea0a0d17da4c4ef49d84b94a7994664ab5",
+        "filename": "libass-e46aedea0a0d.tar.gz",
+        "sha256": "e953d018db99436a9bf7aa907bbd80c1be2024ba46cf2bec5fbaa6f844438d70",
+        "repo": "libass/libass",
+        "commit": "e46aedea0a0d17da4c4ef49d84b94a7994664ab5"
+      },
+      "libjxl": {
+        "url": "https://codeload.github.com/libjxl/libjxl/tar.gz/538c140df1e5390ce51b90a81058c53ca5af5aad",
+        "filename": "libjxl-538c140df1e5.tar.gz",
+        "sha256": "e2413124ca48f8656b9ab46c5e8751b88e4f197d97aa308521b61aed019c5036",
+        "repo": "libjxl/libjxl",
+        "commit": "538c140df1e5390ce51b90a81058c53ca5af5aad"
+      },
+      "libvpx": {
+        "url": "https://codeload.github.com/webmproject/libvpx/tar.gz/6f0c446c7b88d384a1c09caf33ec132e7ee24aea",
+        "filename": "libvpx-6f0c446c7b88.tar.gz",
+        "sha256": "badef27ee3888bf5dceb01fbead488b3ae99d2d095d8c758c92c7b4f4002e3d7",
+        "repo": "webmproject/libvpx",
+        "commit": "6f0c446c7b88d384a1c09caf33ec132e7ee24aea"
+      },
+      "libwebp": {
+        "url": "https://codeload.github.com/webmproject/libwebp/tar.gz/4c85d860ea4ebddd47e4718880036268a80c1492",
+        "filename": "libwebp-4c85d860ea4e.tar.gz",
+        "sha256": "773e52107d8d47c80e71c9a5556aece862bc398e654b4010987bd421e6b339d5",
+        "repo": "webmproject/libwebp",
+        "commit": "4c85d860ea4ebddd47e4718880036268a80c1492"
+      },
+      "nv-codec-headers": {
+        "url": "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/c69278340ab1d5559c7d7bf0edf615dc33ddbba7",
+        "filename": "nv-codec-headers-c69278340ab1.tar.gz",
+        "sha256": "0d06ccc7410671e8ea075f29abb7c1f6c793574d8c768dc1bc96b142797b6628",
+        "repo": "FFmpeg/nv-codec-headers",
+        "commit": "c69278340ab1d5559c7d7bf0edf615dc33ddbba7"
+      },
+      "openexr": {
+        "url": "https://codeload.github.com/AcademySoftwareFoundation/openexr/tar.gz/55d1a1404cec5b4b187009d9f7fe55a5622ac4e5",
+        "filename": "openexr-55d1a1404cec.tar.gz",
+        "sha256": "18f26672dfadc2d55d954806338d6f3d1324cd17a61a3b244350cd047f509e28",
+        "repo": "AcademySoftwareFoundation/openexr",
+        "commit": "55d1a1404cec5b4b187009d9f7fe55a5622ac4e5"
+      },
+      "zlib": {
+        "url": "https://codeload.github.com/madler/zlib/tar.gz/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf",
+        "filename": "zlib-51b7f2abdade.tar.gz",
+        "sha256": "d9e270d46252734aa49770fbc544125391617956266f220bd63216c834f3a522",
+        "repo": "madler/zlib",
+        "commit": "51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf"
+      },
+      "brotli": {
+        "url": "https://codeload.github.com/google/brotli/tar.gz/36533a866ed1ca4b75cf049f4521e4ec5fe24727",
+        "filename": "brotli-36533a866ed1.tar.gz",
+        "sha256": "9dbeae5b67739ad00f8e355a20f9af5507ed578abace0a4939a54c6c2b597005",
+        "repo": "google/brotli",
+        "commit": "36533a866ed1ca4b75cf049f4521e4ec5fe24727"
+      },
+      "highway": {
+        "url": "https://codeload.github.com/google/highway/tar.gz/457c891775a7397bdb0376bb1031e6e027af1c48",
+        "filename": "highway-457c891775a7.tar.gz",
+        "sha256": "5124b0501c98d9930dbb065bfa1a5bbbd59ce0f12facb7e1e33aaef01a5f1f1a",
+        "repo": "google/highway",
+        "commit": "457c891775a7397bdb0376bb1031e6e027af1c48"
+      },
+      "lcms": {
+        "url": "https://codeload.github.com/mm2/Little-CMS/tar.gz/65c63bf549d78253c14b30b3d62cb668bbbe612c",
+        "filename": "lcms-65c63bf549d7.tar.gz",
+        "sha256": "dbb06804f1d6f80dd79f86a662748402d778c2ca4270c2b1faeff069bda40449",
+        "repo": "mm2/Little-CMS",
+        "commit": "65c63bf549d78253c14b30b3d62cb668bbbe612c"
+      },
+      "libjpeg-turbo": {
+        "url": "https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/8ecba3647edb6dd940463fedf38ca33a8e2a73d1",
+        "filename": "libjpeg-turbo-8ecba3647edb.tar.gz",
+        "sha256": "ed729127097af5000bfeddc6b3e679c4363bb1618ebfc07efb6b47f576471b4b",
+        "repo": "libjpeg-turbo/libjpeg-turbo",
+        "commit": "8ecba3647edb6dd940463fedf38ca33a8e2a73d1"
+      },
+      "libpng": {
+        "url": "https://codeload.github.com/pnggroup/libpng/tar.gz/f135775ad4e5d4408d2e12ffcc71bb36e6b48551",
+        "filename": "libpng-f135775ad4e5.tar.gz",
+        "sha256": "873e4175b4f4c8980d8d92b5f48190f0a517278ae7be307918870c87fac23fb9",
+        "repo": "pnggroup/libpng",
+        "commit": "f135775ad4e5d4408d2e12ffcc71bb36e6b48551"
+      },
+      "sjpeg": {
+        "url": "https://codeload.github.com/webmproject/sjpeg/tar.gz/e5ab13008bb214deb66d5f3e17ca2f8dbff150bf",
+        "filename": "sjpeg-e5ab13008bb2.tar.gz",
+        "sha256": "35c5ad32fd422d279f394dced490208674284ae2f58221c1dfb981dbbdf695b5",
+        "repo": "webmproject/sjpeg",
+        "commit": "e5ab13008bb214deb66d5f3e17ca2f8dbff150bf"
+      },
+      "cmake": {
+        "url": "https://codeload.github.com/microsoft/CMake/tar.gz/c7fa398076032bacada0befd8e5e2bf7ad22b14d",
+        "filename": "cmake-c7fa39807603.tar.gz",
+        "sha256": "606561f34563868ae8149ecf4866ae80a556593f4252de5ec57e91f81ef3905f",
+        "repo": "microsoft/CMake",
+        "commit": "c7fa398076032bacada0befd8e5e2bf7ad22b14d"
+      },
+      "ninja": {
+        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/v1.12.1",
+        "filename": "ninja-v1.12.1.tar.gz",
+        "sha256": "821bdff48a3f683bc4bb3b6f0b5fe7b2d647cf65d52aeb63328c91a6c6df285a",
+        "repo": "ninja-build/ninja",
+        "commit": "v1.12.1"
+      },
+      "skcms": {
+        "url": "https://codeload.github.com/google/skcms/tar.gz/42030a771244ba67f86b1c1c76a6493f873c5f91",
+        "filename": "skcms-42030a771244.tar.gz",
+        "sha256": "f070f9f7ac770ea2aab977cdc628e087a0eabaae9dd04883a511dfd6e37232b5",
+        "commit": "42030a771244ba67f86b1c1c76a6493f873c5f91",
+        "strip_components": 1
+      }
     }
   }
 }
