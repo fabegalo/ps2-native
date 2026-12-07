@@ -18,6 +18,13 @@ package_spec.loader.exec_module(package)
 
 
 class PackageIntegrity(unittest.TestCase):
+    def test_old_and_new_cmake_architecture_format(self):
+        for architecture in ['x64', '"x64"']:
+            contract = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n'
+            self.assertTrue(package.is_msvc_x64(contract))
+            self.assertFalse(package.is_msvc_x64(contract.replace('x64', 'ARM64')))
+            self.assertFalse(package.is_msvc_x64(contract.replace('MSVC', 'Clang')))
+
     def test_msvc_response_preserves_unicode_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             response = Path(directory) / 'link.rsp'

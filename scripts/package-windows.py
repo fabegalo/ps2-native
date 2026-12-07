@@ -86,6 +86,12 @@ def abi_identity(files, minimum_msvc):
     return hashlib.sha256(contract.encode('utf-8')).hexdigest()
 
 
+def is_msvc_x64(contract):
+    return all(re.search(r'set\(' + name + r'\s+"?' + value + r'"?\)', contract)
+               for name, value in [('CMAKE_CXX_COMPILER_ID', 'MSVC'),
+                                   ('CMAKE_CXX_COMPILER_ARCHITECTURE_ID', 'x64')])
+
+
 def emit_sdk(build, destination, cache):
     sdk = destination / 'sdk'
     probe = target_model(build, 'ps2n-sdk-probe')
@@ -343,7 +349,7 @@ def main():
         parser.error('A Release build with paraLLEl-GS is required')
     compiler_file = max(build.glob('CMakeFiles/*/CMakeCXXCompiler.cmake'), key=lambda p: p.stat().st_mtime_ns)
     compiler_contract = compiler_file.read_text(encoding='utf-8')
-    if 'set(CMAKE_CXX_COMPILER_ID "MSVC")' not in compiler_contract or 'set(CMAKE_CXX_COMPILER_ARCHITECTURE_ID x64)' not in compiler_contract:
+    if not is_msvc_x64(compiler_contract):
         parser.error('The package requires a native MSVC x64 build')
     subprocess.run([shutil.which('pwsh') or 'powershell.exe', '-NoProfile', '-File',
                     str(ROOT / 'scripts/apply-sdk-patches.ps1'), '-Check'], check=True)
