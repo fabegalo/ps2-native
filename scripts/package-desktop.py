@@ -428,9 +428,6 @@ def deploy_windows(build, output, cache, architecture):
         copy(build / 'ps2recomp-tools' / directory / name, tools / name)
     deploy_build_tools(tools, architecture)
     download_python(tools / 'python', architecture)
-    for directory in [output, tools, tools / 'cmake/bin']:
-        for dll in crt.glob('*.dll'):
-            copy(dll, directory / dll.name)
     host_qt = Path(cache.get('QT_HOST_PATH') or qt)
     with tempfile.TemporaryDirectory(prefix='qt-deploy-', dir=build) as directory:
         arguments = []
@@ -452,8 +449,9 @@ def deploy_windows(build, output, cache, architecture):
             arguments = ['--qtpaths', wrapper]
         run([host_qt / 'bin/windeployqt.exe', *arguments, '--release', '--no-translations', '--no-compiler-runtime', '--include-plugins', 'qoffscreen',
              '--qmldir', ROOT / 'launcher/qml', '--dir', output, output / 'ps2-native.exe'])
-    search = [output, binaries, qt / 'bin', build / 'ThirdParty/ffmpeg-prefix/src/ffmpeg_external/bin']
-    deploy_dependencies([output / 'ps2n.exe', binaries / 'ps2n-sdk-probe.exe'], search, output, compiler.with_name('dumpbin.exe'))
+    search = [output, crt, binaries, qt / 'bin', build / 'ThirdParty/ffmpeg-prefix/src/ffmpeg_external/bin']
+    # ARM redists also contain compatibility DLLs; deploy each executable's actual imports.
+    deploy_dependencies([output / 'ps2-native.exe', output / 'ps2n.exe', binaries / 'ps2n-sdk-probe.exe'], search, output, compiler.with_name('dumpbin.exe'))
     deploy_dependencies([tools / 'ps2_recomp.exe', tools / 'ps2_analyzer.exe'], search, tools, compiler.with_name('dumpbin.exe'))
     deploy_dependencies([tools / 'cmake/bin/cmake.exe'], search, tools / 'cmake/bin', compiler.with_name('dumpbin.exe'))
     deploy_dependencies([tools / 'ninja.exe'], search, tools, compiler.with_name('dumpbin.exe'))

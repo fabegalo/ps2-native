@@ -18,6 +18,22 @@ package_spec.loader.exec_module(package)
 
 
 class PackageIntegrity(unittest.TestCase):
+    def test_dependency_deployment_copies_transitive_imports_only(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, crt, destination = root / 'source', root / 'crt', root / 'package'
+            for path in [source, crt, root / 'system/System32']:
+                path.mkdir(parents=True)
+            for path in [source / 'main.exe', source / 'device.dll', crt / 'required.dll', crt / 'compatibility.dll',
+                         root / 'system/System32/KERNEL32.dll']:
+                path.write_bytes(b'public fixture')
+            imports = {'main.exe': '    device.dll\n    KERNEL32.dll\n', 'device.dll': '    required.dll\n', 'required.dll': ''}
+            with patch.dict(package.os.environ, {'SystemRoot': str(root / 'system')}), \
+                    patch.object(package, 'run', side_effect=lambda args: imports[args[-1].name]):
+                package.deploy_dependencies([source / 'main.exe'], [source, crt], destination, Path('dumpbin'))
+            self.assertEqual({path.name for path in destination.iterdir()}, {'device.dll', 'required.dll'})
+
     def test_all_platform_architectures_and_wrong_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
