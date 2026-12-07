@@ -112,7 +112,6 @@ Item {
                 cellHeight: Math.round((cellWidth - 28) * 1.38) + 96
                 model: page.gridView ? Launcher.games : null
                 boundsBehavior: Flickable.StopAtBounds
-                topMargin: 6
                 ScrollBar.vertical: AppScrollBar {}
                 reuseItems: true
                 delegate: Item {
@@ -127,9 +126,10 @@ Item {
                     width: grid.cellWidth
                     height: grid.cellHeight
                     GameCard {
-                        x: 4
+                        x: bleed
+                        y: bleed
                         width: parent.width - 28
-                        height: parent.height - 12
+                        height: parent.height - bleed - 4
                         entryId: cell.entryId
                         title: cell.title
                         serial: cell.serial

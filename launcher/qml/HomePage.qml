@@ -372,9 +372,11 @@ Flickable {
                     id: recent
                     visible: Launcher.gameCount > 0
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 250
+                    Layout.preferredHeight: contentItem.childrenRect.height + 10
                     orientation: ListView.Horizontal
                     spacing: 18
+                    leftMargin: 6
+                    rightMargin: 6
                     clip: true
                     model: Launcher.recentGames
                     boundsBehavior: Flickable.StopAtBounds
@@ -389,11 +391,12 @@ Flickable {
                         required property string compatibility
                         required property bool favorite
                         width: 136
-                        height: 250
+                        height: recentCard.bleed + recentCard.implicitHeight
                         GameCard {
-                            y: 6
+                            id: recentCard
+                            y: bleed
                             width: parent.width
-                            height: parent.height - 6
+                            height: implicitHeight
                             entryId: recentItem.entryId
                             title: recentItem.title
                             serial: recentItem.serial

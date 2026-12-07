@@ -16,6 +16,10 @@ Item {
 
     readonly property bool hovered: mouse.containsMouse
     readonly property bool problem: compatibility !== "runtime-unavailable" && compatibility !== "pending"
+    // Space the hover lift and glow ring draw outside the card; clipping views must leave this free.
+    readonly property int bleed: 10
+
+    implicitHeight: coverArt.height + info.anchors.topMargin + info.implicitHeight
 
     Accessible.role: Accessible.ListItem
     Accessible.name: title + (serial.length > 0 ? ", " + serial : "") + ", " + Theme.compatLabel(compatibility)
@@ -60,6 +64,7 @@ Item {
             anchors.margins: 8
         }
         Column {
+            id: info
             anchors.top: coverArt.bottom
             anchors.topMargin: 10
             width: parent.width
@@ -80,6 +85,7 @@ Item {
                 elide: Text.ElideRight
             }
             CompatBadge {
+                width: Math.min(implicitWidth, parent.width)
                 compatibility: card.compatibility
                 small: true
             }

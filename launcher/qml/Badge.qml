@@ -9,8 +9,12 @@ Rectangle {
     property bool dot: false
     property bool small: false
 
+    readonly property int padding: small ? 14 : 18
+    readonly property int adornment: (dot ? 11 : 0) + (iconName.length > 0 ? (small ? 12 : 13) + 5 : 0)
+
     implicitHeight: small ? 20 : 24
-    implicitWidth: row.implicitWidth + (small ? 14 : 18)
+    // Natural width; a narrower width set by the parent elides the label instead of overflowing.
+    implicitWidth: label.implicitWidth + adornment + padding
     radius: height / 2
     color: Theme.alpha(tone, 0.12)
     border.color: Theme.alpha(tone, 0.32)
@@ -37,6 +41,9 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            id: label
+            width: Math.max(0, Math.min(implicitWidth, badge.width - badge.adornment - badge.padding))
+            elide: Text.ElideRight
             text: badge.text
             color: badge.tone
             font.pixelSize: badge.small ? 11 : 12
