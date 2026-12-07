@@ -1,4 +1,4 @@
-name: Release candidate - Windows x64
+name: CI / Release packages - six native targets
 
 on:
   push:
@@ -12,13 +12,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-alpha-${{ github.event.pull_request.number || github.ref }}
+  group: native-alpha-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows-x64:
+  packages:
     uses: ./.github/workflows/launcher.yml
     with:
-      windows_alpha: true
+      package_all: true
 
-# Build, test, ZIP + SHA-256 and Actions artifact. Publication stays disabled.
+# Six native packages + SHA-256. No tag or GitHub Release is created.
+
+  ready:
+    name: Verify all six release candidates
+    if: always()
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require the complete native matrix
+        env:
+          MATRIX_RESULT: ${{ needs.packages.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$MATRIX_RESULT" = success
+          python3 scripts/verify-ci-artifacts.py --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --version 0.1.0-alpha.1

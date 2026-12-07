@@ -287,4 +287,4 @@ if(BUILD_TESTING)
     add_test(NAME content COMMAND ps2n-content-tests "${CMAKE_CURRENT_BINARY_DIR}/content-tests")
 endif()
 
-include(cmake/WindowsPackage.cmake)
+include(cmake/Packaging.cmake)

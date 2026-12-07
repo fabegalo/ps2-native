@@ -12,18 +12,68 @@ import sys
 spec = importlib.util.spec_from_file_location('verify_package', Path(__file__).parents[1] / 'scripts/verify-package.py')
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
-package_spec = importlib.util.spec_from_file_location('package_windows', Path(__file__).parents[1] / 'scripts/package-windows.py')
+package_spec = importlib.util.spec_from_file_location('package_windows', Path(__file__).parents[1] / 'scripts/package-desktop.py')
 package = importlib.util.module_from_spec(package_spec)
 package_spec.loader.exec_module(package)
 
 
 class PackageIntegrity(unittest.TestCase):
+    def test_all_platform_architectures_and_wrong_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for target, (kind, machine) in verify.PLATFORMS.items():
+                image = bytearray(80)
+                if kind == 'pe':
+                    image[:2] = b'MZ'
+                    struct.pack_into('<I', image, 60, 64)
+                    image[64:68] = b'PE\0\0'
+                    struct.pack_into('<H', image, 68, machine)
+                elif kind == 'elf':
+                    image[:6] = b'\x7fELF\x02\x01'
+                    struct.pack_into('<H', image, 18, machine)
+                else:
+                    image[:4] = b'\xcf\xfa\xed\xfe'
+                    struct.pack_into('<I', image, 4, machine)
+                binary = root / 'native'
+                binary.write_bytes(image)
+                verify.verify_binary(binary, 'native', target)
+                other = target.rsplit('-', 1)[0] + ('-arm64' if target.endswith('-x64') else '-x64')
+                with self.assertRaises(ValueError):
+                    verify.verify_binary(binary, 'native', other)
+
+    @unittest.skipIf(sys.platform == 'win32', 'Native POSIX symlinks')
+    def test_tar_preserves_confined_links_and_modes(self):
+        import os, tarfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / 'package'
+            payload.mkdir()
+            (payload / 'tool').write_text('#!/bin/sh\nexit 0\n')
+            (payload / 'tool').chmod(0o755)
+            (payload / 'alias').symlink_to('tool')
+            package.archive_package(payload, root / 'alpha.tar.gz')
+            with tarfile.open(root / 'alpha.tar.gz') as archive:
+                self.assertTrue(archive.getmember('ps2-native/alias').issym())
+                self.assertEqual(archive.getmember('ps2-native/tool').mode & 0o777, 0o755)
+
+    def test_release_requires_all_six_complete_artifacts(self):
+        spec = importlib.util.spec_from_file_location('release_gate', Path(__file__).parents[1] / 'scripts/verify-ci-artifacts.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        artifacts = [dict(name='ps2-native-test-' + target, size_in_bytes=1, expired=False, digest='sha256:' + 'a' * 64) for target in verify.PLATFORMS]
+        self.assertEqual(len(gate.verify_artifacts(artifacts, 'test')), 6)
+        with self.assertRaises(ValueError):
+            gate.verify_artifacts(artifacts[:-1], 'test')
+        artifacts[-1]['expired'] = True
+        with self.assertRaises(ValueError):
+            gate.verify_artifacts(artifacts, 'test')
+
     def test_old_and_new_cmake_architecture_format(self):
         for architecture in ['x64', '"x64"']:
             contract = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n'
-            self.assertTrue(package.is_msvc_x64(contract))
-            self.assertFalse(package.is_msvc_x64(contract.replace('x64', 'ARM64')))
-            self.assertFalse(package.is_msvc_x64(contract.replace('MSVC', 'Clang')))
+            self.assertTrue(package.is_msvc_arch(contract, "x64"))
+            self.assertFalse(package.is_msvc_arch(contract.replace('x64', 'ARM64'), 'x64'))
+            self.assertFalse(package.is_msvc_arch(contract.replace('MSVC', 'Clang'), 'x64'))
 
     def test_msvc_response_preserves_unicode_paths(self):
         with tempfile.TemporaryDirectory() as directory:

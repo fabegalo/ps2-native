@@ -27,6 +27,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
 
 namespace fs = std::filesystem;
 using namespace ps2native;
@@ -39,29 +45,77 @@ fs::path package_root;
 fs::path package_data;
 fs::path build_root() { return package_root.empty() ? from_utf8(PS2N_BINARY_DIR) : package_data / "native/build"; }
 fs::path games_root() { return package_root.empty() ? from_utf8(PS2N_GAMES_DIR) : package_data / "native/games"; }
-fs::path recompiler() { return package_root.empty() ? from_utf8(PS2N_RECOMP_EXE) : package_root / "tools/ps2_recomp.exe"; }
-fs::path analyzer() { return package_root.empty() ? from_utf8(PS2N_ANALYZER_EXE) : package_root / "tools/ps2_analyzer.exe"; }
-fs::path cmake_tool() { return package_root.empty() ? from_utf8(PS2N_CMAKE_COMMAND) : package_root / "tools/cmake/bin/cmake.exe"; }
+fs::path recompiler() { return package_root.empty() ? from_utf8(PS2N_RECOMP_EXE) : package_root / from_utf8("tools/ps2_recomp" PS2N_EXE_SUFFIX); }
+fs::path analyzer() { return package_root.empty() ? from_utf8(PS2N_ANALYZER_EXE) : package_root / from_utf8("tools/ps2_analyzer" PS2N_EXE_SUFFIX); }
+#ifndef _WIN32
+fs::path host_tool(std::string_view name) {
+    std::istringstream paths(std::getenv("PATH") ? std::getenv("PATH") : "");
+    for (std::string directory; std::getline(paths, directory, ':');) {
+        auto path = from_utf8(directory) / from_utf8(std::string(name));
+        if (from_utf8(directory).is_absolute() && fs::is_regular_file(path) && access(path.c_str(), X_OK) == 0)
+            return fs::absolute(path);
+    }
+    throw std::runtime_error("Install the native build prerequisites; missing tool: " + std::string(name));
+}
+#endif
+fs::path cmake_tool() {
+    if (package_root.empty()) return from_utf8(PS2N_CMAKE_COMMAND);
+#ifdef _WIN32
+    return package_root / "tools/cmake/bin/cmake.exe";
+#else
+    return host_tool("cmake");
+#endif
+}
 fs::path runtime_directory() { return package_root.empty() ? from_utf8(PS2N_RUNTIME_DIR) : build_root() / "bin"; }
 
 void initialize_package() {
+    fs::path executable_path;
 #ifdef _WIN32
     wchar_t* executable = nullptr;
     if (_get_wpgmptr(&executable) != 0 || !executable)
         throw std::runtime_error("cannot locate the running executable");
-    const auto root = fs::path(executable).parent_path();
+    executable_path = executable;
+#elif defined(__APPLE__)
+    uint32_t size = 1024;
+    std::vector<char> buffer(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+        buffer.resize(size);
+        if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+            throw std::runtime_error("cannot locate the running executable");
+    }
+    executable_path = fs::canonical(buffer.data());
+#else
+    executable_path = fs::canonical("/proc/self/exe");
+#endif
+    const auto root = executable_path.parent_path();
     std::error_code error;
     if (!fs::exists(root / "sdk/ps2n-sdk.json") && fs::equivalent(root, from_utf8(PS2N_RUNTIME_DIR), error)) return;
     package_root = root;
+#ifdef _WIN32
     if (const auto* data = _wgetenv(L"PS2N_DATA_DIR"); data && *data) package_data = data;
     else if (const auto* local = _wgetenv(L"LOCALAPPDATA"); local && *local)
         package_data = fs::path(local) / "ps2-native";
     else throw std::runtime_error("LOCALAPPDATA is unavailable; set PS2N_DATA_DIR to a writable directory");
-    package_data = fs::absolute(package_data).lexically_normal();
-    for (const auto& file : {recompiler(), analyzer(), cmake_tool(), root / "tools/ninja.exe",
-                            root / "tools/python/python.exe", root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"})
-        if (!fs::is_regular_file(file)) throw std::runtime_error("Incomplete alpha package: " + path_utf8(file));
+#else
+    if (const auto* data = std::getenv("PS2N_DATA_DIR"); data && *data) package_data = from_utf8(data);
+    else {
+        const auto* home = std::getenv("HOME");
+        if (!home || !*home) throw std::runtime_error("HOME is unavailable; set PS2N_DATA_DIR");
+#ifdef __APPLE__
+        package_data = from_utf8(home) / "Library/Application Support/ps2-native";
+#else
+        const auto* xdg = std::getenv("XDG_DATA_HOME");
+        package_data = (xdg && *xdg ? from_utf8(xdg) : from_utf8(home) / ".local/share") / "ps2-native";
 #endif
+    }
+#endif
+    package_data = fs::absolute(package_data).lexically_normal();
+    std::vector<fs::path> required{recompiler(), analyzer(), root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"};
+#ifdef _WIN32
+    required.insert(required.end(), {cmake_tool(), root / "tools/ninja.exe", root / "tools/python/python.exe"});
+#endif
+    for (const auto& file : required)
+        if (!fs::is_regular_file(file)) throw std::runtime_error("Incomplete alpha package: " + path_utf8(file));
 }
 
 std::string read_text(const fs::path& path) {
@@ -356,10 +410,16 @@ void apply_build_environment() {
         const auto log = build_root() / "msvc-setup.log";
         const auto* windows = _wgetenv(L"SystemRoot");
         if (!windows) throw std::runtime_error("SystemRoot is unavailable");
-        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd"},
+        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd",
+#ifdef _M_ARM64
+                                     "arm64"
+#else
+                                     "x64"
+#endif
+                                     },
                                      package_root / "sdk", log);
         if (code != 0)
-            throw std::runtime_error("Install Visual Studio Build Tools: Desktop development with C++ (MSVC x64 and Windows SDK). See " + path_utf8(log));
+            throw std::runtime_error("Install Visual Studio Build Tools: Desktop development with C++ (native MSVC and Windows SDK). See " + path_utf8(log));
         const auto bytes = read_text(log);
         if (bytes.size() % 2) throw std::runtime_error("Invalid MSVC environment encoding");
         std::wstring wide;
@@ -386,6 +446,11 @@ void apply_build_environment() {
         if (_wputenv_s(L"VSLANG", L"1033") != 0)
             throw std::runtime_error("Cannot configure MSVC diagnostic language");
         initialized = true;
+        return;
+    }
+#else
+    if (!package_root.empty()) {
+        for (const auto* tool : {"cmake", "ninja", "python3", "c++", "pkg-config"}) (void)host_tool(tool);
         return;
     }
 #endif
@@ -418,7 +483,11 @@ void build(const Game& game, bool configure) {
     apply_build_environment();
     // Add the selected game without dropping dependency records for previous targets.
     const auto cache = fs::path(build_root()) / "CMakeCache.txt";
-    if (configure || !fs::exists(cache) || !configured_game(read_text(cache), game.id) ||
+    const auto sdk_path = (package_root / "sdk").generic_u8string();
+    const auto sdk_source = "CMAKE_HOME_DIRECTORY:INTERNAL=" + std::string(sdk_path.begin(), sdk_path.end());
+    const bool relocated = !package_root.empty() && fs::exists(cache) &&
+        read_text(cache).find(sdk_source + "\n") == std::string::npos;
+    if (configure || relocated || !fs::exists(cache) || !configured_game(read_text(cache), game.id) ||
         (!package_root.empty() && !fs::exists(build_root() / "build.ninja"))) {
         if (package_root.empty())
             run_tool(cmake_tool(), {"-DPS2N_BUILD_GAME=" + game.id, path_utf8(build_root())},
@@ -427,8 +496,19 @@ void build(const Game& game, bool configure) {
             std::vector<std::string> args{"-S", path_utf8(package_root / "sdk"), "-B", path_utf8(build_root()),
                 "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPS2N_BUILD_GAME=" + game.id,
                 "-DPS2N_GAMES_DIR:PATH=" + path_utf8(games_root()),
-                "-DCMAKE_MAKE_PROGRAM=" + path_utf8(package_root / "tools/ninja.exe"),
-                "-DPython3_EXECUTABLE=" + path_utf8(package_root / "tools/python/python.exe")};
+                "-DCMAKE_MAKE_PROGRAM=" + path_utf8(
+#ifdef _WIN32
+                    package_root / "tools/ninja.exe"
+#else
+                    host_tool("ninja")
+#endif
+                ), "-DPython3_EXECUTABLE=" + path_utf8(
+#ifdef _WIN32
+                    package_root / "tools/python/python.exe"
+#else
+                    host_tool("python3")
+#endif
+                )};
             if (fs::exists(cache)) {
                 const auto utf8 = (package_root / "sdk").generic_u8string();
                 const auto source = "CMAKE_HOME_DIRECTORY:INTERNAL=" + std::string(utf8.begin(), utf8.end());
@@ -1214,7 +1294,7 @@ template <class C> int main_impl(int argc, C** argv) {
         }
         if (argc == 2 && path_utf8(fs::path(argv[1])) == "--check-setup") {
             apply_build_environment();
-            std::cout << "Preparation setup ready" << (package_root.empty() ? " (developer build)" : " (packaged Windows x64 SDK)") << "\n";
+            std::cout << "Preparation setup ready" << (package_root.empty() ? " (developer build)" : " (packaged native SDK)") << "\n";
             return 0;
         }
         if (argc >= 7 && path_utf8(fs::path(argv[1])) == "console") {

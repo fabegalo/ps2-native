@@ -7,28 +7,10 @@ name: Launcher - Qt 6 desktop UI (six native targets)
 # Qt modules used are LGPL-3.0 and linked dynamically; nothing is published.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "launcher/**"
-      - "src/**"
-      - "include/**"
-      - "tests/content_tests.cpp"
-      - "tests/iso_image.hpp"
-      - "tools/**"
-      - "scripts/package*"
-      - "scripts/verify-package.py"
-      - "tests/package*"
-      - "cmake/**"
-      - "CMakeLists.txt"
-      - "deps.lock.json"
-      - "docs/assets/ps2-native-banner.webp"
-      - ".github/workflows/launcher.yml"
-  pull_request:
   workflow_dispatch:
   workflow_call:
     inputs:
-      windows_alpha:
+      package_all:
         type: boolean
         default: false
 
@@ -36,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: launcher-${{ inputs.windows_alpha && 'alpha' || 'ui' }}-${{ github.event.pull_request.number || github.ref }}
+  group: launcher-${{ inputs.package_all && 'alpha' || 'ui' }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -45,11 +27,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.windows_alpha &&
-          '[{"name":"Windows x86-64 (Qt 6.8.3)","os":"windows-2025","arch":"x64"}]' ||
-          '[{"name":"Windows x86-64 (Qt 6.8.3)","os":"windows-2025","arch":"x64"},{"name":"Windows ARM64 (Qt 6.8.3)","os":"windows-11-arm","arch":"ARM64"},{"name":"Linux x86-64 (Ubuntu Qt 6.4)","os":"ubuntu-24.04","arch":"x64"},{"name":"Linux ARM64 (Ubuntu Qt 6.4)","os":"ubuntu-24.04-arm","arch":"ARM64"},{"name":"macOS Intel x86-64 (Homebrew Qt)","os":"macos-15-intel","arch":"x64"},{"name":"macOS Apple Silicon ARM64 (Homebrew Qt)","os":"macos-15","arch":"ARM64"}]') }}
+        include:
+          - {name: Windows x64, os: windows-2025, arch: x64, platform: windows-x64}
+          - {name: Windows ARM64, os: windows-11-arm, arch: ARM64, platform: windows-arm64}
+          - {name: Linux x64, os: ubuntu-24.04, arch: x64, platform: linux-x64}
+          - {name: Linux ARM64, os: ubuntu-24.04-arm, arch: ARM64, platform: linux-arm64}
+          - {name: macOS Intel, os: macos-15-intel, arch: x64, platform: macos-x64}
+          - {name: macOS Apple Silicon, os: macos-15, arch: ARM64, platform: macos-arm64}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
@@ -87,8 +73,13 @@ jobs:
       - name: Install Qt 6 (Homebrew)
         if: runner.os == 'macOS'
         run: |
-          brew install qt ninja ffmpeg pkgconf
-          echo "QT_PREFIX=$(brew --prefix qt)" >> "$GITHUB_ENV"
+          if [ "${{ inputs.package_all }}" = "true" ]; then
+            brew install ninja ffmpeg pkgconf sevenzip
+            python3 scripts/setup-macos-qt.py "$RUNNER_TEMP/qt-native"
+          else
+            brew install qt ninja ffmpeg pkgconf
+            echo "QT_PREFIX=$(brew --prefix qt)" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Qt 6.8.3 (official archives, SHA-1 verified)
         if: runner.os == 'Windows'
@@ -135,9 +126,25 @@ jobs:
             "QT_PREFIX=$x64" >> $env:GITHUB_ENV
           }
 
+      - name: Prepare native package inputs
+        if: inputs.package_all
+        shell: pwsh
+        run: |
+          $python = if ($IsWindows) { "python" } else { "python3" }
+          & $python scripts/fetch-pcsx2-components.py --group graphics_devices
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force out/build/.cmake/api/v1/query | Out-Null
+          New-Item -ItemType File -Force out/build/.cmake/api/v1/query/codemodel-v2 | Out-Null
+
       - name: Configure (Unix / Ninja)
         if: runner.os != 'Windows'
-        run: cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX"
+        shell: bash
+        run: |
+          extra=()
+          if [ "${{ inputs.package_all }}" = "true" ]; then
+            extra+=(-DPS2N_PARALLEL_GS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+          fi
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
 
       - name: Configure (Windows / MSVC)
         if: runner.os == 'Windows'
@@ -152,15 +159,11 @@ jobs:
           $extra = @()
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
           $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests")
-          if ("${{ inputs.windows_alpha }}" -eq "true") {
-            python scripts/fetch-pcsx2-components.py --group graphics_devices
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            New-Item -ItemType Directory -Force out/build/.cmake/api/v1/query | Out-Null
-            New-Item -ItemType File -Force out/build/.cmake/api/v1/query/codemodel-v2 | Out-Null
-            $extra += "-DPS2N_PARALLEL_GS=ON"
-            $targets += "ps2n-sdk-probe"
+          if ("${{ inputs.package_all }}" -eq "true") {
+            $extra += @("-DPS2N_PARALLEL_GS=ON", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
+            $targets = @("ps2n-release-checks")
           }
-          if ("${{ inputs.windows_alpha }}" -eq "true") {
+          if ("${{ inputs.package_all }}" -eq "true") {
             cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX" @extra
           } else {
             cmake -S . -B out/build -G "Visual Studio 18 2026" -A "${{ matrix.arch }}" -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX" @extra
@@ -171,33 +174,46 @@ jobs:
 
       - name: Build launcher and its tools
         if: runner.os != 'Windows'
-        run: cmake --build out/build --config Release --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests
+        shell: bash
+        run: |
+          if [ "${{ inputs.package_all }}" = "true" ]; then
+            cmake --build out/build --parallel 2 --target ps2n-release-checks
+          else
+            cmake --build out/build --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests
+          fi
 
       - name: Test launcher core and UI
         run: ctest --test-dir out/build -C Release -R "^(launcher-|package-integrity-fixtures)" --output-on-failure
 
-      - name: Stage and test Windows x64 alpha
-        if: inputs.windows_alpha
+      - name: Test native runtime and content
+        if: inputs.package_all
+        run: ctest --test-dir out/build -C Release -R "^(content|spu2|spu2-pcm.*|sdk-recompiler-incremental|sdk-sio2|sdk-magicgate|sdk-iop-rpc|sdk-card|sdk-memory-card-io|sdk-iop-sysclib|audio-device|sdk-iop-aot|sdk-iop-codegen|sdk-vu1-aot|sdk-memory)$" --output-on-failure
+
+      - name: Stage and test native alpha
+        if: inputs.package_all
         shell: pwsh
         run: |
-          $package = Join-Path $env:RUNNER_TEMP "Alpha portÃ¡til Windows x64"
+          $python = if ($IsWindows) { "python" } else { "python3" }
+          $platform = "${{ matrix.platform }}"
+          $package = Join-Path $env:RUNNER_TEMP "Alpha portátil $platform"
           $data = Join-Path $env:RUNNER_TEMP "alpha-sdk-data"
-          $archive = Join-Path $env:RUNNER_TEMP "ps2-native-0.1.0-alpha.1-windows-x64.zip"
-          python scripts/package-windows.py --build out/build --output "$package" --archive "$archive"
+          $extension = if ($IsLinux) { "tar.gz" } else { "zip" }
+          $archive = Join-Path $env:RUNNER_TEMP "ps2-native-0.1.0-alpha.1-$platform.$extension"
+          & $python scripts/package-desktop.py --build out/build --output "$package" --platform $platform --archive "$archive"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/verify-package.py "$package"
+          & $python scripts/verify-package.py "$package"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tests/package_smoke.py "$package" "$data"
+          & $python tests/package_smoke.py "$package" "$data"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Upload verified Windows x64 candidate
-        if: inputs.windows_alpha
+      - name: Upload verified native candidate
+        if: inputs.package_all
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ps2-native-0.1.0-alpha.1-windows-x64
+          name: ps2-native-0.1.0-alpha.1-${{ matrix.platform }}
           path: |
-            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-windows-x64.zip
-            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-windows-x64.zip.sha256
+            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-${{ matrix.platform }}.*
+            ${{ runner.temp }}/ps2-native-0.1.0-alpha.1-${{ matrix.platform }}.*.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

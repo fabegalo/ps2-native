@@ -1,9 +1,7 @@
 name: Core - PS2Recomp build and content tests (six native targets)
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:

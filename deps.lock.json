@@ -3482,6 +3482,11 @@
         "sha256": "f070f9f7ac770ea2aab977cdc628e087a0eabaae9dd04883a511dfd6e37232b5",
         "commit": "42030a771244ba67f86b1c1c76a6493f873c5f91",
         "strip_components": 1
+      },
+      "ninja-arm64": {
+        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.1",
+        "filename": "ninja-v1.13.1.tar.gz",
+        "sha256": "f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23"
       }
     },
     "cmake": {
@@ -3493,6 +3498,23 @@
       "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
       "filename": "ninja-1.12.1-win.zip",
       "sha256": "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a"
+    },
+    "arm64": {
+      "cmake": {
+        "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-arm64.zip",
+        "filename": "cmake-3.31.6-windows-arm64.zip",
+        "sha256": "fa648fd417f44e6cb08928964a480ade0d18df421f9b623639dba22f9b301e4e"
+      },
+      "python": {
+        "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-arm64.zip",
+        "filename": "python-3.15.2-embed-arm64.zip",
+        "sha256": "089eae5e8aba8284c2ce59df008c1dc915af46fd9e8b1227e3a7f315211567c9"
+      },
+      "ninja": {
+        "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.1/ninja-winarm64.zip",
+        "filename": "ninja-1.13.1-winarm64.zip",
+        "sha256": "fb959b674970e36a7c9a23191524b80fb5298fc71fc98bfa42456bcc0a8dfb2f"
+      }
     }
   }
 }

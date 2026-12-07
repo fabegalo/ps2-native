@@ -1,7 +1,9 @@
-"""Exercise the portable SDK in a clean environment, without proprietary content."""
+"""Exercise each native package and SDK without proprietary content."""
 import argparse
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -9,25 +11,37 @@ parser.add_argument('package', type=Path)
 parser.add_argument('data', type=Path)
 args = parser.parse_args()
 package, data = args.package.resolve(), args.data.resolve()
+metadata = json.loads((package / 'package-manifest.json').read_text(encoding='utf-8'))
+windows = metadata['platform'].startswith('windows-')
+mac = metadata['platform'].startswith('macos-')
+payload = package / 'ps2-native.app/Contents/MacOS' if mac else package
+suffix = '.exe' if windows else ''
 env = os.environ.copy()
-for name in ['INCLUDE', 'LIB', 'LIBPATH', 'VCINSTALLDIR', 'VSINSTALLDIR', 'QTDIR', 'QT_PLUGIN_PATH', 'CL', '_CL_']:
+for name in ['INCLUDE', 'LIB', 'LIBPATH', 'VCINSTALLDIR', 'VSINSTALLDIR', 'QTDIR', 'QT_PLUGIN_PATH', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'CL', '_CL_', 'CMAKE_PREFIX_PATH']:
     env.pop(name, None)
-env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
+if windows:
+    env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
+    env['VSLANG'] = '1033'
 env['PS2N_DATA_DIR'] = str(data)
-env['VSLANG'] = '1033'
-subprocess.run([str(package / 'ps2n.exe'), '--check-setup'], env=env, check=True, timeout=120)
-# The same detector used by ps2n, with Unicode output to preserve localized paths.
-cmd = Path(env['SYSTEMROOT']) / 'System32/cmd.exe'
-result = subprocess.check_output([str(cmd), '/d', '/u', '/c', 'msvc.cmd'], cwd=package / 'sdk', env=env, timeout=120)
-for line in result.decode('utf-16-le').splitlines():
-    name, separator, value = line.partition('=')
-    if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:
-        env[name.upper()] = value
-cmake = package / 'tools/cmake/bin/cmake.exe'
+subprocess.run([str(payload / ('ps2n' + suffix)), '--check-setup'], env=env, check=True, timeout=120)
+if windows:
+    cmd = Path(env['SYSTEMROOT']) / 'System32/cmd.exe'
+    architecture = metadata['platform'].split('-')[1]
+    result = subprocess.check_output([str(cmd), '/d', '/u', '/c', 'msvc.cmd', architecture], cwd=payload / 'sdk', env=env, timeout=120)
+    for line in result.decode('utf-16-le').splitlines():
+        name, separator, value = line.partition('=')
+        if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:
+            env[name.upper()] = value
+cmake = payload / 'tools/cmake/bin/cmake.exe' if windows else Path(shutil.which('cmake'))
+ninja = payload / 'tools/ninja.exe' if windows else Path(shutil.which('ninja'))
+python = payload / 'tools/python/python.exe' if windows else Path(shutil.which('python3'))
 build = data / 'native/build'
-subprocess.run([str(cmake), '--fresh', '-S', str(package / 'sdk'), '-B', str(build), '-G', 'Ninja',
+subprocess.run([str(cmake), '--fresh', '-S', str(payload / 'sdk'), '-B', str(build), '-G', 'Ninja',
                 '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON',
-                '-DCMAKE_MAKE_PROGRAM=' + str(package / 'tools/ninja.exe'),
-                '-DPython3_EXECUTABLE=' + str(package / 'tools/python/python.exe')], env=env, check=True, timeout=600)
+                '-DCMAKE_MAKE_PROGRAM=' + str(ninja), '-DPython3_EXECUTABLE=' + str(python)], env=env, check=True, timeout=600)
 subprocess.run([str(cmake), '--build', str(build), '--parallel', '2', '--target', 'ps2n-sdk-probe'], env=env, check=True, timeout=600)
-subprocess.run([str(build / 'bin/ps2n-sdk-probe.exe')], env=env, check=True, timeout=30)
+subprocess.run([str(build / ('bin/ps2n-sdk-probe' + suffix))], env=env, check=True, timeout=30)
+env['QT_QPA_PLATFORM'] = 'offscreen'
+env['QT_QUICK_BACKEND'] = 'software'
+subprocess.run([str(payload / ('ps2-native' + suffix)), '--automate', '--data-dir', str(data / 'launcher'),
+                '--expect-entries', '0', '--expect-valid', '0'], env=env, check=True, timeout=120)
