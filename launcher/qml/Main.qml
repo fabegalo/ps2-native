@@ -48,7 +48,7 @@ ApplicationWindow {
     Dialog {
         id: setupDialog
         modal: true
-        anchors.centerIn: Overlay.overlay
+        anchors.centerIn: parent
         width: Math.min(window.width - 64, 560)
         padding: 20
         title: qsTr("Set up Windows components")
