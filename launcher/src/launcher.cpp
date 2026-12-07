@@ -13,6 +13,9 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QProcessEnvironment>
+#include <QSaveFile>
+#include <QUuid>
+#include <QRegularExpression>
 #include <QLocale>
 #include <QSysInfo>
 #include <QThread>
@@ -100,10 +103,23 @@ Launcher::Launcher(const QString& data_dir, QObject* parent)
         emit activityChanged();
     });
     connect(&game_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
+        if (error == QProcess::FailedToStart) {
+            QFile::remove(session_control_);
+            QFile::remove(session_control_ + QStringLiteral(".ack"));
+            session_control_.clear();
+            session_discs_.clear();
+            emit gameRunningChanged();
             emit notify(QStringLiteral("error"), game_title_, tr("Could not start ps2n: %1").arg(game_.errorString()));
+        }
     });
     connect(&game_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        if (!session_control_.isEmpty()) {
+            QFile::remove(session_control_);
+            QFile::remove(session_control_ + QStringLiteral(".ack"));
+            session_control_.clear();
+            session_discs_.clear();
+            emit gameRunningChanged();
+        }
         if (status == QProcess::NormalExit && code == 0)
             emit notify(QStringLiteral("info"), game_title_, tr("Finished."));
         else
@@ -750,12 +766,55 @@ bool Launcher::startGame(const QString& id) {
     return launchContent(id, ContentKind::Disc, false);
 }
 bool Launcher::startBrowser(const QString& id) {
-    return launchContent(id, ContentKind::Bios, false);
+    return launchContent(id, ContentKind::Bios, false, true);
 }
+bool Launcher::startConsole(const QString& id) {
+    return launchContent(id, ContentKind::Disc, false, true);
+}
+bool Launcher::sendConsoleCommand(const QString& operation, const QString& disc) {
+    if (!consoleRunning()) return false;
+    if (session_sequence_) {
+        QFile acknowledgement(session_control_ + QStringLiteral(".ack"));
+        bool valid = false;
+        const auto received = acknowledgement.open(QIODevice::ReadOnly)
+            ? acknowledgement.read(64).trimmed().toULongLong(&valid) : 0;
+        acknowledgement.close();
+        if (!valid || received != session_sequence_) {
+            emit notify(QStringLiteral("info"), tr("Console command pending"),
+                tr("Wait for the console to receive the previous command."));
+            return false;
+        }
+    }
+    QSaveFile file(session_control_);
+    const auto command = QStringLiteral("%1 %2%3\n").arg(session_sequence_ + 1).arg(operation,
+        disc.isEmpty() ? QString{} : QLatin1Char(' ') + disc).toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(command) != command.size() || !file.commit()) {
+        emit notify(QStringLiteral("error"), tr("Console command failed"), file.errorString());
+        return false;
+    }
+    ++session_sequence_;
+    return true;
+}
+bool Launcher::insertDisc(const QString& id) {
+    if (!session_discs_.contains(id)) {
+        emit notify(QStringLiteral("error"), tr("Disc not prepared"),
+            tr("Start a new console session to prepare this disc before inserting it."));
+        return false;
+    }
+    const auto* disc = library_.find(utf8(id));
+    if (!disc || disc->kind != ContentKind::Disc || disc->status != ProbeStatus::Valid ||
+        disc->value("platform") != "PlayStation 2") return false;
+    auto serial = qstr(disc->value("serial")).toLower();
+    serial.remove(QLatin1Char('-'));
+    if (!QRegularExpression(QStringLiteral("^[a-z]{4}[0-9]{5}$")).match(serial).hasMatch()) return false;
+    return sendConsoleCommand(QStringLiteral("insert"), serial);
+}
+bool Launcher::ejectDisc() { return sendConsoleCommand(QStringLiteral("eject")); }
+bool Launcher::resetConsole() { return sendConsoleCommand(QStringLiteral("reset")); }
 bool Launcher::prepareGame(const QString& id) {
     return launchContent(id, ContentKind::Disc, true);
 }
-bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_only) {
+bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_only, bool console_mode) {
     const auto fail = [&](const QString& reason) {
         emit notify(QStringLiteral("error"), tr("Session not started"), reason);
         return false;
@@ -772,8 +831,20 @@ bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_o
     // Both paths use the same preparation, runtime and persistent console storage.
     game_title_ = qstr(game->title);
     QStringList arguments;
-    if (kind == ContentKind::Bios)
-        arguments = {QStringLiteral("bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
+    if (console_mode) {
+        session_sequence_ = 0;
+        session_discs_.clear();
+        session_control_ = QDir(data_dir_).filePath(QStringLiteral("session-%1.control").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        arguments = {QStringLiteral("console"), qpath(bios->path), qstr(bios->console_profile), nvm,
+            QStringLiteral("--control"), session_control_};
+        for (const auto& disc : library_.entries()) {
+            if (disc.kind == ContentKind::Disc && disc.status == ProbeStatus::Valid && disc.value("platform") == "PlayStation 2") {
+                arguments << QStringLiteral("--available-disc") << qpath(disc.path);
+                session_discs_.insert(qstr(disc.id));
+            }
+        }
+        if (kind == ContentKind::Disc) arguments << QStringLiteral("--disc") << qpath(game->path);
+    }
     else
         arguments = {prepare_only ? QStringLiteral("prepare") : QStringLiteral("play"), qpath(game->path),
                      QStringLiteral("--bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
@@ -784,6 +855,7 @@ bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_o
     return true;
 }
 void Launcher::stopGame() {
+    if (consoleRunning()) { sendConsoleCommand(QStringLiteral("stop")); return; }
     if (gameRunning()) game_.kill();
 }
 

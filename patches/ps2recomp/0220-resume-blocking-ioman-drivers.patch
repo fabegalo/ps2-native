@@ -1,0 +1,200 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.h
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
+@@ -3,6 +3,7 @@
+ #include <cstdint>
+ #include <string>
+ #include <vector>
++#include <map>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -16,7 +17,9 @@
+         explicit IopIoman(IopMemory &memory) noexcept;
+ 
+         void reset();
+-        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor);
++        static constexpr uint32_t DriverReturn = 0x1fffff0cu;
++        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor, int thread = 0);
++        [[nodiscard]] bool completeDriverCall(IopCpuState& cpu, int thread);
+ 
+     private:
+         struct Device
+@@ -25,6 +28,12 @@
+             uint32_t gp = 0u;
+             std::string name;
+         };
++        enum class ResultKind { Value, Open, Temporary, Close };
++        struct DriverCall {
++            uint32_t ra, gp, file, fd;
++            ResultKind kind;
++        };
++        uint32_t finishDriverCall(const DriverCall& call, uint32_t result);
+ 
+         // Original IOMAN file table: iop_io_file_t {mode, unit, device, privdata} in IOP RAM,
+         // so the guest drivers own and update the same records as on the console.
+@@ -36,5 +45,6 @@
+         IopMemory &m_memory;
+         std::vector<Device> m_devices;
+         uint32_t m_files = 0u;
++        std::map<int, std::vector<DriverCall>> m_calls;
+     };
+ }
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+@@ -17,6 +17,7 @@
+     void IopIoman::reset()
+     {
+         m_devices.clear();
++        m_calls.clear();
+         m_files = 0u;
+     }
+ 
+@@ -40,7 +41,33 @@
+         return device == m_devices.end() ? nullptr : &*device;
+     }
+ 
+-    bool IopIoman::dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor)
++    uint32_t IopIoman::finishDriverCall(const DriverCall& call, uint32_t result)
++    {
++        const bool failed = static_cast<int32_t>(result) < 0;
++        if (call.kind == ResultKind::Temporary || call.kind == ResultKind::Close ||
++            (call.kind == ResultKind::Open && failed)) {
++            m_memory.write32(call.file, 0);
++            m_memory.write32(call.file + 8u, 0);
++        }
++        if (call.kind == ResultKind::Open && !failed) return call.fd;
++        return call.kind == ResultKind::Close && !failed ? 0u : result;
++    }
++
++    bool IopIoman::completeDriverCall(IopCpuState& cpu, int thread)
++    {
++        const auto found = m_calls.find(thread);
++        if (cpu.pc != DriverReturn || found == m_calls.end() || found->second.empty()) return false;
++        const auto call = found->second.back();
++        found->second.pop_back();
++        if (found->second.empty()) m_calls.erase(found);
++        cpu.gpr[2] = finishDriverCall(call, cpu.gpr[2]);
++        cpu.gpr[28] = call.gp;
++        cpu.gpr[31] = cpu.pc = call.ra;
++        cpu.branchPending = false;
++        return true;
++    }
++
++    bool IopIoman::dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor, int thread)
+     {
+         constexpr size_t kMaxDevices = 16u;
+         const uint32_t a0 = cpu.gpr[4];
+@@ -133,10 +160,21 @@
+         };
+         const auto operation = [&](const Device &device, uint32_t index)
+         { return m_memory.read32(m_memory.read32(device.address + 16u) + index * 4u); };
+-        const auto call = [&](const Device &device, uint32_t index, uint32_t b0, uint32_t b1, uint32_t b2, uint32_t b3)
++        const auto call = [&](const Device &device, uint32_t index, uint32_t b0, uint32_t b1, uint32_t b2, uint32_t b3,
++                              ResultKind kind = ResultKind::Value, uint32_t file = 0, uint32_t fd = 0)
+         {
+             const uint32_t function = operation(device, index);
+-            return function == 0u ? 0u - kENODEV : executor.executeGuestFunction(function, b0, b1, b2, b3, device.gp);
++            const DriverCall frame{cpu.gpr[31], cpu.gpr[28], file, fd, kind};
++            if (!function || !thread) {
++                setV0(finishDriverCall(frame, function ? executor.executeGuestFunction(function, b0, b1, b2, b3, device.gp) : 0u-kENODEV));
++                return true;
++            }
++            // The original driver runs on its caller's IOP thread, so WaitSema can suspend and resume it.
++            m_calls[thread].push_back(frame);
++            cpu.gpr[4]=b0; cpu.gpr[5]=b1; cpu.gpr[6]=b2; cpu.gpr[7]=b3;
++            cpu.gpr[28]=device.gp; cpu.gpr[31]=DriverReturn;
++            cpu.pc=function; cpu.branchPending=false;
++            return true;
+         };
+         // An open record: a valid index whose device is still registered (IOMAN get_file).
+         const auto openFile = [&](uint32_t fd) -> uint32_t
+@@ -164,17 +202,8 @@
+             m_memory.write32(file + 4u, unit);
+             m_memory.write32(file + 8u, device->address);
+             m_memory.write32(file + 12u, 0u);
+-            const uint32_t result = index == 2u ? call(*device, index, file, 0u, 0u, 0u)
+-                                                : call(*device, index, file, rest, b2, b3);
+-            if (static_cast<int32_t>(result) < 0 || !keep)
+-            {
+-                m_memory.write32(file + 0u, 0u);
+-                m_memory.write32(file + 8u, 0u);
+-                setV0(result);
+-                return true;
+-            }
+-            setV0(fd);
+-            return true;
++            return call(*device, index, file, index == 2u ? 0u : rest, b2, b3,
++                keep ? ResultKind::Open : ResultKind::Temporary, file, fd);
+         };
+ 
+         const uint32_t a1 = cpu.gpr[5], a2 = cpu.gpr[6], a3 = cpu.gpr[7];
+@@ -212,30 +241,21 @@
+         case 5:  // close(fd)
+         case 14: // dclose(fd)
+         {
+-            const uint32_t result = call(device, ordinal == 5u ? 4u : 13u, file, 0u, 0u, 0u);
+-            m_memory.write32(file + 0u, 0u);
+-            m_memory.write32(file + 8u, 0u);
+-            setV0(static_cast<int32_t>(result) < 0 ? result : 0u);
+-            return true;
++            return call(device, ordinal == 5u ? 4u : 13u, file, 0u, 0u, 0u, ResultKind::Close, file);
+         }
+         case 6: // read(fd, buffer, size)
+             if (!(mode & kRead)) return fail(kEBADF);
+-            setV0(call(device, 5u, file, a1, a2, 0u));
+-            return true;
++            return call(device, 5u, file, a1, a2, 0u);
+         case 7: // write(fd, buffer, size)
+             if (!(mode & kWrite)) return fail(kEBADF);
+-            setV0(call(device, 6u, file, a1, a2, 0u));
+-            return true;
++            return call(device, 6u, file, a1, a2, 0u);
+         case 8: // lseek(fd, offset, whence)
+             if (a2 > 2u) return fail(kEINVAL);
+-            setV0(call(device, 7u, file, a1, a2, 0u));
+-            return true;
++            return call(device, 7u, file, a1, a2, 0u);
+         case 9: // ioctl(fd, command, argument)
+-            setV0(call(device, 8u, file, a1, a2, 0u));
+-            return true;
++            return call(device, 8u, file, a1, a2, 0u);
+         case 15: // dread(fd, dirent)
+-            setV0(call(device, 14u, file, a1, 0u, 0u));
+-            return true;
++            return call(device, 14u, file, a1, 0u, 0u);
+         default:
+             (void)a3;
+             return false;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -505,8 +505,12 @@
+                 setV0(0);
+                 return ImportDisposition::Handled;
+             }
+-            if (iequals(call.library, "ioman") && ioman.dispatchImport(call.ordinal, cpu, *this))
+-                return ImportDisposition::Handled;
++            if (iequals(call.library, "ioman")) {
++                const auto* thread = kernel.currentThread();
++                const auto pc = cpu.pc;
++                if (ioman.dispatchImport(call.ordinal, cpu, *this, thread && &thread->cpu == &cpu ? thread->id : 0))
++                    return cpu.pc == pc ? ImportDisposition::Handled : ImportDisposition::JumpToGuest;
++            }
+             if (iequals(call.library, "sifman") && call.ordinal == 5u && rpc.waitForSifInit(cpu))
+                 return ImportDisposition::Blocked;
+             if (iequals(call.library, "sifman") && call.ordinal == 32u)
+@@ -579,6 +583,12 @@
+             {
+                 cpu.yielded = true; // the RPC server thread finished a request
+                 return false;
++            }
++            if (cpu.pc == IopIoman::DriverReturn) {
++                const auto* thread = kernel.currentThread();
++                if (!thread || &thread->cpu != &cpu || !ioman.completeDriverCall(cpu, thread->id))
++                    throw std::runtime_error("IOP driver returned without a matching caller continuation");
++                return true;
+             }
+             if (physicalAddress(cpu.pc) >= kRamSize)
+             {

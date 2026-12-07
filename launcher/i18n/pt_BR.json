@@ -408,5 +408,14 @@
   "Virtual · persistent": "Virtual · persistente",
   "Downloading game covers…": "Baixando capas dos jogos…",
   "PS2 covers download automatically from xlenore/ps2-covers by disc serial and stay cached offline (64 MiB). Your images next to the disc or in a serial-named folder take priority.": "As capas de PS2 são baixadas automaticamente do xlenore/ps2-covers pelo serial do disco e mantidas em cache offline (64 MiB). Suas imagens ao lado do disco ou em uma pasta por serial têm prioridade.",
-  "Cover source": "Fonte das capas"
+  "Cover source": "Fonte das capas",
+  "Insert disc": "Inserir disco",
+  "Start console with disc": "Ligar console com disco",
+  "Eject disc": "Ejetar disco",
+  "RESET": "RESET",
+  "Console command failed": "Falha no comando do console",
+  "Console command pending": "Comando do console pendente",
+  "Wait for the console to receive the previous command.": "Aguarde o console receber o comando anterior.",
+  "Disc not prepared": "Disco não preparado",
+  "Start a new console session to prepare this disc before inserting it.": "Inicie uma nova sessão do console para preparar este disco antes de inseri-lo."
 }

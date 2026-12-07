@@ -1,0 +1,187 @@
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -183,6 +183,7 @@
+         std::string ghidraMapPath;
+         // A caller-verified content identity; flat images retain their linked base.
+         std::string moduleIdentity;
++        bool rawImage = false;
+         uint32_t rawBase = 0;
+         uint32_t rawEntry = 0;
+         // Linked at rawBase by ps2n; the game may load it anywhere (code addresses add a runtime delta).
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -43,6 +43,7 @@
+             config.moduleIdentity = toml::find_or<std::string>(general, "module_id", "");
+             if (data.contains("raw_image"))
+             {
++                config.rawImage = true;
+                 const auto& image = toml::find(data, "raw_image");
+                 const auto base = toml::find<int64_t>(image, "load_address");
+                 const auto entry = toml::find<int64_t>(image, "entry");
+@@ -55,8 +56,9 @@
+                     config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos)
+                     throw std::runtime_error("Raw EE images require a lowercase SHA-256 module_id");
+             }
+-            else if (!config.moduleIdentity.empty())
+-                throw std::runtime_error("module_id requires a raw_image description");
++            else if (!config.moduleIdentity.empty() && (config.moduleIdentity.size() != 64 ||
++                config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos))
++                throw std::runtime_error("EE modules require a lowercase SHA-256 module_id");
+             config.singleFileOutput = toml::find_or<bool>(general, "single_file_output", false);
+             config.lowMemoryMode = toml::find_or<bool>(general, "low_memory_mode", config.lowMemoryMode);
+             const int64_t configuredOutputWorkers = toml::find_or<int64_t>(
+@@ -337,6 +339,9 @@
+         if (!config.moduleIdentity.empty())
+         {
+             general["module_id"] = config.moduleIdentity;
++        }
++        if (config.rawImage)
++        {
+             toml::table image;
+             image["load_address"] = static_cast<int64_t>(config.rawBase);
+             image["entry"] = static_cast<int64_t>(config.rawEntry);
+diff --git a/ps2xRecomp/include/ps2recomp/elf_parser.h b/ps2xRecomp/include/ps2recomp/elf_parser.h
+--- a/ps2xRecomp/include/ps2recomp/elf_parser.h
++++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
+@@ -43,6 +43,7 @@
+                 uint32_t getSectionAddress(const std::string &sectionName) const;
+                 uint32_t getSectionSize(const std::string &sectionName) const;
+                 uint32_t getEntryPoint() const;
++                std::vector<uint8_t> loadImage(uint32_t& base) const;
+                 void setReporter(RecompilerReporter *reporter);
+                 void debugAddress(uint32_t address) const;
+ 
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2927,6 +2927,29 @@
+         return true;
+     }
+ 
++    std::vector<uint8_t> ElfParser::loadImage(uint32_t& base) const
++    {
++        base = 0x02000000u;
++        uint32_t end = 0;
++        for (const auto& segment : m_elf->segments)
++            if (segment->get_type() == ELFIO::PT_LOAD && segment->get_memory_size())
++            {
++                const uint64_t at = segment->get_virtual_address(), size = segment->get_memory_size();
++                if (at >= 0x02000000u || size > 0x02000000u - at ||
++                    segment->get_file_size() > size || (segment->get_file_size() && !segment->get_data()))
++                    throw std::runtime_error("Invalid EE module PT_LOAD bounds");
++                base = std::min(base, static_cast<uint32_t>(at));
++                end = std::max(end, static_cast<uint32_t>(at + size));
++            }
++        if (end <= base || (base & 3u)) throw std::runtime_error("Empty or unaligned EE module image");
++        std::vector<uint8_t> image((end - base + 3u) & ~3u, 0);
++        for (const auto& segment : m_elf->segments)
++            if (segment->get_type() == ELFIO::PT_LOAD && segment->get_file_size())
++                std::memcpy(image.data() + segment->get_virtual_address() - base,
++                    segment->get_data(), segment->get_file_size());
++        return image;
++    }
++
+     void ElfParser::loadSections()
+     {
+         m_sections.clear();
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -71,6 +71,8 @@
+         BootstrapInfo m_bootstrapInfo;
+         std::string m_moduleIdentity;
+         uint32_t m_moduleBase = 0;
++        std::vector<uint8_t> m_moduleImage;
++        bool m_elfModule = false;
+         bool m_relocatable = false;
+         // Words of the module image its loader rewrites (sorted): skipped when binding checks the image.
+         std::vector<uint32_t> m_relocatedWords;
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -955,7 +955,7 @@
+             m_reporter.progress("parsing ELF");
+             m_elfParser = std::make_unique<ElfParser>(m_config.inputPath);
+             m_elfParser->setReporter(&m_reporter);
+-            if (!(m_config.moduleIdentity.empty() ? m_elfParser->parse() :
++            if (!(!m_config.rawImage ? m_elfParser->parse() :
+                   m_elfParser->parseRaw(m_config.rawBase, m_config.rawEntry, m_entryPointHintStarts)))
+             {
+                 m_reporter.error("elf", "Failed to parse ELF file: " + m_config.inputPath);
+@@ -1055,6 +1055,10 @@
+             m_codeGenerator->setReporter(&m_reporter);
+             m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
+             m_codeGenerator->m_moduleBase = m_config.rawBase;
++            if (!m_config.moduleIdentity.empty() && !m_config.rawImage) {
++                m_codeGenerator->m_elfModule = true;
++                m_codeGenerator->m_moduleImage = m_elfParser->loadImage(m_codeGenerator->m_moduleBase);
++            }
+             m_codeGenerator->m_relocatable = m_config.rawRelocatable;
+             for (const auto &[address, kind] : m_config.liveImmediates)
+                 m_codeGenerator->m_relocatedWords.push_back(address);
+@@ -1302,7 +1306,7 @@
+                 if (m_config.singleFileOutput)
+                     throw std::runtime_error("EE modules require incremental per-function output");
+                 for (const auto& function : m_functions)
+-                    if (function.isStub || function.isSkipped)
++                    if (function.isSkipped || (m_config.rawImage && function.isStub))
+                         throw std::runtime_error("Raw EE modules require native functions; stub/skip is unsupported");
+             }
+             m_functionRenames.clear();
+@@ -1379,6 +1383,11 @@
+                     stub << "#ifdef _DEBUG\n";
+                     stub << "    PS_LOG_ENTRY(\"" << generatedName << "\");\n";
+                     stub << "#endif\n";
++                    if (!m_config.moduleIdentity.empty()) {
++                        Instruction entry{};
++                        entry.address = function.start;
++                        stub << m_codeGenerator->instructionGuard(entry);
++                    }
+                     stub << "    ctx->pc = getRegU32(ctx, 31);\n"
+                          << "    ";
+ 
+@@ -1466,6 +1475,7 @@
+                         stubFile << "#include \"ps2_runtime.h\"\n";
+                         stubFile << "#include \"ps2_syscalls.h\"\n";
+                         stubFile << "#include \"ps2_stubs.h\"\n";
++                        if (!m_config.moduleIdentity.empty()) stubFile << "#include \"runtime/ee_aot.h\"\n";
+                         stubFile << "#ifdef _DEBUG\n";
+                         stubFile << "#include \"ps2_log.h\"\n";
+                         stubFile << "#endif\n";
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -297,7 +297,7 @@
+         CodeGenerator &cg = m_codeGenerator;
+         std::stringstream ss;
+         // EE AOT modules check each instruction against the original image first; they keep the classic form.
+-        const bool locals = !t_forceClassic && cg.m_moduleIdentity.empty();
++        const bool locals = !t_forceClassic && (cg.m_moduleIdentity.empty() || cg.m_elfModule);
+         cg.m_currentFunctionName = function.name;
+ 
+         if (useHeaders)
+diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_table_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
+@@ -142,11 +142,18 @@
+             if (cg.m_sections.empty()) throw std::runtime_error("Missing EE module image");
+             const Section* image = nullptr;
+             for (const auto& section : cg.m_sections)
+-                if (section.address == cg.m_moduleBase && section.data && section.size)
++                if (cg.m_moduleImage.empty() && section.address == cg.m_moduleBase && section.data && section.size)
+                 {
+                     if (image) throw std::runtime_error("Ambiguous EE module image");
+                     image = &section;
+                 }
++            Section flat{};
++            if (!cg.m_moduleImage.empty()) {
++                flat.address = cg.m_moduleBase;
++                flat.size = static_cast<uint32_t>(cg.m_moduleImage.size());
++                flat.data = cg.m_moduleImage.data();
++                image = &flat;
++            }
+             if (!image || entries.empty()) throw std::runtime_error("Empty EE module image or bindings");
+             for (const auto& entry : entries)
+                 if (entry.first < image->address || uint64_t(entry.first) + 4 > uint64_t(image->address) + image->size)

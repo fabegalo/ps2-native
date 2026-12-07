@@ -43,7 +43,7 @@ static uint32_t word(const uint8_t* data) {
 
 static struct {
     bool unwound = false, reached = false, oldTail = false;
-    uint32_t count = 0, iopAddress = 0;
+    uint32_t count = 0, iopAddress = 0, iopEndpoint = 0;
     uint64_t cycle = 0, vsync = 0, deadline = 0;
     int thread = 1, mode = 0;
 } execState;
@@ -69,12 +69,17 @@ static void exec_target(uint8_t* ram, R5900Context* context, PS2Runtime* runtime
             "ExecPS2 reset the shared IOP memory");
     require(runtime->memory().getGSVRAM()[0x100] == 0x7b, "ExecPS2 cleared GS VRAM");
     R5900Context query;
+    SET_GPR_U32(&query, 4, 8u);
+    ps2_stubs::sceSifGetSreg(ram, &query, runtime);
+    require(getRegU32(&query, 2) == 0u, "ExecPS2 retained the previous EE library's SIF sregs");
     for (uint32_t reg : {0x80000001u, 0x80000002u, 0x80000000u}) {
         SET_GPR_U32(&query, 4, reg);
         ps2_stubs::sceSifGetReg(ram, &query, runtime);
-        require(getRegU32(&query, 2) == (reg == 0x80000000u ? execState.iopAddress : 0u),
-                "ExecPS2 retained stale EE SIF state or discarded the IOP endpoint");
+        require(getRegU32(&query, 2) == 0u, "ExecPS2 retained stale EE SIF registration");
     }
+    SET_GPR_U32(&query, 4, 2u);
+    ps2_stubs::sceSifGetReg(ram, &query, runtime);
+    require(getRegU32(&query, 2) == execState.iopEndpoint, "ExecPS2 replaced the IOP command endpoint");
     SET_GPR_U32(context, 4, 0x55667788);
     SET_GPR_U32(context, 5, 0xffffffff);
     SET_GPR_U32(context, 6, 0x1000);
@@ -138,12 +143,18 @@ static void exec_test(int thread, int mode = 0) {
     execState.iopAddress = runtime->allocateIopMemory(64);
     const uint8_t iopByte = 0x6a;
     require(execState.iopAddress && runtime->writeIopMemory(execState.iopAddress, &iopByte, 1), "Exec fixture IOP allocation");
+    SET_GPR_U32(&runtime->cpu(), 4, 2u);
+    ps2_stubs::sceSifGetReg(ram, &runtime->cpu(), runtime.get());
+    execState.iopEndpoint = getRegU32(&runtime->cpu(), 2);
+    require(execState.iopEndpoint != 0, "Exec fixture IOP command endpoint allocation");
     for (const auto [reg, value] : {std::pair{0x80000000u, execState.iopAddress},
             std::pair{0x80000001u, 0x123400u}, std::pair{0x80000002u, 1u}}) {
         SET_GPR_U32(&runtime->cpu(), 4, reg);
         SET_GPR_U32(&runtime->cpu(), 5, value);
         ps2_stubs::sceSifSetReg(ram, &runtime->cpu(), runtime.get());
     }
+    SET_GPR_U32(&runtime->cpu(), 4, 8u); SET_GPR_U32(&runtime->cpu(), 5, 0x123400u);
+    ps2_stubs::sceSifSetSreg(ram, &runtime->cpu(), runtime.get());
     runtime->memory().getGSVRAM()[0x100] = 0x7b;
     scheduler.accountCycles(9000000);
     if (mode == 2) {
@@ -154,6 +165,9 @@ static void exec_test(int thread, int mode = 0) {
         rejects([&] { scheduler.run(); }, "Invalid ExecPS2 returned success");
         require(execState.unwound && !execState.reached && !execState.oldTail &&
                 !scheduler.snapshot().semaphores.empty(), "Rejected ExecPS2 changed the old kernel");
+        R5900Context query;
+        SET_GPR_U32(&query, 4, 8u); ps2_stubs::sceSifGetSreg(ram, &query, runtime.get());
+        require(getRegU32(&query, 2) == 0x123400u, "Rejected ExecPS2 changed the active SIF library");
     } else {
         scheduler.run();
         require(execState.reached, "Prepared ExecPS2 did not enter the new native program");

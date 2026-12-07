@@ -1,0 +1,907 @@
+diff --git a/ps2xRuntime/include/runtime/host_devices.h b/ps2xRuntime/include/runtime/host_devices.h
+--- a/ps2xRuntime/include/runtime/host_devices.h
++++ b/ps2xRuntime/include/runtime/host_devices.h
+@@ -6,8 +6,13 @@
+ // Registration precedes guest execution; removal follows the joined guest thread.
+ // Kept outside the AOT-visible console layout to preserve existing objects.
+ #include "ps2x/iop/iop_host.h"
++class PS2Runtime;
+ struct PS2HostDevices {
+  ps2x::iop::IopSpu2Backend* spu2 = nullptr;
++ void* sessionOwner = nullptr;
++ void (*pollSession)(void*) = nullptr; // host thread, once per presentation
++ void (*serviceSession)(void*, PS2Runtime&) = nullptr; // EE dispatcher boundary
++ const ps2x::iop::IopDiscMedia* disc = nullptr;
+  ps2x::iop::IopMechaconNvm nvm{}; // borrowed; outlives the attached console
+ };
+ inline std::mutex ps2HostDevicesMutex;
+@@ -23,3 +28,7 @@
+  const auto it = ps2HostDevicesMap.find(owner);
+  return it == ps2HostDevicesMap.end() ? nullptr : it->second;
+ }
++inline ps2x::iop::IopDiscMedia ps2HostDiscMedia(const void* owner, uint8_t fallbackType = 0) {
++ const auto* devices = ps2GetHostDevices(owner);
++ return devices && devices->disc ? *devices->disc : ps2x::iop::IopDiscMedia{0, fallbackType, false};
++}
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -69,10 +69,17 @@
+         bool (*write)(void*, size_t, const uint8_t*, size_t) = nullptr; // persists before acknowledging
+     };
+ 
++    struct IopDiscMedia {
++        uint64_t generation = 0;
++        uint8_t type = 0; // CDVD: 0=no media, 0x12=PS2 CD, 0x14=PS2 DVD
++        bool trayOpen = false;
++    };
++
+     class IopHost
+     {
+     public:
+         virtual ~IopHost() = default;
++        virtual IopDiscMedia discMedia() const { return {0, 0x14, false}; }
+         virtual IopSpu2Backend* spu2Backend() const { return nullptr; }
+         // The same pad source used by EE compatibility services; false means disconnected.
+         virtual bool readPadState(int port, int slot, uint8_t *data, size_t size) { return false; }
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -51,6 +51,7 @@
+     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
+     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
+     bool memoryCardKeyset(int port,uint8_t* data,size_t size) override;
++    ps2x::iop::IopDiscMedia discMedia() const override;
+     bool mechaconNvm(ps2x::iop::IopMechaconNvm& nvm) const override;
+     bool randomBytes(uint8_t* data,size_t size) override;
+     bool memoryCardPresent(int port, int slot) override;
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -305,6 +305,11 @@
+     m_audioOutput.submit(samples, frames);
+ }
+ 
++ps2x::iop::IopDiscMedia PS2IopHostAdapter::discMedia() const
++{
++    return ps2HostDiscMedia(&m_runtime, PS2Runtime::getIoPaths().cdImage.empty() ? 0 : 0x14);
++}
++
+ std::string PS2IopHostAdapter::hostPath(ps2x::iop::HostPathKind kind) const
+ {
+     const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -11,9 +11,12 @@
+ #include <array>
+ #include <cctype>
+ #include <cstring>
++#include <cstdlib>
++#include <cstdio>
+ #include <filesystem>
+ #include <limits>
+ #include <string>
++#include <sstream>
+ #include <system_error>
+ #include <unordered_map>
+ #include <utility>
+@@ -194,6 +197,7 @@
+             initialized = false;
+             mediaMode = 0u;
+             lastTrayState = 0u;
++            mediaGeneration = reportedGeneration = host.discMedia().generation;
+             currentLsn = 0u;
+             lastError = kCdvdErrorNone;
+             streamFlag = 0u;
+@@ -209,8 +213,25 @@
+             imageHandle = 0u;
+         }
+ 
++        void serviceReady()
++        {
++            // Native CDVDFSV clears bit 4 before waiting for the drive to become idle.
++            if (initialized && interruptEventFlagId && !kernel.eventFlagReady(interruptEventFlagId, 4u, 0u) &&
++                (memory.read8(0x1f402005u) & 0xc0u) == 0x40u)
++                (void)kernel.setInternalEventFlag(interruptEventFlagId, 4u);
++        }
++
+         bool dispatchImport(uint16_t ordinal, IopCpuState &cpu)
+         {
++            const auto media = host.discMedia();
++            if (media.generation != mediaGeneration) {
++                closeFiles();
++                imageHandle = 0;
++                nodes.clear(); metadataSectors.clear();
++                virtualIsoBuilt = virtualIsoValid = false;
++                mediaGeneration = media.generation;
++                lastError = kCdvdErrorNone;
++            }
+             const uint32_t a0 = cpu.gpr[4];
+             const uint32_t a1 = cpu.gpr[5];
+             const uint32_t a2 = cpu.gpr[6];
+@@ -278,11 +299,11 @@
+                 return true;
+ 
+             case 12: // sceCdGetDiskType
+-                cpu.gpr[2] = kCdvdTypePs2Dvd;
++                cpu.gpr[2] = media.trayOpen ? 0u : media.type;
+                 return true;
+ 
+             case 13: // sceCdDiskReady
+-                cpu.gpr[2] = kCdvdReadyComplete;
++                cpu.gpr[2] = (memory.read8(0x1f402005u) & 0x40u) ? kCdvdReadyComplete : 6u;
+                 return true;
+ 
+             case 14: // sceCdTrayReq: only the media-change query is implemented.
+@@ -290,13 +311,14 @@
+                 if (a0 != 2u) return false;
+                 cpu.gpr[2] = 0u;
+                 if (!memory.ownsRamRange(a1, sizeof(uint32_t))) return true;
+-                const uint8_t tray = memory.read8(0x1f40200bu) & 1u;
++                const uint8_t tray = media.trayOpen ? 1u : 0u;
+                 std::vector<uint8_t> reply;
+                 if (!memory.applyScmd(0x05u, {}, reply) || reply.size() != 1u || reply[0] != 0u)
+                     return true;
+-                const uint32_t changed = tray != lastTrayState ? 1u : 0u;
++                const uint32_t changed = tray != lastTrayState || media.generation != reportedGeneration ? 1u : 0u;
+                 if (!memory.writeRam(a1, &changed, sizeof(changed))) return true;
+                 lastTrayState = tray;
++                reportedGeneration = media.generation;
+                 cpu.gpr[2] = 1u;
+                 return true;
+             }
+@@ -335,7 +357,7 @@
+                 return true;
+ 
+             case 28: // sceCdStatus
+-                cpu.gpr[2] = kCdvdStatusPause;
++                cpu.gpr[2] = media.trayOpen ? 1u : (media.type ? kCdvdStatusPause : 0u);
+                 return true;
+ 
+             case 37: // sceCdCallback
+@@ -345,6 +367,15 @@
+                 cpu.gpr[2] = previous;
+                 return true;
+             }
++
++            case 35: // sceCdReadKey
++                if (std::getenv("PS2N_CDVD_TRACE"))
++                    std::fprintf(stderr, "[cdvd:read-key] args=%x,%x,%x\n", a0, a1, a2);
++                if (a0 != 0u || a1 != 0u || (a2 != 75u && a2 != 3075u))
++                    throw std::runtime_error("Unsupported sceCdReadKey parameters: " +
++                        std::to_string(a0) + "," + std::to_string(a1) + "," + std::to_string(a2));
++                cpu.gpr[2] = readKey(cpu.gpr[7], a2) ? 1u : 0u;
++                return true;
+ 
+             case 50: // sceCdSC
+             {
+@@ -375,12 +406,20 @@
+                 case -11:
+                     cpu.gpr[2] = static_cast<uint32_t>(ensureInterruptEventFlag());
+                     return true;
++                case -12: // Media-mode compatibility queried by native CDVDFSV DiskReady2.
++                    cpu.gpr[2] = mediaMode == 0u || mediaMode == 0xffu ||
++                        (mediaMode == 1u && (media.type == 0x12u || media.type == 0x13u)) ||
++                        (mediaMode == 2u && media.type == 0x14u);
++                    return true;
+                 case -9:
+                     cpu.gpr[2] = kCdvdmanVersion;
+                     return true;
+                 case -2:
+                     lastError = a1 != 0u ? memory.read8(a1) : kCdvdErrorNone;
+                     cpu.gpr[2] = lastError;
++                    return true;
++                case -3: // The same NCMD engine supplies the native driver's busy query.
++                    cpu.gpr[2] = (memory.read8(0x1f402005u) & 0x80u) != 0u;
+                     return true;
+                 case -1:
+                 case 0:
+@@ -761,6 +800,62 @@
+             return true;
+         }
+ 
++        bool readKey(uint32_t destination, uint32_t selector)
++        {
++            lastError = kCdvdErrorRead;
++            const auto media = host.discMedia();
++            if (media.trayOpen || (media.type != 0x12u && media.type != 0x13u && media.type != 0x14u) ||
++                !destination || !memory.ownsRamRange(destination, 16u)) return false;
++            ImageEntry config;
++            if (!findImageEntry("cdrom0:/SYSTEM.CNF;1", config) || config.directory ||
++                !config.size || config.size > 65536u) return false;
++            std::string text(config.size, '\0');
++            if (!readImageBytes(uint64_t(config.lsn) * kSectorSize, text.data(), text.size())) return false;
++            const auto trim = [](std::string_view value) {
++                const auto first = value.find_first_not_of(" \t\r\n");
++                return first == value.npos ? std::string_view{} :
++                    value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1u);
++            };
++            std::istringstream lines(text);
++            std::string boot;
++            for (std::string line; std::getline(lines, line);) {
++                const auto eq = line.find('=');
++                if (eq == line.npos) continue;
++                std::string property(trim(std::string_view(line).substr(0, eq)));
++                std::transform(property.begin(), property.end(), property.begin(),
++                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
++                if (property != "BOOT2") continue;
++                if (!boot.empty()) return false;
++                boot = trim(std::string_view(line).substr(eq + 1u));
++            }
++            const auto parsed = parsePs2Path(boot);
++            ImageEntry executable;
++            if (!parsed || parsed.device != Ps2PathDevice::Cdrom ||
++                !findImageEntry(boot, executable) || executable.directory || !executable.size) return false;
++            const auto slash = parsed.path.find_last_of('/');
++            const auto serial = normalizedIsoComponent(parsed.path.substr(slash == std::string::npos ? 0u : slash + 1u));
++            if (serial.size() != 11u || serial[4] != '_' || serial[8] != '.') return false;
++            uint32_t letters = 0u, numbers = 0u;
++            for (size_t i = 0; i < 4u; ++i) {
++                if (serial[i] < 'A' || serial[i] > 'Z') return false;
++                letters = (letters << 7u) | static_cast<uint8_t>(serial[i]);
++            }
++            for (const size_t i : {5u, 6u, 7u, 9u, 10u}) {
++                if (serial[i] < '0' || serial[i] > '9') return false;
++                numbers = numbers * 10u + static_cast<uint32_t>(serial[i] - '0');
++            }
++            // Key layout adapted from PCSX2 CDVD.cpp, 2002-2026 PCSX2 Dev Team, GPL-3.0+.
++            std::array<uint8_t, 16> key{};
++            writeLe32(key.data(), ((numbers & 0x1fc00u) >> 10u) | ((letters & 0x1ffffffu) << 7u));
++            key[4] = static_cast<uint8_t>(((numbers & 0x1fu) << 3u) | ((letters >> 25u) & 7u));
++            if (selector == 75u) key[14] = static_cast<uint8_t>(((numbers & 0x3e0u) >> 2u) | 4u);
++            key[15] = selector == 75u ? 5u : 1u;
++            if (!memory.writeRam(destination, key.data(), key.size())) return false;
++            lastError = kCdvdErrorNone;
++            signalCommandComplete();
++            return true;
++        }
++
+         bool searchFile(uint32_t resultAddress, uint32_t nameAddress)
+         {
+             if (resultAddress == 0u || nameAddress == 0u)
+@@ -833,6 +928,8 @@
+ 
+         bool readSectors(uint32_t lsn, uint32_t sectors, uint32_t destination)
+         {
++            const auto media = host.discMedia();
++            if (media.trayOpen || !media.type) { lastError = kCdvdErrorRead; return false; }
+             if (sectors == 0u)
+             {
+                 lastError = kCdvdErrorNone;
+@@ -895,6 +992,7 @@
+         bool initialized = false;
+         uint32_t mediaMode = 0u;
+         uint8_t lastTrayState = 0u;
++        uint64_t mediaGeneration = 0u, reportedGeneration = 0u;
+         uint32_t currentLsn = 0u;
+         uint32_t lastError = kCdvdErrorNone;
+         uint32_t streamFlag = 0u;
+@@ -927,6 +1025,11 @@
+         return m_impl->dispatchImport(ordinal, cpu);
+     }
+ 
++    void IopCdvd::serviceReady()
++    {
++        m_impl->serviceReady();
++    }
++
+     std::optional<IopCdvd::CompletionCallback> IopCdvd::takeCompletionCallback() noexcept
+     {
+         return m_impl->takeCompletionCallback();
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ee_scheduler.h"
+ #include "runtime/guest_executable_request.h"
++#include "runtime/host_devices.h"
+ #include "runtime/ee_missing_code.h"
+ #include "../ps2_iop_transport.h"
+ #include "../ps2_transfer_state.h"
+@@ -156,6 +157,15 @@
+         }
+         if (bytes > 256) throw std::runtime_error("EE executable arguments exceed the CRT payload");
+     }
++}
++
++void EeScheduler::clearExecutableBindings()
++{
++    m_activeAotModules.clear();
++    m_functionOverrides.clear();
++    m_aotTables.clear();
++    m_onlyAotModules = false;
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 
+ void EeScheduler::registerAotModule(const EeAotModule& module)
+@@ -291,10 +301,11 @@
+     requestStop();
+ }
+ 
+-void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
++void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext, bool preserveTime)
+ {
+     m_mainThreadId = kMainThreadId;
+-    resetKernelObjects(rdram, mainContext, false);
++    resetKernelObjects(rdram, mainContext, preserveTime);
++    m_stopRequested.store(false, std::memory_order_release);
+ }
+ 
+ void EeScheduler::resetKernelObjects(uint8_t *rdram, const R5900Context &mainContext, bool preserveTime)
+@@ -477,6 +488,10 @@
+ 
+     while (!m_stopRequested.load(std::memory_order_acquire))
+     {
++        if (m_sessionService) {
++            try { m_sessionService(m_sessionOwner, m_runtime); }
++            catch (...) { m_running.store(false, std::memory_order_release); publishSnapshot(); throw; }
++        }
+         processPendingEvents();
+         if (m_stopRequested.load(std::memory_order_acquire))
+         {
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -18,11 +18,20 @@
+ #include "ps2_host_backend.h"
+ #include "runtime/host_devices.h"
+ #include "ps2_iop_host.h"
++#include "ps2_iop_transport.h"
+ #include "ps2_audio_stream.h"
+ #include "ps2x/iop/iop_subsystem.h"
+ 
+ namespace
+ {
++    void initializeCpuContext(R5900Context& context)
++    {
++        context = R5900Context{};
++        context.r[0] = _mm_setzero_si128();
++        context.vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
++        context.vu0_q = 1.0f;
++        context.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
++    }
+     // VU1 microprograms run on PCSX2's interpreter (vu_pcsx2) unless PS2N_VU1_PCSX2=0.
+     bool usePcsx2Vu1()
+     {
+@@ -602,13 +611,7 @@
+ 
+     // Assign rather than memset: R5900Context's constructor zeroes itself and
+     // then applies the COP0 reset values, which a memset here would discard.
+-    m_cpuContext = R5900Context{};
+-
+-    // R0 is always zero in MIPS
+-    m_cpuContext.r[0] = _mm_set1_epi32(0);
+-    m_cpuContext.vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
+-    m_cpuContext.vu0_q = 1.0f;
+-    m_cpuContext.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
++    initializeCpuContext(m_cpuContext);
+ 
+     // Stack pointer (SP) and global pointer (GP) will be set by the loaded ELF
+ 
+@@ -943,7 +946,7 @@
+     return false;
+ }
+ 
+-bool PS2Runtime::loadELF(const std::string &elfPath)
++bool PS2Runtime::loadELF(const std::string &elfPath, bool configureSystem)
+ {
+     configureIoPathsFromElf(elfPath);
+ 
+@@ -1181,13 +1184,13 @@
+     identity.entryPoint = m_cpuContext.pc;
+     identity.crc32 = elfCrc32;
+     std::string romError;
+-    if (!m_romDevice.configure(identity, &romError))
++    if (configureSystem && !m_romDevice.configure(identity, &romError))
+     {
+         std::cerr << "[ROM0] failed to configure profile: " << romError << std::endl;
+         return false;
+     }
+ 
+-    resetIop();
++    if (configureSystem) resetIop();
+ 
+     ps2_game_overrides::applyMatching(*this,
+                                       elfPath,
+@@ -2734,13 +2737,68 @@
+     raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
+ }
+ 
+-void PS2Runtime::run()
++void PS2Runtime::resetConsole()
++{
++    ps2vif1worker::sync(m_memory);
++    m_gs.reset(); // drains the backend before RAM/VRAM and DMA ownership are reset
++    if (!m_memory.initialize(PS2_RAM_SIZE, true)) throw std::runtime_error("Console reset memory failed");
++    m_gifArbiter = GifArbiter{};
++    m_boundRdram = nullptr;
++    m_boundGSVram = nullptr;
++    initializeCpuContext(m_cpuContext);
++    m_loadedModules.clear();
++    m_eeScheduler->clearExecutableBindings();
++    {
++        std::lock_guard lock(m_eeKernelStateMutex);
++        m_eeExitHandlers.clear();
++        m_eeSyscallOverrides.clear();
++        m_eeSyscallMirrorAddresses.clear();
++    }
++    {
++        std::lock_guard lock(m_kernelArenaMutex);
++        m_kernelArenaBlocks.clear();
++    }
++    {
++        std::lock_guard lock(m_guestHeapMutex);
++        m_guestHeapBlocks.clear();
++        m_guestHeapConfigured = false;
++        m_guestHeapBase = m_guestHeapEnd = kGuestHeapDefaultBase;
++        m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
++        m_asyncCallbackStackFloor = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
++        m_asyncCallbackStackTop = PS2_RAM_SIZE;
++        m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
++    }
++    if (!syncCoreSubsystems()) throw std::runtime_error("Console reset subsystem binding failed");
++    resetMissingFunctionReportOnce();
++}
++
++void PS2Runtime::prepareExecutableTransfer()
++{
++    ps2vif1worker::sync(m_memory);
++    m_gs.refreshDisplaySnapshot();
++    ps2_syscalls::cancelIopApiRpc(this);
++    // The old EE kernel's SIF receive buffers and callbacks cannot outlive its address space.
++    m_memory.writeIORegister(0x1000c000u, 0u);
++    PS2IopTransport::writeSifRegister(this, 0x80000001u, 0u);
++    PS2IopTransport::writeSifRegister(this, 0x80000002u, 0u);
++    m_memory.transferState()->eeSifInitialized = false;
++    {
++        std::lock_guard lock(m_eeKernelStateMutex);
++        m_eeExitHandlers.clear();
++        std::erase_if(m_eeSyscallOverrides, [](const auto& entry) { return (entry.second & 0x1fffffffu) >= 0x100000u; });
++    }
++    initializeCpuContext(m_cpuContext);
++}
++
++void PS2Runtime::run(bool initializeSystem)
+ {
+     m_stopRequested.store(false, std::memory_order_relaxed);
+-    ps2_stubs::resetSifState();
+-    resetIop();
+-    ps2_stubs::resetAudioStubState();
+-    ps2_stubs::resetMpegStubState();
++    if (initializeSystem) {
++        ps2_stubs::resetSifState();
++        resetIop();
++        ps2_stubs::resetAudioStubState();
++        ps2_stubs::resetMpegStubState();
++    }
+     initializeEeKernelState(m_memory.getRDRAM());
+     m_cpuContext.r[4] = _mm_setzero_si128();
+     m_cpuContext.r[5] = _mm_setzero_si128();
+@@ -2779,7 +2837,10 @@
+         ThreadNaming::SetCurrentThreadName("GameThread");
+         try
+         {
+-            m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
++            m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext, !initializeSystem);
++            const auto* devices = ps2GetHostDevices(this);
++            m_eeScheduler->setSessionService(devices ? devices->sessionOwner : nullptr,
++                devices ? devices->serviceSession : nullptr);
+             m_eeScheduler->run();
+             uint32_t pc = m_debugPc.load(std::memory_order_relaxed);
+             RUNTIME_LOG("Game thread returned. PC=0x" << std::hex << pc
+@@ -2832,6 +2893,8 @@
+ 
+             }
+         });
++        if (const auto* devices = ps2GetHostDevices(this); devices && devices->pollSession)
++            devices->pollSession(devices->sessionOwner);
+         uint32_t presentWidth = FB_WIDTH;
+         uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
+         UploadFrame(frameTex, this, presentWidth, presentHeight);
+@@ -2879,7 +2942,9 @@
+         m_debugUiInitialized = false;
+     }
+     UnloadTexture(frameTex);
+-    CloseWindow();
++    // The owning supervisor may load another executable or RESET this same console.
++    // The runtime destructor owns the window's final close.
++
+ 
+     RUNTIME_LOG("[run] exiting loop");
+     if (executionError) std::rethrow_exception(executionError);
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -291,10 +291,14 @@
+         for (const auto& table : m_aotTables)
+             if (address >= table.base && address < table.end)
+                 return (address & 3u) ? PS2Runtime::RecompiledFunction(nullptr) : table.functions[(address - table.base) >> 2];
++        if (m_onlyAotModules) return PS2Runtime::RecompiledFunction(nullptr);
+         return std::nullopt;
+     }
+ 
+     void registerAotModule(const EeAotModule& module);
++    void clearExecutableBindings();
++    void useOnlyAotModules(bool value) { m_onlyAotModules = value; }
++    void setSessionService(void* owner, void (*service)(void*, PS2Runtime&)) { m_sessionOwner = owner; m_sessionService = service; }
+     const EeAotModule* executableModule(uint32_t entry, const uint8_t* ram) const;
+     // The relocatable module whose image (relocated words aside) is in RAM at `base`, if any.
+     const EeAotModule* relocatableModule(uint32_t base, const uint8_t* ram) const;
+@@ -303,7 +307,7 @@
+     void writeExecutableArguments(uint8_t* ram, uint32_t address, const std::string& defaultPath) const;
+ 
+     int mainThreadId() const noexcept { return m_mainThreadId; }
+-    void reset(uint8_t *rdram, const R5900Context &mainContext);
++    void reset(uint8_t *rdram, const R5900Context &mainContext, bool preserveTime = false);
+     void run();
+     void requestStop();
+     void postEvent(EeEvent event);
+@@ -451,6 +455,9 @@
+         uint32_t end = 0;
+         std::vector<PS2Runtime::RecompiledFunction> functions;  // one entry per image word
+     };
++    bool m_onlyAotModules = false;
++    void* m_sessionOwner = nullptr;
++    void (*m_sessionService)(void*, PS2Runtime&) = nullptr;
+     std::vector<AotTable> m_aotTables;  // one per active module, same order
+     std::optional<std::vector<std::string>> m_executableArguments;
+     uint8_t *m_rdram = nullptr;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -718,7 +718,7 @@
+     }
+ }
+ 
+-bool PS2Memory::initialize(size_t ramSize)
++bool PS2Memory::initialize(size_t ramSize, bool reuseConsoleStorage)
+ {
+     ps2vif1worker::sync(*this);
+     auto cleanup = [this]()
+@@ -742,7 +742,8 @@
+         m_vu1Data = nullptr;
+     };
+ 
+-    cleanup();
++    if (!reuseConsoleStorage) cleanup();
++    else if (ramSize != PS2_RAM_SIZE) return false;
+     m_seenGifCopy = false;
+     m_dmaStartCount.store(0, std::memory_order_relaxed);
+     m_gifCopyCount.store(0, std::memory_order_relaxed);
+@@ -767,11 +768,11 @@
+     try
+     {
+         // Allocate main RAM
+-        m_rdram = new uint8_t[ramSize];
++        if (!m_rdram) m_rdram = new uint8_t[ramSize];
+         std::memset(m_rdram, 0, ramSize);
+ 
+         // Allocate scratchpad
+-        m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];
++        if (!m_scratchpad) m_scratchpad = new uint8_t[PS2_SCRATCHPAD_SIZE];
+         std::memset(m_scratchpad, 0, PS2_SCRATCHPAD_SIZE);
+         ps2SetScratchpadHostPtr(m_scratchpad);
+ 
+@@ -779,7 +780,7 @@
+         m_tlbEntries.assign(48, TLBEntry{0, 0, 0, false});
+ 
+         // Allocate IOP RAM
+-        iop_ram = new uint8_t[2 * 1024 * 1024]; // 2MB
++        if (!iop_ram) iop_ram = new uint8_t[2 * 1024 * 1024]; // 2MB
+ 
+         // Initialize IOP RAM with zeros
+         std::memset(iop_ram, 0, 2 * 1024 * 1024);
+@@ -808,16 +809,16 @@
+         gs_regs.display2 = gs_regs.display1;
+ 
+         // Allocate GS VRAM (4MB)
+-        m_gsVRAM = new uint8_t[PS2_GS_VRAM_SIZE];
++        if (!m_gsVRAM) m_gsVRAM = new uint8_t[PS2_GS_VRAM_SIZE];
+         std::memset(m_gsVRAM, 0, PS2_GS_VRAM_SIZE);
+ 
+-        m_vu0Code = new uint8_t[PS2_VU0_CODE_SIZE];
+-        m_vu0Data = new uint8_t[PS2_VU0_DATA_SIZE];
++        if (!m_vu0Code) m_vu0Code = new uint8_t[PS2_VU0_CODE_SIZE];
++        if (!m_vu0Data) m_vu0Data = new uint8_t[PS2_VU0_DATA_SIZE];
+         std::memset(m_vu0Code, 0, PS2_VU0_CODE_SIZE);
+         std::memset(m_vu0Data, 0, PS2_VU0_DATA_SIZE);
+ 
+-        m_vu1Code = new uint8_t[PS2_VU1_CODE_SIZE];
+-        m_vu1Data = allocateVu1Data();
++        if (!m_vu1Code) m_vu1Code = new uint8_t[PS2_VU1_CODE_SIZE];
++        if (!m_vu1Data) m_vu1Data = allocateVu1Data();
+         std::memset(m_vu1Code, 0, PS2_VU1_CODE_SIZE);
+         std::memset(m_vu1Data, 0, PS2_VU1_DATA_SIZE);
+         markVU0CodeModified();
+@@ -1240,6 +1241,12 @@
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
+ 
++    if (physAddr >= 0x1f402000u && physAddr < 0x1f402040u) {
++        auto* iop = transferState()->iop;
++        if (!iop) throw std::runtime_error("EE CDVD bus requires the attached IOP device");
++        return iop->readCdvdRegister(physAddr - 0x1f402000u);
++    }
++
+     if (scratch)
+     {
+         return m_scratchpad[physAddr];
+@@ -1275,6 +1282,9 @@
+ 
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
++
++    if (physAddr >= 0x1f402000u && physAddr < 0x1f402040u)
++        return static_cast<uint16_t>(read8(address) | (uint16_t(read8(address + 1u)) << 8u));
+ 
+     if (scratch)
+     {
+@@ -1328,6 +1338,10 @@
+ 
+     const bool scratch = isScratchpad(address);
+     uint32_t physAddr = translateAddress(address);
++
++    if (physAddr >= 0x1f402000u && physAddr < 0x1f402040u)
++        return read8(address) | (uint32_t(read8(address + 1u)) << 8u) |
++            (uint32_t(read8(address + 2u)) << 16u) | (uint32_t(read8(address + 3u)) << 24u);
+ 
+     if (scratch)
+     {
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -288,8 +288,10 @@
+ 
+     bool initialize(const char *title = "PS2 Game");
+     bool syncCoreSubsystems();
+-    bool loadELF(const std::string &elfPath);
+-    void run();
++    bool loadELF(const std::string &elfPath, bool configureSystem = true);
++    void run(bool initializeSystem = true);
++    void prepareExecutableTransfer();
++    void resetConsole(); // supervisor only, after the EE thread joined
+ 
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);
+     [[nodiscard]] ps2x::iop::ModuleLoadResult loadIopModuleBuffer(uint32_t guestAddress, const void *arguments = nullptr, uint32_t argumentSize = 0);
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -281,7 +281,7 @@
+     PS2Memory &operator=(PS2Memory &&) = delete;
+ 
+     // Initialize memory
+-    bool initialize(size_t ramSize = PS2_RAM_SIZE);
++    bool initialize(size_t ramSize = PS2_RAM_SIZE, bool reuseConsoleStorage = false);
+ 
+     // Memory access methods
+     uint8_t *getRDRAM() { return m_rdram; }
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -69,7 +69,13 @@
+         bool completeSio2Dma(int irq);
+         bool applyScmd(uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output) {
+             if(!m_host) throw std::runtime_error("CDVD SCMD requires a host adapter");
+-            return m_magicGate.mecha(*m_host,command,input,output);
++            const bool handled = m_magicGate.mecha(*m_host,command,input,output);
++            if (handled && command == 0x05 && output == std::vector<uint8_t>{0}) {
++                const auto media = m_host->discMedia();
++                m_cdvdGeneration = media.generation;
++                m_cdvdTraySticky = media.trayOpen;
++            }
++            return handled;
+         }
+         uint32_t advanceSpu2();
+         uint64_t nextSpu2Event() const;
+@@ -211,6 +217,8 @@
+         std::vector<uint8_t> m_scmdParams;
+         mutable std::deque<uint8_t> m_scmdResults;
+         uint8_t m_scmdCommand = 0;
++        mutable uint64_t m_cdvdGeneration = 0;
++        mutable bool m_cdvdTraySticky = false;
+ 
+         IopSpu2Backend* m_spu2Backend = nullptr;  // the host SPU2 (PCSX2); with none attached the built-in IopSpu2 serves
+         const uint64_t* m_spu2Cycle = nullptr;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -6,6 +6,7 @@
+ #include <stdexcept>
+ #include <limits>
+ #include <cstdlib>
++#include <cstdio>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -52,6 +53,9 @@
+         m_scmdParams.clear();
+         m_scmdResults.clear();
+         m_scmdCommand = 0;
++        const auto media = m_host ? m_host->discMedia() : IopDiscMedia{};
++        m_cdvdGeneration = media.generation;
++        m_cdvdTraySticky = media.trayOpen;
+         std::fill(m_ram.begin(), m_ram.end(), uint8_t{0});
+         std::fill(m_owned.begin(), m_owned.end(), uint8_t{0});
+         std::fill(m_scratch.begin(), m_scratch.end(), uint8_t{0});
+@@ -106,6 +110,30 @@
+             return m_scratch[phys - ScratchBase];
+         if (IopSpu2::contains(phys))
+             return static_cast<uint8_t>(m_spu2.read16(phys & ~1u) >> ((phys & 1u) * 8u));
++        // No NCMD is pending: unsupported commands stop at submission instead of
++        // leaving the original driver's DiskReady loop permanently busy.
++        if (phys == 0x1f402005u) return 0x40u;
++        if (m_host && (phys == 0x1f40200au || phys == 0x1f40200bu || phys == 0x1f40200fu)) {
++            const auto media = m_host->discMedia();
++            if (media.generation != m_cdvdGeneration) {
++                m_cdvdGeneration = media.generation;
++                m_cdvdTraySticky = true;
++            }
++            if (phys == 0x1f40200bu) return m_cdvdTraySticky ? 1u : 0u;
++            if (phys == 0x1f40200fu) {
++                const uint8_t type = media.trayOpen ? 0u : media.type;
++                if (std::getenv("PS2N_CDVD_TRACE")) {
++                    static thread_local int previous = -1;
++                    if (previous != type) {
++                        previous = type;
++                        std::fprintf(stderr, "[cdvd:type] value=%02x generation=%llu\n", type,
++                            static_cast<unsigned long long>(media.generation));
++                    }
++                }
++                return type;
++            }
++            return media.trayOpen ? 1u : (media.type ? 0x0au : 0u);
++        }
+         if (phys >= CdvdScmd && phys < CdvdScmd + 3u)
+             return readScmd(phys);
+         if (phys >= Rom0Base)
+@@ -150,7 +178,7 @@
+         }
+         if ((phys & 3u) == 0u && !m_spu2Backend && IopSpu2::contains(phys))
+             return m_spu2.read16(phys) | (static_cast<uint32_t>(m_spu2.read16(phys + 2u)) << 16u);
+-        if ((phys & 3u) == 0u && isHardwareAddress(phys))
++        if ((phys & 3u) == 0u && isHardwareAddress(phys) && (phys < 0x1f402004u || phys >= 0x1f402010u))
+             return readHardware32(phys);
+ 
+         return static_cast<uint32_t>(read8(address)) |
+@@ -162,6 +190,8 @@
+     void IopMemory::write8Slow(uint32_t address, uint8_t value)
+     {
+         const uint32_t phys = physicalAddress(address);
++        if (phys == 0x1f402004u)
++            throw std::runtime_error("Unsupported CDVD N-command " + std::to_string(value));
+         if (m_spu2Backend && phys >= Spu2Base && phys < Spu2Base + 0x800u) {
+             const auto shift = (phys & 1u) * 8u;
+             const auto current = m_spu2Backend->read16(phys & ~1u, *m_spu2Cycle);
+@@ -239,7 +269,7 @@
+             m_spu2.write16(phys + 2u, static_cast<uint16_t>(value >> 16u));
+             return;
+         }
+-        if ((phys & 3u) == 0u && (phys + 3u < CdvdScmd || phys >= CdvdScmd + 3u))
++        if ((phys & 3u) == 0u && phys != 0x1f402004u && (phys + 3u < CdvdScmd || phys >= CdvdScmd + 3u))
+         {
+             writeHardware32(phys, value);
+             return;
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+@@ -2,6 +2,7 @@
+ #include "CD.h"
+ #include "MPEG.h"
+ #include "runtime/ee_scheduler.h"
++#include "runtime/host_devices.h"
+ 
+ namespace ps2_stubs
+ {
+@@ -375,8 +376,9 @@
+ 
+     void sceCdGetDiskType(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        // SCECdPS2DVD
+-        setReturnS32(ctx, 0x14);
++        const auto media = ps2HostDiscMedia(runtime,
++            runtime && !PS2Runtime::getIoPaths().cdImage.empty() ? 0x14 : 0);
++        setReturnS32(ctx, media.trayOpen ? 0 : media.type);
+     }
+ 
+     void sceCdGetReadPos(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -714,6 +714,13 @@
+                     return item.second.serverData == request[13];
+                 });
+                 if (server == m_servers.end()) throw std::runtime_error("Native RPC call references an unregistered server");
++                if (const char* trace = std::getenv("PS2N_CDVD_TRACE"); trace && trace[0] && trace[0] != '0' &&
++                    server->second.sid >= 0x80000592u && server->second.sid <= 0x80000597u) {
++                    std::ostringstream message;
++                    message << "[CDVD-RPC] sid=0x" << std::hex << server->second.sid
++                            << " fn=0x" << request[8] << " arg=0x" << m_memory.read32(server->second.buffer);
++                    m_host.log(LogLevel::Debug, message.str());
++                }
+                 if (request[9] && !m_memory.ownsRamRange(server->second.buffer, request[9]))
+                     throw std::runtime_error("Invalid native RPC argument buffer");
+                 if (server->second.sid == 0x80000003u && !server->second.function &&
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -976,6 +976,7 @@
+                 memory.attachSpu2(host.spu2Backend(), &totalCycles);
+                 while (totalCycles < target)
+                 {
++                    cdvd.serviceReady();
+                     rpc.advanceNativeRpc();
+                     rpc.flushSifCommands();
+                     if (memory.hasSpu2Backend()) serviceSpu2();
+@@ -1476,6 +1477,12 @@
+                m_impl->memory.readRam(address, destination, size);
+     }
+ 
++    uint8_t IopEmulator::readCdvdRegister(uint32_t offset) const
++    {
++        if (offset >= 0x40u) throw std::out_of_range("CDVD register offset");
++        return m_impl->memory.read8(0x1f402000u + offset);
++    }
++
+     bool IopEmulator::writeMemory(uint32_t address, const void *source, size_t size)
+     {
+         m_impl->idleUntil = 0;
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -32,6 +32,7 @@
+         IopCdvd &operator=(const IopCdvd &) = delete;
+ 
+         void reset() noexcept;
++        void serviceReady();
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -36,6 +36,7 @@
+         void onSifTransfer(const SifTransfer &transfer);
+         uint32_t readSifRegister(uint32_t reg);
+         uint32_t writeSifRegister(uint32_t reg, uint32_t value);
++        uint8_t readCdvdRegister(uint32_t offset) const;
+ 
+         // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -381,6 +381,11 @@
+         return m_impl->emulator.readMemory(address, destination, size);
+     }
+ 
++    uint8_t IopSubsystem::readCdvdRegister(uint32_t offset) const
++    {
++        return m_impl->emulator.readCdvdRegister(offset);
++    }
++
+     bool IopSubsystem::writeMemory(uint32_t address, const void *source, size_t size)
+     {
+         return m_impl->emulator.writeMemory(address, source, size);
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -40,6 +40,7 @@
+         void onSifTransfer(const SifTransfer &transfer);
+         uint32_t readSifRegister(uint32_t reg);
+         uint32_t writeSifRegister(uint32_t reg, uint32_t value);
++        uint8_t readCdvdRegister(uint32_t offset) const;
+ 
+         [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
+         [[nodiscard]] bool freeMemory(uint32_t address);
+diff --git a/ps2xRuntime/include/runtime/ps2_address.h b/ps2xRuntime/include/runtime/ps2_address.h
+--- a/ps2xRuntime/include/runtime/ps2_address.h
++++ b/ps2xRuntime/include/runtime/ps2_address.h
+@@ -46,6 +46,7 @@
+     return Ps2AddressInRange(physAddr, PS2_BIOS_BASE, PS2_BIOS_SIZE) ||
+            Ps2AddressInRange(physAddr, PS2_SCRATCHPAD_BASE, PS2_SCRATCHPAD_SIZE) ||
+            Ps2AddressInRange(physAddr, PS2_IO_BASE, PS2_IO_SIZE) ||
++           Ps2AddressInRange(physAddr, 0x1f402000u, 0x40u) ||
+            Ps2AddressInRange(physAddr, PS2_GS_PRIV_REG_BASE, PS2_GS_PRIV_REG_SIZE) ||
+            (physAddr >= PS2_VU0_DATA_BASE && physAddr < (PS2_VU1_CODE_BASE + PS2_VU1_CODE_SIZE));
+ }

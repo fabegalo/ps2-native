@@ -154,6 +154,14 @@ Rectangle {
                     reason: qsTr("Wait for the running game or preparation to finish.")
                     onClicked: Launcher.startGame(panel.entryId)
                 }
+                AppButton {
+                    Layout.fillWidth: true
+                    text: Launcher.consoleRunning ? qsTr("Insert disc") : qsTr("Start console with disc")
+                    iconName: "disc"
+                    available: !Launcher.gameRunning || Launcher.consoleRunning
+                    reason: qsTr("Wait for the running game or preparation to finish.")
+                    onClicked: Launcher.consoleRunning ? Launcher.insertDisc(panel.entryId) : Launcher.startConsole(panel.entryId)
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8

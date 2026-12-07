@@ -522,6 +522,9 @@ void ps2n_trace_scanout(const PresentationFrame& frame, const GSPresentationRequ
     static const uint64_t shotInterval = interval ? std::clamp<uint64_t>(std::strtoull(interval, nullptr, 10), 1, 60000) : 90;
     static const char* from = std::getenv("PS2N_GS_SHOT_FROM"); // first guest vsync to capture
     static uint64_t nextShot = from ? std::strtoull(from, nullptr, 10) : 0;
+    static uint64_t previousTick = 0;
+    if (request.vsyncTick < previousTick) nextShot = 0;
+    previousTick = request.vsyncTick;
     static const bool trace = std::getenv("PS2N_GS_COMPARE") != nullptr;
     const bool capture = shots && frame && request.vsyncTick >= nextShot && shotCount < shotLimit;
     if (!frame || (!trace && !capture)) return;

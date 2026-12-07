@@ -1,0 +1,89 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2795,8 +2795,9 @@
+                            delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU ||
+                            delay.opcode == OPCODE_LW) {
+                     written = delay.rt;
+-                } else if ((delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD) && delay.rs == GPR_SP) {
+-                    // A stack spill changes memory, but leaves the bound and table registers intact.
++                } else if ((delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD) &&
++                           (delay.rs == GPR_SP || delay.rs == GPR_GP)) {
++                    // An ABI stack/global spill leaves the switch registers intact; retain the guest store.
+                     written = 0u;
+                 } else {
+                     return;
+@@ -2808,6 +2809,65 @@
+             const uint32_t fallback = decoder.getBranchTarget(guard);
+             if (fallback >= pc - span && fallback <= pc + 4u) return;
+             const int64_t table = (uint32_t(high.immediate) << 16) + int64_t(int16_t(low.immediate)) + int16_t(load.immediate);
++            const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
++            if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
++            for (uint32_t i = 0; i < bound.immediate; ++i)
++                if (!valid(readWord(uint32_t(table) + i * 4u))) return;
++            for (uint32_t i = 0; i < bound.immediate; ++i)
++                enqueue(readWord(uint32_t(table) + i * 4u), true);
++        };
++        // GCC can test into the index register itself, then reload the same RAM word.
++        const auto matchReloadedWordTable = [&](uint32_t pc) {
++            constexpr uint32_t span = 44u;
++            if (pc < base + span) return;
++            std::array<Instruction, 12> p{};
++            for (uint32_t i = 0; i < p.size(); ++i) {
++                const auto at = pc - span + i * 4u;
++                if (!m_rawReachable[(at - base) / 4u]) return;
++                p[i] = decoder.decodeInstruction(at, readWord(at), false);
++            }
++            const auto& first = p[0]; const auto& bound = p[1]; const auto& guard = p[2];
++            const auto& reloadHigh = p[4]; const auto& reload = p[5];
++            const auto& high = p[6]; const auto& low = p[7]; const auto& shift = p[8];
++            const auto& sum = p[9]; const auto& load = p[10]; const auto& jump = p[11];
++            const bool overwrittenDelay = p[3].opcode == OPCODE_ADDIU && !p[3].rs && p[3].rt == reloadHigh.rt;
++            if ((first.opcode != OPCODE_LW && first.opcode != OPCODE_LWU) || !first.rs || !first.rt ||
++                bound.opcode != OPCODE_SLTIU || bound.rs != first.rt || bound.rt != bound.rs ||
++                !bound.immediate || bound.immediate > 1000u ||
++                guard.opcode != OPCODE_BEQ || guard.rs != bound.rt || guard.rt || (p[3].raw && !overwrittenDelay) ||
++                reloadHigh.opcode != OPCODE_LUI || reloadHigh.rt != bound.rs ||
++                reload.opcode != first.opcode || reload.rs != reloadHigh.rt || reload.rt != bound.rs ||
++                reload.immediate != first.immediate ||
++                high.opcode != OPCODE_LUI || !high.rt || high.rt == bound.rs ||
++                (low.opcode != OPCODE_ADDIU && low.opcode != OPCODE_ORI) || low.rs != high.rt || low.rt != high.rt ||
++                shift.opcode != OPCODE_SPECIAL || shift.function != SPECIAL_SLL || shift.sa != 2u ||
++                shift.rt != bound.rs || !shift.rd || shift.rd == high.rt ||
++                sum.opcode != OPCODE_SPECIAL || sum.function != SPECIAL_ADDU || !sum.rd ||
++                !((sum.rs == shift.rd && sum.rt == low.rt) || (sum.rt == shift.rd && sum.rs == low.rt)) ||
++                (load.opcode != OPCODE_LW && load.opcode != OPCODE_LWU) || load.rs != sum.rd || !load.rt ||
++                jump.opcode != OPCODE_SPECIAL || jump.function != SPECIAL_JR || jump.rs != load.rt) return;
++            uint32_t begin = base;
++            for (uint32_t start : starts) if (start <= pc - span) begin = std::max(begin, start);
++            uint32_t at = pc - span;
++            bool sameAddress = false;
++            while (at >= begin + 4u) {
++                at -= 4u;
++                if (!m_rawReachable[(at - base) / 4u]) return;
++                const auto raw = readWord(at);
++                const auto candidate = decoder.decodeInstruction(at, raw, false);
++                if (candidate.opcode == OPCODE_LUI && candidate.rt == first.rs) {
++                    if (at >= base + 4u && m_rawReachable[(at - base) / 4u - 1u] &&
++                        IsControlTransfer(readWord(at - 4u))) return;
++                    sameAddress = candidate.immediate == reloadHigh.immediate;
++                    break;
++                }
++                if (WritesGpr(raw, first.rs) || IsControlTransfer(raw)) return;
++            }
++            if (!sameAddress) return;
++            const auto fallback = decoder.getBranchTarget(guard);
++            if (fallback >= pc - span && fallback <= pc + 4u) return;
++            const int64_t lowValue = low.opcode == OPCODE_ORI ? int64_t(low.immediate) : int64_t(int16_t(low.immediate));
++            const int64_t table = (uint32_t(high.immediate) << 16u) + lowValue + int16_t(load.immediate);
+             const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
+             if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
+             for (uint32_t i = 0; i < bound.immediate; ++i)
+@@ -2820,6 +2880,7 @@
+             matchWordTable(pc, true);
+             matchWordTable(pc, false, true);
+             matchWordTable(pc, true, false, true);
++            matchReloadedWordTable(pc);
+         };
+         while (true)
+         {

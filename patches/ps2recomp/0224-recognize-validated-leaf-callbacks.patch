@@ -1,0 +1,73 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -26,6 +26,11 @@
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
++#if defined(_WIN32)
++#undef CONST
++#undef PURE
++#endif
++#include "rabbitizer.h"
+ 
+ namespace
+ {
+@@ -866,6 +871,7 @@
+         std::vector<uint32_t> pendingOffsets{startOffset};
+         std::unordered_set<uint32_t> visitedOffsets;
+         visitedOffsets.reserve(256);
++        bool foundReturn = false;
+ 
+         auto isReadableOffset = [&section](uint32_t offset)
+         {
+@@ -886,11 +892,29 @@
+                 }
+ 
+                 const uint32_t opcode = OPCODE(raw);
++                RabbitizerInstruction decoded;
++                RabbitizerInstructionR5900_init(&decoded, raw, section.address + offset);
++                RabbitizerInstructionR5900_processUniqueId(&decoded);
++                const bool valid = RabbitizerInstruction_isValid(&decoded);
++                const bool hasDelay = RabbitizerInstruction_hasDelaySlot(&decoded);
++                RabbitizerInstructionR5900_destroy(&decoded);
++                if (!valid) return false;
++                if (hasDelay)
++                {
++                    uint32_t delayRaw = 0;
++                    if (!ReadSectionWord(section, offset + MIPS_INSTRUCTION_SIZE, delayRaw) ||
++                        IsControlTransfer(delayRaw)) return false;
++                    RabbitizerInstructionR5900_init(&decoded, delayRaw, section.address + offset + MIPS_INSTRUCTION_SIZE);
++                    RabbitizerInstructionR5900_processUniqueId(&decoded);
++                    const bool validDelay = RabbitizerInstruction_isValid(&decoded);
++                    RabbitizerInstructionR5900_destroy(&decoded);
++                    if (!validDelay) return false;
++                }
+                 if (opcode == OPCODE_SPECIAL && FUNCTION(raw) == SPECIAL_JR)
+                 {
+                     if (RS(raw) == GPR_RA)
+                     {
+-                        return true;
++                        foundReturn = true;
+                     }
+                     break;
+                 }
+@@ -945,7 +969,7 @@
+             }
+         }
+ 
+-        return false;
++        return foundReturn && pendingOffsets.empty() && visitedOffsets.size() < kReachableInstructionSafetyBudget;
+     }
+ 
+     struct TrackedGprState
+@@ -1235,8 +1259,7 @@
+         if (!LooksLikeCallableEntry(sections,
+                                     target,
+                                     materializedAsCodePointer,
+-                                    // Long-leaf probes rely on ELF code/data section boundaries.
+-                                    materializedAsCodePointer && reachableWords == nullptr,
++                                    materializedAsCodePointer,
+                                     materializedAsCodePointer,
+                                     returnPadding))
+         {

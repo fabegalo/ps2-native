@@ -159,8 +159,9 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     bad[2] = 0x00a0202d  # The delay slot overwrites the switch index.
     cases = table(bad)
     assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Delay slot clobbering the index was accepted'
-    # A stack spill in the guard delay slot leaves every switch register unchanged.
-    for spill, store in ((0xafb00010, b'WRITE32('), (0xffb00010, b'WRITE64(')):
+    # Stack/global spills in the guard delay slot leave the switch registers unchanged.
+    for spill, store in ((0xafb00010, b'WRITE32('), (0xffb00010, b'WRITE64('),
+                         (0xaf8387b0, b'WRITE32('), (0xff8387b0, b'WRITE64(')):
         spilled = independent.copy()
         spilled[2] = spill
         cases = table(spilled)
@@ -278,6 +279,22 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     bad[31] = 0x03e00008  # The apparent entry is a return delay slot.
     cases = table(bad)
     assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Callback split a control transfer from its delay slot'
+    # An unreachable extra JR after a reachable return/delay pair can precede a real framed callback.
+    padded = [0x74000000] * 40
+    padded[:10] = [0x27bdfff0, 0xffbf0000, 0x3c050020, 0x0c080010, 0x24a50080,
+                   0x0c080018, 0, 0xdfbf0000, 0x03e00008, 0x27bd0010]
+    padded[16:18] = [0x03e00008, 0]
+    padded[24:32] = [0]*5 + [0x03e00008, 0, 0x03e00008]
+    padded[32:37] = [0x27bdffe0, 0xffbf0010, 0xdfbf0010, 0x03e00008, 0x27bd0020]
+    cases = table(padded)
+    assert any(name.endswith('_0x200080.cpp') for name in cases), 'Return padding hid a registered framed callback'
+    for change in ('reachable-delay', 'no-frame-save', 'unknown-boundary'):
+        bad = padded.copy()
+        if change == 'reachable-delay': bad[5] = 0x0c08001f
+        elif change == 'no-frame-save': bad[33] = 0
+        else: bad[5] = 0
+        cases = table(bad)
+        assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Unproven callback boundary after return padding was accepted'
     # Passing the address in a call delay slot is also address-taken evidence.
     delayed = callbacks.copy()
     delayed[:6] = [0x3c080020, 0x0c080010, 0x25040080, 0x03e00008, 0, 0]
@@ -292,6 +309,18 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Call-clobbered pointer was treated as a callback'
     # Flat images have no code/data boundary: padding and distant accidental
     # returns in pointed-to data are not sufficient callable-entry evidence.
+    leaf = callbacks.copy()
+    leaf[32:48] = [0x3c022000, 0x00823025, 0x8cc20000, 0x18400009,
+                   0x0000282d, 0x01051021, 0x00e52021, 0x90430000,
+                   0x24a50001, 0xa0830000, 0x8cc20000, 0x14a2fff9,
+                   0, 0x03e00008, 0, 0]
+    cases = table(leaf)
+    assert any(name.endswith('_0x200080.cpp') for name in cases), 'Registered long leaf callback was not prepared'
+    for at, word in ((32, 0x74000000), (44, 0x03e00008), (46, 0x74000000)):
+        bad = leaf.copy()
+        bad[at] = word
+        cases = table(bad)
+        assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Invalid long leaf code or delay slot became a callback'
     bad = callbacks.copy()
     bad[32:44] = [0x74000000] * 10 + [0x03e00008, 0]
     cases = table(bad)
@@ -316,4 +345,90 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     nested_jump = struct.pack('<5I', 0x10000001, 0x08080003, 0, 0x03e00008, 0)
     (root / 'image.bin').write_bytes(nested_jump)
     run(name=hashlib.sha256(nested_jump).hexdigest(), ok=False)
-print('PASS raw EE identity, guarded tables, dispatch isolation, delay guards, cache and invalid inputs')
+    # An ELF can join the same console as an isolated module, retaining PT_LOAD
+    # holes/BSS and the ordinary ELF analyzer rather than decoding raw data as code.
+    code = struct.pack('<2I', 0x03e00008, 0)
+    flat = code + bytes(8)
+    module_id = hashlib.sha256(flat).hexdigest()
+    data = bytearray(0x120)
+    data[0x100:0x108] = code
+    names = b'\0.text\0.shstrtab\0'
+    data[0x108:0x108 + len(names)] = names
+    data += bytes(40)
+    data += struct.pack('<10I', 1, 1, 6, 0x100000, 0x100, 8, 0, 0, 4, 0)
+    data += struct.pack('<10I', 7, 3, 0, 0, 0x108, len(names), 0, 0, 1, 0)
+    struct.pack_into('<16sHHIIIIIHHHHHH', data, 0,
+                     b'\x7fELF\x01\x01\x01' + bytes(9), 2, 8, 1, 0x100000,
+                     52, 0x120, 0x20924001, 52, 32, 1, 40, 3, 2)
+    struct.pack_into('<8I', data, 52, 1, 0x100, 0x100000, 0x100000, 8, 16, 5, 4)
+    (root / 'module.elf').write_bytes(data)
+    (root / 'config.toml').write_text(
+        '[general]\ninput="module.elf"\noutput="elf-generated"\n'
+        f'module_id="{module_id}"\n')
+    result = subprocess.run([tool, 'config.toml'], cwd=root, capture_output=True,
+                            text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    registry = (root / 'elf-generated/register_functions.cpp').read_text()
+    assert f'g_ps2EeAot_{module_id}' in registry
+    assert '1048576u,0u,image,sizeof(image)' in registry
+    array = registry.split('const uint8_t image[] = {', 1)[1].split('};', 1)[0]
+    assert bytes(int(x) for x in array.split(',') if x.strip()) == flat
+    assert 'g_ps2RecompiledFunctionTable' not in registry
+    (root / 'config.toml').write_text(
+        '[general]\ninput="module.elf"\noutput="elf-stub"\n'
+        f'module_id="{module_id}"\nstubs=["scePadEnd@0x100000"]\n')
+    result = subprocess.run([tool, 'config.toml'], cwd=root, capture_output=True,
+                            text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    wrappers = [p.read_text() for p in (root / 'elf-stub').glob('*.cpp')
+                if 'ps2_stubs::scePadEnd(' in p.read_text()]
+    assert len(wrappers) == 1 and 'ps2CheckEeAotInstruction(' in wrappers[0]
+    assert '#include "runtime/ee_aot.h"' in wrappers[0]
+    # A file without loadable memory cannot be registered as executable content.
+    struct.pack_into('<I', data, 52, 0)
+    (root / 'module.elf').write_bytes(data)
+    result = subprocess.run([tool, 'config.toml'], cwd=root, capture_output=True,
+                            text=True, timeout=30)
+    assert result.returncode != 0
+    # A switch can overwrite the checked index, then reload it from the same RAM word.
+    switch_words = [0x3c030020, 0x8c620090, 0x2c420002, 0x10400010, 0x24020001,
+                    0x3c020020, 0x8c420090, 0x3c030020, 0x24630080, 0x00021080,
+                    0x00431021, 0x8c440000, 0x00800008, 0,
+                    0x2402002a, 0x03e00008, 0, 0x2402002b, 0x03e00008, 0,
+                    0x2402002c, 0x03e00008, 0] + [0x74000000] * 9 + [0x200038, 0x200044, 0, 0, 1]
+    def reloaded_switch(words):
+        code = struct.pack('<' + 'I' * len(words), *words)
+        (root / 'image.bin').write_bytes(code)
+        return run(name=hashlib.sha256(code).hexdigest())
+    prepared = reloaded_switch(switch_words)
+    for address in ('0x200038.cpp', '0x200044.cpp'):
+        assert any(name.endswith(address) for name in prepared), 'Bounded reloaded switch target was omitted'
+    signed_low = switch_words + [0x74000000] * (0x8080 // 4 - len(switch_words)) + [0x200038, 0x200044]
+    signed_low[7] = 0x3c030021; signed_low[8] = 0x24638080
+    prepared = reloaded_switch(signed_low)
+    assert all(any(name.endswith(address) for name in prepared) for address in ('0x200038.cpp', '0x200044.cpp')), 'Signed table base was zero extended'
+    signed_load = switch_words.copy(); signed_load[8] = 0x24630090; signed_load[11] = 0x8c44fff0
+    prepared = reloaded_switch(signed_load)
+    assert all(any(name.endswith(address) for name in prepared) for address in ('0x200038.cpp', '0x200044.cpp')), 'Signed table load offset was zero extended'
+    harmless_delay = switch_words.copy(); harmless_delay[4] = 0
+    prepared = reloaded_switch(harmless_delay)
+    assert all(any(name.endswith(address) for name in prepared) for address in ('0x200038.cpp', '0x200044.cpp'))
+    memory_delay = switch_words.copy(); memory_delay[4] = 0xac640090
+    rejected = reloaded_switch(memory_delay)
+    assert not any(name.endswith(('0x200038.cpp', '0x200044.cpp')) for name in rejected), 'A delay-slot store invalidated the bound proof'
+    changed_index = switch_words.copy(); changed_index[6] = 0x8c420094
+    rejected = reloaded_switch(changed_index)
+    assert not any(name.endswith(('0x200038.cpp', '0x200044.cpp')) for name in rejected), 'Unrelated reload was treated as the checked index'
+    invalid_table = switch_words.copy(); invalid_table[33] = 0xfffffffc
+    rejected = reloaded_switch(invalid_table)
+    assert not any(name.endswith(('0x200038.cpp', '0x200044.cpp')) for name in rejected), 'Invalid switch table was partially prepared'
+    # A resolved CDVD register must use the same device bus as a dynamic EE load.
+    for high in (0x1f40, 0xbf40):
+        code = struct.pack('<5I', 0x3c020000 | high, 0x3442200f, 0x90420000, 0x03e00008, 0)
+        (root / 'image.bin').write_bytes(code)
+        generated = run(name=hashlib.sha256(code).hexdigest())
+        bodies = b'\n'.join(data for name, (data, _) in generated.items() if name.endswith('.cpp'))
+        address = f'0x{high:04X}200Fu'.encode()
+        assert b'runtime->Load8(rdram, ctx, ' + address + b')' in bodies
+        assert b'FAST_READ8(' + address + b')' not in bodies
+print('PASS raw/ELF EE identity, guarded tables, dispatch isolation, delay guards, cache and invalid inputs')

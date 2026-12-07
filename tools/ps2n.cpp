@@ -629,6 +629,15 @@ void ensure_prepared(Game& game, bool configure = false) {
             const auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
                 from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
             if (auto module = exec_module(game, firmware)) prepare_module(*module);
+            const auto discs = game.dir / "session";
+            if (fs::exists(discs)) for (const auto& disc : fs::directory_iterator(discs)) {
+                if (disc.path().extension() != ".txt") continue;
+                const auto fields = read_receipt(disc.path(), "ps2n-console-disc-v1",
+                    {"id", "sha256", "elf_sha256", "game_directory", "elf", "cd_image", "guest", "disc_type", "image_size"});
+                const auto content = load_game(fields.at("game_directory"));
+                for (const auto& module : loaded_modules(content)) prepare_module(module);
+                for (const auto& module : xff_modules(content)) prepare_module(module);
+            }
         }
         for (const auto& module : loaded_modules(game)) prepare_module(module);
         for (const auto& module : xff_modules(game)) prepare_module(module);
@@ -742,7 +751,7 @@ void analyze(const Game& game) {
     restore_runtime_stubs(game);
 }
 
-Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs::path& nvm) {
+Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs::path& nvm, bool build_content = true) {
     const auto firmware = load_browser_firmware_files(rom0, profile, nvm);
     Game game;
     game.id = "bios-" + firmware.bios.sha256;
@@ -782,7 +791,24 @@ Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs:
     }
     // CMake watches this file: an unchanged Browser must reuse its prepared build.
     if (metadata != previous) write_text(metadataPath, metadata);
-    ensure_prepared(game);
+    // The verified ROM decompressor is already available offline: prepare its payload
+    // before opening the console, instead of ending a session to discover it.
+    if (firmware.unpacked) {
+        const auto& image = *firmware.unpacked;
+        const auto identity = sha256_hex(image.bytes);
+        const auto directory = game.dir / "exec";
+        ps2native::create_directories(directory);
+        const auto binary = directory / (identity + ".bin");
+        if (!fs::exists(binary) || sha256_file(binary) != identity)
+            write_file_atomically(binary, image.bytes);
+        const auto receipt = "ps2n-exec-image-v1\nsha256=" + identity +
+            "\nparent_sha256=" + firmware.bios.sha256 + "\nload_address=" +
+            std::to_string(image.load_address) + "\nsize=" + std::to_string(image.bytes.size()) +
+            "\nentry=" + std::to_string(image.load_address) + "\n";
+        const auto current = directory / "current.txt";
+        if (!fs::exists(current) || read_text(current) != receipt) write_text(current, receipt);
+    }
+    if (build_content) ensure_prepared(game);
     return game;
 }
 
@@ -852,6 +878,116 @@ Game prepare(const fs::path& input) {
     ensure_prepared(game, true);
     std::cout << "Prepared " << path_utf8(game_executable(game)) << "\n";
     return game;
+}
+
+std::string prepare_console_elf(const Game& game) {
+    const auto executable = fs::absolute(game.dir / "cd" / from_utf8(game.elf));
+    const auto elf = parse_ee_elf(read_file(executable));
+    uint32_t base = 0x02000000u, end = 0;
+    for (const auto& segment : elf.segments) {
+        base = std::min(base, segment.vaddr);
+        end = std::max(end, segment.vaddr + segment.memory_size);
+    }
+    std::vector<uint8_t> image((end - base + 3u) & ~3u, 0);
+    for (const auto& segment : elf.segments)
+        std::copy_n(elf.bytes.data() + segment.file_offset, segment.file_size, image.data() + segment.vaddr - base);
+    const auto identity = sha256_hex(image);
+    ExecModule module;
+    module.game.id = identity;
+    module.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / identity;
+    module.game.elf = path_utf8(executable);
+    module.game.native_output = "g";
+    module.base = base; module.size = static_cast<uint32_t>(image.size());
+    std::istringstream config_lines(read_text(game.dir / "config.toml"));
+    for (std::string line; std::getline(config_lines, line);) {
+        if (line.starts_with("input = ")) line = "input = " + quoted_toml_path(executable);
+        else if (line.starts_with("output = ")) line = "output = \"g\"";
+        module.config += line + "\n";
+    }
+    const auto general = module.config.find("[general]");
+    if (general == module.config.npos) throw std::runtime_error("Disc preparation has no general table");
+    module.config.insert(general + 9, "\nmodule_id = \"" + identity + "\"\n");
+    ps2native::create_directories(module.game.dir);
+    const auto config = module.game.dir / "config.toml";
+    if (!fs::exists(config) || read_text(config) != module.config) write_text(config, module.config);
+    prepare_module(module);
+    return identity;
+}
+
+void prepare_console_disc(const Game& browser, const Game& game, uint8_t media_type) {
+    restore_runtime_stubs(game);
+    const auto identity = prepare_console_elf(game);
+    const auto executable = fs::absolute(game.dir / "cd" / from_utf8(game.elf));
+    const auto directory = browser.dir / "session";
+    ps2native::create_directories(directory);
+    const auto receipt = "ps2n-console-disc-v1\nid=" + game.id + "\nsha256=" + identity +
+        "\nelf_sha256=" + sha256_file(executable) + "\ngame_directory=" + path_utf8(fs::absolute(game.dir)) +
+        "\nelf=" + path_utf8(executable) + "\ncd_image=" + game.cd_image + "\nguest=" + game.elf +
+        "\ndisc_type=" + std::to_string(media_type) + "\nimage_size=" + std::to_string(fs::file_size(from_utf8(game.cd_image))) + "\n";
+    const auto target = directory / (game.id + ".txt");
+    if (!fs::exists(target) || read_text(target) != receipt) write_text(target, receipt);
+}
+
+void prepare_console_firmware(const Game& browser) {
+    const auto firmware = load_browser_firmware_files(from_utf8(browser.rom0), browser.console_profile,
+        from_utf8(browser.nvm), {browser.rom0_sha256}, {browser.nvm_sha256});
+    // The original disc-launch program is part of the selected ROM, never a host logo.
+    const auto* logo = firmware.bios.find("PS2LOGO");
+    if (!logo) return;
+    const auto bytes = std::span(firmware.bios.rom0).subspan(logo->offset, logo->size);
+    Game program;
+    program.id = "rom-PS2LOGO";
+    program.dir = browser.dir / "romexec" / "PS2LOGO";
+    program.elf = "PS2LOGO";
+    ps2native::create_directories(program.dir / "cd");
+    const auto executable = program.dir / "cd" / program.elf;
+    if (!fs::exists(executable) || sha256_file(executable) != sha256_hex(bytes)) write_file_atomically(executable, bytes);
+    if (!fs::exists(program.dir / "config.toml")) analyze(program);
+    const auto identity = prepare_console_elf(program);
+    const auto receipt = "ps2n-console-rom-v1\nname=PS2LOGO\nsha256=" + identity +
+        "\nelf_sha256=" + sha256_hex(bytes) + "\nelf=" + path_utf8(fs::absolute(executable)) + "\n";
+    const auto target = browser.dir / "romexec" / "PS2LOGO.txt";
+    if (!fs::exists(target) || read_text(target) != receipt) write_text(target, receipt);
+    if (const auto unpacked = unpack_ee_payload(parse_ee_elf(bytes))) {
+        const auto payloadIdentity = sha256_hex(unpacked->bytes);
+        const auto binary = program.dir / (payloadIdentity + ".bin");
+        if (!fs::exists(binary) || sha256_file(binary) != payloadIdentity) write_file_atomically(binary, unpacked->bytes);
+        ExecModule payload;
+        payload.game.id = payloadIdentity;
+        payload.game.dir = fs::path(PS2N_BINARY_DIR) / "ee-aot" / payloadIdentity;
+        payload.game.elf = path_utf8(fs::absolute(binary)); payload.game.native_output = "g";
+        payload.config = "[general]\ninput=" + quoted_toml_path(fs::absolute(binary)) +
+            "\noutput=\"g\"\nmodule_id=\"" + payloadIdentity + "\"\n[raw_image]\nload_address=" +
+            std::to_string(unpacked->load_address) + "\nentry=" + std::to_string(unpacked->load_address) + "\n";
+        prepare_module(payload);
+        const auto payloadReceipt = browser.dir / "romexec" / "PS2LOGO-payload.txt";
+        const auto payloadMetadata = "sha256=" + payloadIdentity + "\n";
+        if (!fs::exists(payloadReceipt) || read_text(payloadReceipt) != payloadMetadata)
+            write_text(payloadReceipt, payloadMetadata);
+    }
+}
+
+int run_console(Game game, const fs::path& control, const std::string& initial) {
+    prepare_console_firmware(game);
+    ensure_prepared(game);
+    const auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
+        from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
+    if (firmware.unpacked && !exec_module(game, firmware))
+        throw std::runtime_error("Console firmware payload was not prepared before execution");
+    std::vector<std::string> arguments{game.elf, "--bios", game.rom0, game.rom0_sha256,
+        game.console_profile, game.nvm, game.nvm_sha256, "--console", path_utf8(fs::absolute(control)), initial,
+        "--state-root", path_utf8(console_state_root(games_root().parent_path() / "console"))};
+    // Console sessions never restart for missing code: report the preparation gap intact.
+    bool missing = false;
+    std::string tail;
+    const auto code = run_process(game_executable(game), arguments, game.dir / "cd", game.dir / "console.log",
+        [&](std::string_view output) {
+            tail.append(output);
+            missing = missing || tail.find("[guest-branch:missing-target]") != tail.npos;
+            if (tail.size() > 4096) tail.erase(0, tail.size() - 4096);
+            return true;
+        });
+    return missing ? 1 : code;
 }
 
 // PS2Recomp reports a guest branch to code it did not emit as an entry.
@@ -972,6 +1108,8 @@ int usage() {
                  "       ps2n use-bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
                  "       ps2n prepare-bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
                  "       ps2n bios <ROM0> <console-profile> <NVM|--virtual-nvm>\n"
+                 "       ps2n console <ROM0> <console-profile> <NVM|--virtual-nvm> --control <file>\n"
+                 "           [--disc <image>] [--available-disc <image>]...\n"
                  "       ps2n build <game-id|game-dir>    reuse content; update native artifacts\n"
                  "       ps2n run <game-id|game-dir>\n"
                  "       ps2n play <disc.bin|.cue|.iso>\n"
@@ -982,6 +1120,34 @@ int usage() {
 
 template <class C> int main_impl(int argc, C** argv) {
     try {
+        if (argc >= 7 && path_utf8(fs::path(argv[1])) == "console") {
+            auto browser = prepare_browser(fs::path(argv[2]), path_utf8(fs::path(argv[3])), fs::path(argv[4]), false);
+            fs::path control;
+            std::string initial;
+            for (int i = 5; i < argc; i += 2) {
+                if (i + 1 == argc) return usage();
+                const auto option = path_utf8(fs::path(argv[i]));
+                const fs::path value(argv[i + 1]);
+                if (option == "--control") { control = value; continue; }
+                if (option != "--disc" && option != "--available-disc") return usage();
+                DiscImage disc(disc_image(value));
+                // A 2048-byte image below CD capacity does not establish the physical media type.
+                if (!disc.raw_sectors() && disc.image_size() <= 1024ull * 1024u * 1024u)
+                    throw std::runtime_error("Ambiguous CD/DVD media type: use the original raw CD image/CUE");
+                const auto id = game_id(disc.boot_path());
+                const auto directory = games_root() / id;
+                const auto game = fs::exists(directory / "game.txt") ? load_game(path_utf8(directory)) : prepare(value);
+                if (sha256_hex(disc.boot_elf().bytes) != sha256_file(game.dir / "cd" / from_utf8(game.elf)))
+                    throw std::runtime_error("Prepared executable belongs to another disc revision; prepare this original first");
+                prepare_console_disc(browser, game, disc.raw_sectors() ? 0x12 : 0x14);
+                if (option == "--disc") {
+                    if (!initial.empty()) throw std::runtime_error("Only one disc can be inserted");
+                    initial = id;
+                }
+            }
+            if (control.empty()) throw std::runtime_error("console requires --control <session command file>");
+            return run_console(browser, control, initial);
+        }
         if (argc == 7 && path_utf8(fs::path(argv[3])) == "--bios") {
             select_console_firmware(fs::path(argv[4]),path_utf8(fs::path(argv[5])),fs::path(argv[6]));
             argc = 3;

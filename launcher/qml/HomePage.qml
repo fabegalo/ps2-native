@@ -137,6 +137,18 @@ Flickable {
                         onClicked: Launcher.startBrowser(Launcher.activeBiosId)
                     }
                     AppButton {
+                        visible: Launcher.consoleRunning
+                        text: qsTr("RESET")
+                        variant: "secondary"
+                        onClicked: Launcher.resetConsole()
+                    }
+                    AppButton {
+                        visible: Launcher.consoleRunning
+                        text: qsTr("Eject disc")
+                        variant: "secondary"
+                        onClicked: Launcher.ejectDisc()
+                    }
+                    AppButton {
                         visible: !page.biosReady
                         text: page.bios.status === "valid" ? qsTr("Configure BIOS") : qsTr("Import BIOS")
                         iconName: "chip"

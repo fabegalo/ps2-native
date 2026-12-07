@@ -1199,10 +1199,34 @@ void console_function_overrides_test() {
         require(first->replaceFunction(address, nullptr) && !first->hasFunction(address), "Null override did not disable this console's binding");
         require(second->hasFunction(address) && second->lookupFunction(address) == legacy_entry,
                 "Disabled function leaked into another console");
+        first->eeScheduler().clearExecutableBindings();
+        require(first->lookupFunction(address) == legacy_entry, "Executable clear retained a cached native binding");
     }
     auto fresh = std::make_unique<PS2Runtime>();
     require(fresh->lookupFunction(address) == legacy_entry, "Destroyed console retained its function overrides");
     g_ps2RecompiledFunctionTable[address / 4] = original;
+}
+
+static void console_reset_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "Console reset fixture initialization");
+    auto& memory = runtime->memory();
+    auto* ram = memory.getRDRAM();
+    auto* vram = memory.getGSVRAM();
+    auto* vu0 = memory.getVU0Code();
+    auto* vu1 = memory.getVU1Data();
+    ram[0x120000] = vram[17] = vu0[0] = vu1[0] = 0x7e;
+    runtime->cpu().pc = 0x120000;
+    memory.gs().dispfb1 = 0x123456;
+    runtime->resetConsole();
+    require(memory.getRDRAM() == ram && memory.getGSVRAM() == vram &&
+        memory.getVU0Code() == vu0 && memory.getVU1Data() == vu1, "RESET replaced device backing storage");
+    require(!ram[0x120000] && !vram[17] && !vu0[0] && !vu1[0], "RESET retained volatile device memory");
+    require(runtime->cpu().pc == R5900Context{}.pc && memory.gs().dispfb1 != 0x123456,
+        "RESET retained CPU or GS state");
+    require(runtime->cpu().vu0_q == 1.0f &&
+        _mm_extract_epi32(_mm_castps_si128(runtime->cpu().vu0_vf[0]), 3) == 0x3f800000,
+        "RESET lost the VU0 architectural constants");
 }
 
 static unsigned sifIrqCalls = 0;
@@ -1483,6 +1507,7 @@ int main(int argc, char** argv) {
         dispatcher_resume_test();
         unsupported_exec_test();
         console_function_overrides_test();
+        console_reset_test();
         pending_iop_rpc_completion_test();
         native_sif_command_test();
     } catch (const std::exception &error) {

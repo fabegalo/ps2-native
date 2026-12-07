@@ -19,6 +19,10 @@ O dispositivo gráfico opcional aprovado usa paraLLEl-GS `cc6184af7e0c03da603045
 
 **30/11/2026 — microVU:** a integração aprovada também compila o microVU e o emissor x86 diretamente da mesma árvore PCSX2 verificada acima, sob GPL-3.0-or-later. Os avisos e créditos permanecem nas fontes originais; a ligação em `src/host/pcsx2_microvu.cpp` segue esses termos. A obra combinada continua sob GPL-3.0, com as mesmas obrigações de fontes correspondentes e avisos. Não houve distribuição.
 
+**06/12/2026 — CDVD:** o layout de identificação de `sceCdReadKey` no patch `0217` adapta `pcsx2/CDVD/CDVD.cpp::cdvdReadKey` da mesma árvore verificada, Copyright 2002–2026 PCSX2 Dev Team, GPL-3.0-or-later. O HLE aprovado deriva a identificação de `SYSTEM.CNF` e do executável presentes na imagem; não incorpora o caso especial por título da referência.
+O patch `0219` consulta os registradores, a transferência DMA3 e os estados de leitura dessa mesma referência e adapta seu cálculo de tempo de transferência, com os mesmos créditos e licença.
+O quadro DVD do patch `0225` implementa os campos ID/IED/CPR_MAI/EDC descritos na [ECMA-267, segunda edição, seção 16](https://www.ecma-international.org/wp-content/uploads/ECMA-267_2nd_edition_december_1999.pdf), com vetores de divisão polinomial independentes; não copia outra implementação.
+
 ## Incorporação HLE do PS2Recomp — decisão de 07/11/2026
 
 O mantenedor autorizou incorporar o código e validou a adaptação do kernel HLE

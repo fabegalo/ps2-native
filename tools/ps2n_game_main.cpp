@@ -46,6 +46,8 @@ void ps2n_register_vu1_blocks();
 #include "pcsx2_microvu.h"
 #endif
 #include <vector>
+#include "ps2n_console_session.hpp"
+void ps2n_register_console_iop_modules();
 
 void ps2n_hw_watch(uint8_t* rdram, uint32_t guest, std::vector<std::pair<uintptr_t, uint32_t>> functions, PS2Runtime* runtime);
 
@@ -393,6 +395,10 @@ int run_game(int argc, char** argv) {
         stateRootArgument = argv[argc - 1];
         argc -= 2;
     }
+    const bool consoleMode = argc >= 4 && std::string_view(argv[argc - 3]) == "--console";
+    const std::string controlArgument = consoleMode ? argv[argc - 2] : "";
+    const std::string initialDisc = consoleMode ? argv[argc - 1] : "";
+    if (consoleMode) argc -= 3;
     const bool prepareExec = argc == 9 && std::string_view(argv[8]) == "--prepare-exec";
     const bool browser = (argc == 8 || prepareExec) && std::string_view(argv[2]) == "--bios";
     const bool gameFirmware = argc == 9 && std::string_view(argv[3]) == "--firmware";
@@ -427,8 +433,10 @@ int run_game(int argc, char** argv) {
         }
         if (std::getenv("PS2N_DIAGNOSTIC_IOP_DECODED"))
             std::cerr << "[IOP-AOT] diagnostic control: using existing decoded executor\n";
-        else
+        else {
             ps2n_register_iop_modules();
+            if (consoleMode) ps2n_register_console_iop_modules();
+        }
         auto paths = PS2Runtime::getIoPaths();
         const auto stateRoot = stateRootArgument ? std::filesystem::absolute(path(stateRootArgument)) :
             ps2native::console_state_root(std::filesystem::absolute(path(argv[0])).parent_path() / "console");
@@ -513,6 +521,13 @@ int run_game(int argc, char** argv) {
         }
         if (browser) runtime.eeScheduler().setExecutableArguments({"rom0:OSDSYS"});
         if (!prepareExec) ps2n_register_ee_modules(runtime.eeScheduler());
+        std::unique_ptr<ps2native::host::ConsoleSession> console;
+        if (consoleMode) {
+            if (!browser || prepareExec) throw std::runtime_error("Console mode requires prepared original firmware");
+            console = std::make_unique<ps2native::host::ConsoleSession>(elf.parent_path().parent_path(), path(controlArgument.c_str()));
+            console->attach(runtime, devices, initialDisc);
+            runtime.setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
+        }
         if (!browser && elf.parent_path().filename() == "cd") install_loaded_code_capture(elf.parent_path().parent_path());
         std::jthread diagnostics;
         const char* gsBackend = std::getenv("PS2N_GS_BACKEND");
@@ -581,9 +596,31 @@ int run_game(int argc, char** argv) {
                 std::fprintf(stderr, "[pad-test] input ended; host pad restored\n");
             });
         }
-        try {
-            runtime.run();
+        bool initializeSystem = true;
+        for (;;) try {
+            runtime.run(initializeSystem);
+            break;
+        } catch (const ps2native::host::ConsoleResetRequest&) {
+            if (!console) throw;
+            ps2_stubs::mcFlushStorage();
+            ps2SetEeMissingCodeHook({});
+            const auto mediaPaths = PS2Runtime::getIoPaths();
+            runtime.resetConsole();
+            if (!runtime.loadELF(elf.string())) throw std::runtime_error("RESET could not reload the original OSDSYS");
+            auto paths = PS2Runtime::getIoPaths();
+            paths.cdRoot = mediaPaths.cdRoot; paths.cdImage = mediaPaths.cdImage;
+            PS2Runtime::setIoPaths(paths);
+            runtime.eeScheduler().setExecutableArguments({"rom0:OSDSYS"});
+            initializeSystem = true;
+            std::cerr << "[console:reset] original firmware reloaded in the same runtime\n";
         } catch (const GuestExecutableRequest& request) {
+            if (console && request.syscall == 6) {
+                console->loadExecutable(runtime, request);
+                if (console->activeContent().empty()) ps2SetEeMissingCodeHook({});
+                else install_loaded_code_capture(console->activeContent());
+                initializeSystem = false;
+                continue;
+            }
             if (request.syscall == 7 && sourceFirmware && sourceFirmware->unpacked) {
                 const auto& image = *sourceFirmware->unpacked;
                 const auto entry = request.arguments[0];

@@ -27,6 +27,7 @@ class Launcher : public QObject {
     Q_PROPERTY(ps2launcher::EntryFilterModel* recentGames READ recentGames CONSTANT)
     Q_PROPERTY(ps2launcher::EntryListModel* bioses READ bioses CONSTANT)
     Q_PROPERTY(bool gameRunning READ gameRunning NOTIFY gameRunningChanged)
+    Q_PROPERTY(bool consoleRunning READ consoleRunning NOTIFY gameRunningChanged)
     Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
     Q_PROPERTY(int pendingTasks READ pendingTasks NOTIFY activityChanged)
     Q_PROPERTY(QString activityText READ activityText NOTIFY activityChanged)
@@ -65,6 +66,7 @@ public:
     EntryFilterModel* recentGames() { return recent_.get(); }
     EntryListModel* bioses() { return bios_model_.get(); }
     [[nodiscard]] bool gameRunning() const { return game_.state() != QProcess::NotRunning; }
+    [[nodiscard]] bool consoleRunning() const { return gameRunning() && !session_control_.isEmpty(); }
     [[nodiscard]] bool loaded() const { return loaded_; }
     [[nodiscard]] int pendingTasks() const { return pending_tasks_ + covers_.pendingCount(); }
     void setCoverDownloadsEnabled(bool enabled) { cover_downloads_ = enabled; }
@@ -116,6 +118,10 @@ public:
     Q_INVOKABLE void attachNvm(const QString& biosId, const QUrl& file);
     Q_INVOKABLE void detachNvm(const QString& biosId);
     Q_INVOKABLE bool startGame(const QString& id);
+    Q_INVOKABLE bool startConsole(const QString& id);
+    Q_INVOKABLE bool insertDisc(const QString& id);
+    Q_INVOKABLE bool ejectDisc();
+    Q_INVOKABLE bool resetConsole();
     Q_INVOKABLE bool startBrowser(const QString& id);
     Q_INVOKABLE bool prepareGame(const QString& id);
     Q_INVOKABLE void setCoversFolder(const QUrl& folder);
@@ -164,9 +170,13 @@ private:
     QNetworkAccessManager cover_network_;
     CoverCache covers_;
     bool cover_downloads_ = true;
-    bool launchContent(const QString& id, ps2native::frontend::ContentKind kind, bool prepare_only);
+    bool launchContent(const QString& id, ps2native::frontend::ContentKind kind, bool prepare_only, bool console_mode = false);
     QProcess game_;
     QString game_title_;
+    QString session_control_;
+    QSet<QString> session_discs_;
+    quint64 session_sequence_{};
+    bool sendConsoleCommand(const QString& operation, const QString& disc = {});
     ps2native::frontend::Library library_;
     ps2native::frontend::LauncherSettings settings_;
     std::unique_ptr<EntryListModel> game_model_;

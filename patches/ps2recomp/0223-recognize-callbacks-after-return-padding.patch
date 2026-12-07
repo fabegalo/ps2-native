@@ -1,0 +1,76 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -508,7 +508,8 @@
+                                 uint32_t address,
+                                 bool allowLeafThunk,
+                                 bool allowLongLeaf = false,
+-                                bool restrictTailThunk = false)
++                                bool restrictTailThunk = false,
++                                bool allowUnreachableDelayEntry = false)
+     {
+         if ((address % MIPS_INSTRUCTION_SIZE) != 0)
+         {
+@@ -526,7 +527,7 @@
+         // Heuristic callback entries must not split a branch from its delay slot.
+         if (startOffset >= MIPS_INSTRUCTION_SIZE &&
+             ReadSectionWord(*section, startOffset - MIPS_INSTRUCTION_SIZE, predecessorRaw) &&
+-            IsControlTransfer(predecessorRaw))
++            IsControlTransfer(predecessorRaw) && !allowUnreachableDelayEntry)
+         {
+             return false;
+         }
+@@ -1183,6 +1184,7 @@
+                                                  regionEnd,
+                                                  reachableWords);
+ 
++        bool returnPadding = false;
+         // Flat images need actual pointer consumption, not merely a code-like constant.
+         if (reachableWords)
+         {
+@@ -1190,6 +1192,35 @@
+             if (!materializedAsCodePointer || !ReadWordByAddress(sections, target, firstRaw) || firstRaw == 0)
+                 return false;
+             uint32_t boundary = target;
++            const auto* codeSection = FindCodeSectionByAddress(sections, target);
++            if (!codeSection) return false;
++            const auto offset = target - codeSection->address;
++            uint32_t preceding = 0;
++            if (offset >= 12u && offset / 4u < reachableWords->size() &&
++                !(*reachableWords)[offset / 4u - 1u] && (*reachableWords)[offset / 4u - 2u] &&
++                (*reachableWords)[offset / 4u - 3u] &&
++                ReadWordByAddress(sections, target - 4u, preceding) && preceding == 0x03e00008u &&
++                FollowsControlTransfer(sections, target - 4u) &&
++                (OPCODE(firstRaw) == OPCODE_ADDIU || OPCODE(firstRaw) == OPCODE_DADDIU) &&
++                RS(firstRaw) == GPR_SP && RT(firstRaw) == GPR_SP &&
++                static_cast<int16_t>(IMMEDIATE(firstRaw)) < 0 && !(IMMEDIATE(firstRaw) & 15u)) {
++                const int32_t frameBytes = -static_cast<int32_t>(static_cast<int16_t>(IMMEDIATE(firstRaw)));
++                for (uint32_t i = 1; i < 8u; ++i) {
++                    uint32_t raw = 0;
++                    if (!ReadWordByAddress(sections, target + i * 4u, raw) ||
++                        IsControlTransfer(raw) || WritesGpr(raw, GPR_SP)) break;
++                    const uint32_t op = OPCODE(raw);
++                    const int32_t at = static_cast<int16_t>(IMMEDIATE(raw));
++                    if ((op == OPCODE_SW || op == OPCODE_SD || op == OPCODE_SQ) &&
++                        RS(raw) == GPR_SP && RT(raw) == GPR_RA && at >= 0 &&
++                        at + (op == OPCODE_SW ? 4 : op == OPCODE_SD ? 8 : 16) <= frameBytes) {
++                        // A known return/delay pair, an unreachable extra JR, then an independent saved-RA frame.
++                        returnPadding = true;
++                        boundary -= 4u;
++                        break;
++                    }
++                }
++            }
+             while (!FollowsControlTransfer(sections, boundary))
+             {
+                 // Alignment NOPs may separate an entry from the preceding basic block.
+@@ -1206,7 +1237,8 @@
+                                     materializedAsCodePointer,
+                                     // Long-leaf probes rely on ELF code/data section boundaries.
+                                     materializedAsCodePointer && reachableWords == nullptr,
+-                                    materializedAsCodePointer))
++                                    materializedAsCodePointer,
++                                    returnPadding))
+         {
+             return false;
+         }

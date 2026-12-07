@@ -56,16 +56,26 @@ std::optional<UnpackedEeImage> unpack_ee_payload(const ElfImage& loader) {
             const auto address = section.address + at;
             const auto file_at = std::size_t(section.offset) + at;
             const auto a = read(data, file_at, 4), b = read(data, file_at + 4, 4);
-            const auto call = read(data, file_at + 8, 4), delay = read(data, file_at + 12, 4);
-            if ((a >> 16) != 0x3c04 || (b >> 16) != 0x3c05 || (call >> 26) != 3 ||
-                (delay >> 16) != 0x2484 || (((address + 12) & 0xf0000000u) | ((call & 0x03ffffffu) << 2)) != *expand)
-                continue;
+            const auto c = read(data, file_at + 8, 4), d = read(data, file_at + 12, 4);
+            std::uint32_t source, destination, count;
+            if ((a >> 16) == 0x3c04 && (b >> 16) == 0x3c05 && (c >> 26) == 3 &&
+                (d >> 16) == 0x2484 && (((address + 12) & 0xf0000000u) | ((c & 0x03ffffffu) << 2)) == *expand) {
+                source = ((a & 0xffffu) << 16) + static_cast<std::int16_t>(d & 0xffffu);
+                destination = (b & 0xffffu) << 16;
+                count = 4;
+            } else if (std::uint64_t(at) + 20 <= section.size && (a >> 16) == 0x3c04 &&
+                (b >> 16) == 0x2484 && (c >> 16) == 0x3c05 && (d >> 26) == 3 &&
+                (((address + 16) & 0xf0000000u) | ((d & 0x03ffffffu) << 2)) == *expand &&
+                read(data, file_at + 16, 4) == 0) {
+                source = ((a & 0xffffu) << 16) + static_cast<std::int16_t>(b & 0xffffu);
+                destination = (c & 0xffffu) << 16;
+                count = 5;
+            } else continue;
             // Require the argument instructions to be the actual loaded instruction bytes.
-            for (unsigned i = 0; i < 4; ++i)
+            for (unsigned i = 0; i < count; ++i)
                 if (loader.instruction_at(address + i * 4) != read(data, file_at + i * 4, 4))
                     throw std::runtime_error("Packed ELF: executable section differs from PT_LOAD");
-            const auto source = ((a & 0xffffu) << 16) + static_cast<std::int16_t>(delay & 0xffffu);
-            const std::pair<std::uint32_t, std::uint32_t> found{source, (b & 0xffffu) << 16};
+            const std::pair<std::uint32_t, std::uint32_t> found{source, destination};
             if (arguments && *arguments != found) throw std::runtime_error("Packed ELF: multiple unpack destinations");
             arguments = found;
         }

@@ -53,6 +53,17 @@ int main() {
             const auto image = ps2native::unpack_ee_payload(ps2native::parse_ee_elf(fixture(literals, base)));
             require(image && image->load_address == 0x200000 &&
                     std::string(image->bytes.begin(), image->bytes.end()) == "ABCABCABCZ", "Literal/copy decoding or argument relocation failed");
+            auto early = fixture(literals, base);
+            word(early, 0x84, 0x24840000u | ((base + 0x80) & 0xffff));
+            word(early, 0x88, 0x3c050020u);
+            word(early, 0x8c, 0x0c000000u | ((base + 0x40) >> 2));
+            word(early, 0x90, 0);
+            word(early, 0x200 + 40 + 20, 20);
+            const auto before_call = ps2native::unpack_ee_payload(ps2native::parse_ee_elf(early));
+            require(before_call && before_call->bytes == image->bytes && before_call->load_address == image->load_address,
+                "Arguments completed before the Expand call were not recognized");
+            word(early, 0x90, 0x24840004u);
+            refused(early);
         }
         const auto overlap = ps2native::unpack_ee_payload(ps2native::parse_ee_elf(
             fixture({6, 0, 0, 0, 0x40, 0, 0, 3, 'A', 0x10, 0})));

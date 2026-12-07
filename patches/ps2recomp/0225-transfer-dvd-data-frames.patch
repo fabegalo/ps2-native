@@ -1,0 +1,93 @@
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -630,7 +630,7 @@
+     {
+         auto parameters = std::move(m_ncmdParams);
+         m_ncmdParams.clear();
+-        if (command != 6u)
++        if (command != 6u && command != 8u)
+             throw std::runtime_error("Unsupported CDVD N-command " + std::to_string(command));
+         if (!(m_cdvdReady & 0x40u)) {
+             m_cdvdError = 0x13u; m_cdvdReady |= 1u; m_cdvdIrq |= 1u;
+@@ -641,6 +641,7 @@
+         if (parameters.size() != 11u) { finishCdvdRead(0x22u); return; }
+         const auto media = m_host ? m_host->discMedia() : IopDiscMedia{};
+         if (media.trayOpen || !media.type) { finishCdvdRead(media.trayOpen ? 0x11u : 0x12u); return; }
++        if (command == 8u && media.type != 0x14u) { finishCdvdRead(0x14u); return; }
+         if (parameters[10] != 0u)
+             throw std::runtime_error("Unsupported CDVD raw-sector read format " + std::to_string(parameters[10]));
+         const uint8_t speed = parameters[9] & 0x3fu;
+@@ -688,18 +689,20 @@
+         };
+         auto& bcr = m_hardware[0x1f8010b4u];
+         const uint32_t words = bcr & 0xffffu, blocks = bcr >> 16u;
+-        if (!words || uint64_t(words) * blocks * 4u < 2048u) {
++        const uint32_t sectorBytes = m_ncmd == 8u ? 2064u : 2048u;
++        const uint32_t sectorWords = sectorBytes / 4u;
++        if (!words || uint64_t(words) * blocks * 4u < sectorBytes) {
+             finishDma(); return;
+         }
+-        if (512u % words) throw std::runtime_error("Unsupported CDVD DMA3 block granularity");
++        if (sectorWords % words) throw std::runtime_error("Unsupported CDVD DMA3 block granularity");
+         auto& madr = m_hardware[0x1f8010b0u];
+         const uint32_t destination = physicalAddress(madr);
+-        if (destination > RamSize - 2048u) { finishCdvdRead(0x30u); return; }
+-        std::array<uint8_t, 2048> sector{};
+-        if (!m_cdvd || !m_cdvd->readHardwareSector(m_cdvdLsn, sector.data(), sector.size()) ||
+-            !writeRam(destination, sector.data(), sector.size())) { finishCdvdRead(0x30u); return; }
+-        madr += 2048u;
+-        bcr -= (512u / words) << 16u;
++        if (destination > RamSize - sectorBytes) { finishCdvdRead(0x30u); return; }
++        std::array<uint8_t, 2064> sector{};
++        if (!m_cdvd || !m_cdvd->readHardwareSector(m_cdvdLsn, sector.data(), sectorBytes) ||
++            !writeRam(destination, sector.data(), sectorBytes)) { finishCdvdRead(0x30u); return; }
++        madr += sectorBytes;
++        bcr -= (sectorWords / words) << 16u;
+         if (!(bcr >> 16u)) finishDma();
+         ++m_cdvdLsn;
+         --m_cdvdRemaining;
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -238,10 +238,37 @@
+         {
+             refreshMedia();
+             const auto media = host.discMedia();
+-            if (!bytes || size != kSectorSize || media.trayOpen || !media.type) return false;
++            const bool dvdFrame = size == 2064u;
++            if (!bytes || (size != kSectorSize && !dvdFrame) || media.trayOpen || !media.type ||
++                (dvdFrame && media.type != 0x14u)) return false;
++            auto* payload = bytes + (dvdFrame ? 12u : 0u);
+             const bool read = !host.hostPath(HostPathKind::CdImage).empty()
+-                ? readImageBytes(uint64_t(lsn) * kSectorSize, bytes, size)
+-                : buildVirtualIso() && readVirtualSector(lsn, bytes);
++                ? readImageBytes(uint64_t(lsn) * kSectorSize, payload, kSectorSize)
++                : !dvdFrame && buildVirtualIso() && readVirtualSector(lsn, payload);
++            if (read && dvdFrame) {
++                uint64_t imageSize = 0;
++                if (!host.hostFileSize(imageHandle, imageSize) || !imageSize || imageSize % kSectorSize ||
++                    imageSize / kSectorSize > 2298496u)
++                    throw std::runtime_error("DVD frame needs verified single-layer geometry; dual-layer geometry is unsupported");
++                // ECMA-267 sections 16.1-16.4: read-only layer 0, ID/IED, no application CPR_MAI, EDC.
++                std::fill_n(bytes, 12u, uint8_t(0));
++                const uint32_t physical = lsn + 0x30000u;
++                bytes[1] = uint8_t(physical >> 16u); bytes[2] = uint8_t(physical >> 8u); bytes[3] = uint8_t(physical);
++                uint8_t first = 0, second = 0;
++                for (unsigned i = 0; i < 4u; ++i) {
++                    const uint8_t value = bytes[i] ^ first;
++                    const uint8_t doubled = uint8_t((uint32_t(value) << 1u) ^ ((value & 0x80u) ? 0x11du : 0u));
++                    first = second ^ value ^ doubled; second = doubled;
++                }
++                bytes[4] = first; bytes[5] = second;
++                uint32_t edc = 0;
++                for (unsigned i = 0; i < 2060u; ++i) {
++                    edc ^= uint32_t(bytes[i]) << 24u;
++                    for (unsigned bit = 0; bit < 8u; ++bit)
++                        edc = (edc << 1u) ^ ((edc & 0x80000000u) ? 0x80000011u : 0u);
++                }
++                for (unsigned i = 0; i < 4u; ++i) bytes[2060u + i] = uint8_t(edc >> (24u - i * 8u));
++            }
+             lastError = read ? kCdvdErrorNone : kCdvdErrorRead;
+             return read;
+         }

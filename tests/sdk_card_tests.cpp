@@ -3,6 +3,12 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <thread>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 void require(bool condition,const char* message) { if(!condition) throw std::runtime_error(message); }
@@ -95,6 +101,44 @@ int main(int argc,char** argv) {
         std::ifstream original(root / "BASAVE/data"); std::string text; original >> text;
         require(text=="original-save","Migration modified the original save file");
         original.close();
+#ifdef _WIN32
+        {
+            const auto publicationRoot=scratch/"publication";
+            ps2card::Image card(publicationRoot);
+            const auto file=publicationRoot/".ps2n-card.raw";
+            const auto hold=[&] {
+                const auto handle=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+                require(handle!=INVALID_HANDLE_VALUE,"Cannot inject a publication sharing conflict");
+                return handle;
+            };
+            card.create("/retry",false);
+            {
+                const auto handle=hold();
+                std::jthread release([handle] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    CloseHandle(handle);
+                });
+                card.flush();
+            }
+            const auto diskBytes=[&] {
+                std::ifstream input(file,std::ios::binary);
+                return std::vector<char>(std::istreambuf_iterator<char>(input),{});
+            };
+            const auto prior=diskBytes();
+            card.create("/permanent",false);
+            bool failed=false;
+            {
+                struct Hold { HANDLE value; ~Hold() { CloseHandle(value); } } blocker{hold()};
+                try { card.flush(); } catch(const ps2card::Error& error) {
+                    failed=error.result==-5 && std::string(error.what()).find("Windows error ")!=std::string::npos;
+                }
+                require(failed,"Persistent publication conflict lost its host error code");
+                require(diskBytes()==prior,"Failed publication modified the last valid memory-card image");
+            }
+            card.flush();
+            require(!std::filesystem::exists(publicationRoot/".ps2n-card.raw.pending"),"Publication recovery left an unfinished transaction");
+        }
+#endif
         {
             const auto longRoot=scratch/std::string(90,'a')/std::string(90,'b')/std::string(90,'c');
             ps2card::Image longCard(longRoot); longCard.create("/long-path",false);

@@ -96,6 +96,12 @@ abaixo continuam explícitas e não representam o fluxo completo funcionando.
 
 ### Estado da integração
 
+Em 06/12/2026, o mantenedor validou concentrar boot, inserção/remoção de mídia e RESET no supervisor da sessão PS2Recomp existente, com um único PS2Runtime e os dispositivos atuais. Preparar módulos AOT verificados antes de usá-los; preservar OSDSYS original, execução direta alternativa e estado persistente. Troca de processo por transição e retorno automático ao Browser não foram selecionados.
+
+Na mesma data, validou completar `sceCdReadKey` no HLE CDVD existente, usando os dados verificáveis da imagem autorizada e preservando a verificação do OSDSYS. Ampliar o hardware de comandos, interrupções e DMA para essa operação do driver original era a alternativa e não foi a escolha selecionada.
+
+Também validou completar o percurso de leitura de setores pelo CDVD/DMA3 e interrupções existentes, reutilizando a mesma mídia do HLE, para preservar os acessos do driver original a `SYSTEM.CNF` e aos executáveis.
+
 Em 09/11/2026, o mantenedor validou o SPU2 nativo no SDK, reaproveitando estado e síntese existentes, com drivers IRX AOT, RAM/vozes/relógio únicos e integração ao IRQ/DMA do console. LIBSD HLE não foi selecionada; o tocador VAG do SDK não substitui o dispositivo.
 
 Em 10/11/2026, o mantenedor validou substituir o executor IOP local por AOT no próprio SDK, derivado da semântica upstream. A migração preserva memória/dispositivos/relógio únicos, delay slots, exceções e invalidação de código, sem interpretador. A implementação local só sai quando o substituto correspondente estiver ligado e validado; mover o executor antigo para um patch não satisfaz esta decisão.

@@ -2885,6 +2885,212 @@
           "ps2xIOP/src/emulator/iop_emulator.cpp": "a62629fb543c56e480a1a1dd495bc7e27b52963435cf1006f9b151b95aad9745"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0216-prepare-elf-executable-modules.patch",
+        "sha256": "9bb3736bacf7a0d23da5179db7be07179724c529e9fd0db3c21e982e0e9f7cc0",
+        "base_files": {
+          "ps2xRecomp/include/ps2recomp/types.h": "52cb63252afb55b93e7a2c224d6511255df7605a0b2a39c0f28c184117f3ee25",
+          "ps2xRecomp/src/lib/config_manager.cpp": "584f358c2a918badc99b8a10a2a2c5714241a38fa94cf23d7267d3bd8cac77f6",
+          "ps2xRecomp/include/ps2recomp/elf_parser.h": "cbf0717ef71e82b5e25dfe07dcbd06a45ab508059ec7b7dcc4f3a531706a613f",
+          "ps2xRecomp/src/lib/elf_parser.cpp": "dc71f6c23d645f274232caab0fc6525319e5ec26526b14ad1afbadbe94799249",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "9b365c2a84acce7d230c7fdf689b7520cfb1d7d7455ab4e0154b60ee18f8e4f9",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "00bcf2ce888234dc4c98c9964a48517e8a1dd052ecd16ae2ee555238c7bc1146",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "87fd5b4480b13d34132750099b1d45e3e8ef34a885e44f38c0cd2142214d01a6",
+          "ps2xRecomp/src/lib/function_table_emitter.cpp": "4a9ba2054c53285d38269ec298cb62d26bac906dd678acc2797f4c212eab2e56"
+        },
+        "files": {
+          "ps2xRecomp/include/ps2recomp/types.h": "d54b40b1b6f3b7fe2d8914ee57c769b5e7daae98dbd05c13314a35b461a852e1",
+          "ps2xRecomp/src/lib/config_manager.cpp": "88671281cc29ee92b805aa8d61a97f83d533cd73c8f0cf533e6859f3db237af1",
+          "ps2xRecomp/include/ps2recomp/elf_parser.h": "020dbae8c9754c914ec19805babbeca622197029a2c491e1ac7c5f489bd7ace9",
+          "ps2xRecomp/src/lib/elf_parser.cpp": "e5d71ddf60a00016bba1dbc3e4d82f798e2c43958edaba6c519b54574d1bd2c5",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "a8dabddf9f87b521d608ef41ece6e7787f55ee9a5eec37cd8ad4d4f2bec9769e",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "b8797e056be61187784be26348512d76da8640c1ceedeccdbbb03f5587124ff7",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "cf4d89c7931547c4ada4c87ea586c73b85ebc93334e0a349f31969d0da701e6f",
+          "ps2xRecomp/src/lib/function_table_emitter.cpp": "433f114dff52c9bb81081c3d035c369e571e8ba19872c7806aaebb3820f178b3"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0217-supervise-console-media-and-reset.patch",
+        "sha256": "d93903ccd07c67057abc983d58c1996ebe92f851ec79198f70711ac51074ccee",
+        "base_files": {
+          "ps2xRuntime/include/runtime/host_devices.h": "84860a20408d61e983d6005150cd859105e33c26e72966e4c3ca9d534c3d9ef8",
+          "ps2xIOP/include/ps2x/iop/iop_host.h": "ac8ac0d83bfbed18bad057e3c6d480aaae56e3c5c276e410e500a305182d902d",
+          "ps2xRuntime/src/lib/ps2_iop_host.h": "d6bb3e90a9420636a5b9bb5d38915fa97003402ba887c7aec95c8403e22b86a9",
+          "ps2xRuntime/src/lib/ps2_iop_host.cpp": "d32d987e7fa7f83fceecebce500bd75d6a3a9e9936d085b7156dd6e016fad4b3",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "7b3f43aabf5a540f07652653091ac162aa9666a1f090f4694f8b17d1c24c19cb",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "67378b6436d3e7bfd5ab8f1503585b6c2431ec530d379d91604a7baec495ff9d",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "8413168c17aae5f3aded9284171f03b96c9cb4e0fe77cffacc37f4a80c392590",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "5d04ff8f93df3156abb1a87fed7caea17ae5401b8d8d623649108f9c3a7f5645",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "2e05d37b3118d81f522e0b22421c3d4ebed673123a2ab5010dabad413daace06",
+          "ps2xRuntime/include/ps2_runtime.h": "30368b45f016bae8115c92abe9e5c791669fdc8079d2bba27842034200584ed7",
+          "ps2xRuntime/include/runtime/ps2_memory.h": "a37bd6d5f2d0f5030f12ee4d3f1a1e366199d6226828d26abeb8184224666e2d",
+          "ps2xIOP/src/emulator/core/iop_memory.h": "c1602b4747235f78304054480e308218faf67ab3b629406a8b4d6e1957d20d0f",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "d26a6dc96f1834470ad157ce23cc578a8cead72029779f9165ca54044ff5e99c",
+          "ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp": "3c37e459d3c4164cdc0c1cb809f818fce10cde56c10cb41ae416da5d7c875ac8",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "dba32030f90b5751be69b200bb840746dce69634959159529022cd46381abf7f",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "a62629fb543c56e480a1a1dd495bc7e27b52963435cf1006f9b151b95aad9745",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.h": "fa3db79f996265461bae4456b70d68dab74209de45746dfeeffe1c3a1bdb2ffc",
+          "ps2xIOP/include/ps2x/iop/iop_subsystem.h": "b0f7e537b09efe4c74fa1547ab9505c5c001d86c988483dd2c4f7892b3f12c60",
+          "ps2xIOP/src/iop_subsystem.cpp": "a0ec057038ef7fa6863ed91bbc263de04e39faaa8530677f328a0a219418f4b7",
+          "ps2xIOP/src/emulator/iop_emulator.h": "e6a8c262db514113d9aeb71539bc0c84345b5c4ffcddd969da7942a8b57db06a",
+          "ps2xRuntime/include/runtime/ps2_address.h": "670aaeb41cee2bf63ce292c0441aa44f623488ebd972bb8369caef50d9573cc1"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/host_devices.h": "87798c000f668060e78baa40c36f6eff63e80b740df8cb9bfebcbb65a8b202ec",
+          "ps2xIOP/include/ps2x/iop/iop_host.h": "9791775570885742c109b25e7149197a8e42ce19202a8ba914bfcb1a69e82cb8",
+          "ps2xRuntime/src/lib/ps2_iop_host.h": "358014973bda1fe3b4f4fe4af1210f7a677e3b86049934b363153a17e63eb031",
+          "ps2xRuntime/src/lib/ps2_iop_host.cpp": "b06b9d0d2edebd49a0f77539b4aa500115face2c5f405db4af0477bc22e9bccd",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "fc0bdd2605b1ad9873298e904229d50f5689a04d187c4c21c6896f0ff8c0e3eb",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "48374c88da94b4623b771994e1aebc9c7961da47effc1fc1fb7e866db264d91b",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "712eb18239f06fe3ca00d2facff58e120e8c0c364ec1930dd67c13877d4c0251",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "91290a00f3b3a2d503f5e3d557c63eefcfd7538975a6b81f080b7c02e1f452a1",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "0537c5ec0b492bcc7bdc2ef9ca80d79e073aaac2da3ee31dafb7f7b51e845b8d",
+          "ps2xRuntime/include/ps2_runtime.h": "9b5d21ff9861b494f28d1a67d87a30cbebc875989e259706fb796ec8af36cf88",
+          "ps2xRuntime/include/runtime/ps2_memory.h": "b64ccc7762726bb8dc4af94cf7735391eff64f289ac4b8604a0890202e26ba48",
+          "ps2xIOP/src/emulator/core/iop_memory.h": "7fcdabba68f066cdc68541fe5719aa690ad34f86131d6f7b842c432a4d140751",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "0f2c3a5a679aa7f6685e66c83c3c8758414e83e446f36612456e2ed6f638b4a3",
+          "ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp": "326c1dbef2f6166f1d1cc221e2d1020fd33300a360d175944ec794bf4135b86e",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "6d0d2eac8e0ddf83a6ef3525887676eeaafd6c3d3acd1f8cf726e9433572275c",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "476e77f76c8f43d89eb7b92c7570ffae5a7508c2ce9b1f096e24a2c301c4585b",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.h": "2e40328b1a02b1adca46fdea22662a06762165e2fdfeed334e4cfe5f61b8c0cb",
+          "ps2xIOP/include/ps2x/iop/iop_subsystem.h": "0c0a6ae6923eb71f4ce7c6e6087e4e2ae7a355a233d6e877001069277eb48145",
+          "ps2xIOP/src/iop_subsystem.cpp": "3d0ad146677f8a3ff6a66730f5f6dc46d6961c9fed13a86fe424d5ba8f3fe9f6",
+          "ps2xIOP/src/emulator/iop_emulator.h": "f12e63d7ceb6c670e2461705b7df041c68ce167f2d239156d6c1f3968b067480",
+          "ps2xRuntime/include/runtime/ps2_address.h": "790893d898ab2e611b3c02b4b4793ab8815453aa430fbe1d61710e3c72181570"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0218-prepare-reloaded-switch-targets.patch",
+        "sha256": "12c573fa3441dbb4c731c0dc65edb529ce01709004404154e3291af34e385723",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "e5d71ddf60a00016bba1dbc3e4d82f798e2c43958edaba6c519b54574d1bd2c5"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "9f629cc78b375c23090cb539cffd178f9abbd1a7bc851ca36609d6297dde63fc"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0219-serve-cdvd-read-dma.patch",
+        "sha256": "e85b93b1ee986842aca124fe7c2719a2f70ce5b9a0258c9fb62c688dfee9142f",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xIOP/src/emulator/core/iop_memory.h": "7fcdabba68f066cdc68541fe5719aa690ad34f86131d6f7b842c432a4d140751",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "0f2c3a5a679aa7f6685e66c83c3c8758414e83e446f36612456e2ed6f638b4a3",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.h": "2e40328b1a02b1adca46fdea22662a06762165e2fdfeed334e4cfe5f61b8c0cb",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "fc0bdd2605b1ad9873298e904229d50f5689a04d187c4c21c6896f0ff8c0e3eb",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "476e77f76c8f43d89eb7b92c7570ffae5a7508c2ce9b1f096e24a2c301c4585b",
+          "ps2xIOP/src/emulator/imports/iop_intrman.cpp": "b8ec32b57b40f6cd4a2adc5191ed106dcd844ca6849c5eee0f121e3e783f73d7"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/core/iop_memory.h": "919ced5f693a3da1d6dcd0ac7d2836e64231bce5db4c86e6733c07ed22ccbff4",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "d198981578e8e62f30c9489d63fbf148b238c43e0827b4c509f944697e0d3a9f",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.h": "721f0e94b8d4687e525f4f66e373390b0466f821011659a649a0216a8dc8908c",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "89a7cfa05c575e7b74f8255b962b5fbb6bbaf87efa19a32595557f103bdc94f9",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "9c672f20bd83541b09ac939b3c4b6edc1b13d935de82b8fe5c4412a2c2019b80",
+          "ps2xIOP/src/emulator/imports/iop_intrman.cpp": "c65c1fc6e09d046e50720bf820b1e77493f8ac2621d064137acef70033cc3dab"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0220-resume-blocking-ioman-drivers.patch",
+        "sha256": "ee9879fed48072bf4506c9de59846a8604eaa6ab7c58e013d5c06f74b6f58fad",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xIOP/src/emulator/imports/iop_ioman.h": "433e094f26f7aa1082941a64de13b284ff35107646c1fe1821dbe0f1a75bee06",
+          "ps2xIOP/src/emulator/imports/iop_ioman.cpp": "32908ea5282c3311032d32a955b2f3b0db6b499360b3dacf60127f4787da4a40",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "9c672f20bd83541b09ac939b3c4b6edc1b13d935de82b8fe5c4412a2c2019b80"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/imports/iop_ioman.h": "0c0afacc61d970ce9ff82492fa21d63b341a871bd4753764611720644842120d",
+          "ps2xIOP/src/emulator/imports/iop_ioman.cpp": "e1254b1156f59b048f9457293a9ad004aa9bfbb299f27f2192aeba44e47b0cbb",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "e1acb86fbb56b248f84301340c9dd958b06e85b10e6cae9211d36d9b11f15c27"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0221-retry-transient-card-publication.patch",
+        "sha256": "ca3b9600e4492b1ff72d8e6d54ab856aad999824b8f1384733712a9b8626b0c6",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp": "214017d369c66ea77cffc589cb76c73f5e5408e73d8f4010c038ced8b6ef3039"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp": "2fbd250b479760c8f02b486e04b0f1a9b7a52c177a9bd49a5f3e9ce99dbf5ba5"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0222-clear-ee-sif-registration-on-exec.patch",
+        "sha256": "cfd3efa42472bdfa22e45c83209424e62449a3b6a7cb8d1eb67bb4c8b5944376",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "712eb18239f06fe3ca00d2facff58e120e8c0c364ec1930dd67c13877d4c0251",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "48374c88da94b4623b771994e1aebc9c7961da47effc1fc1fb7e866db264d91b"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "dfcbe7a17cdf5ed92600876485eb50692d59f5da7441d8e4f327dc948820b651",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "42d72157189fd8dd3b3ff57a74066337aa9b11fdadc8ea438d05ccca0eab20dc"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0223-recognize-callbacks-after-return-padding.patch",
+        "sha256": "bdb507eb17e405c2b042835eb456fa36b845dff816c99b39f17b86857902c844",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "9f629cc78b375c23090cb539cffd178f9abbd1a7bc851ca36609d6297dde63fc"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "d782f8d25ff74f5a1a50b04950bead75173780e6ad7e294acab670c04e999713"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0224-recognize-validated-leaf-callbacks.patch",
+        "sha256": "fd4d5756fccc6a00caf0e4d46f4c68577fe4bf129c9c99cdff5d93a11f1b2538",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "d782f8d25ff74f5a1a50b04950bead75173780e6ad7e294acab670c04e999713"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "c82d92962dc8a492e5cb154a147956fe852288155ac231820b64dc058cef84f0"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0225-transfer-dvd-data-frames.patch",
+        "sha256": "eedf3b579a7358f26a520279fab973366ada4f95b2415e0699cf93df89aba50d",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "d198981578e8e62f30c9489d63fbf148b238c43e0827b4c509f944697e0d3a9f",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "89a7cfa05c575e7b74f8255b962b5fbb6bbaf87efa19a32595557f103bdc94f9"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "dd5764356b3cffe7d1baa35b27a165112a2aece1d2ae8f8333160baadbea5ea0",
+          "ps2xIOP/src/emulator/imports/iop_cdvd.cpp": "9c432e7d30e93b4d194af54d7f93f9dd5a295410c597a517a0ded804cdaddd37"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0226-report-session-transitions-at-supervisor.patch",
+        "sha256": "295341f4c9fb06a73fb104932508c12cbe2d9c08425450ec5ac845017af0daf6",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "dfcbe7a17cdf5ed92600876485eb50692d59f5da7441d8e4f327dc948820b651"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "2c93eae642aa7778ee9ef67c20262a0a4433900992db0c8496a5603c7af87bd5"
+        }
+      },
+      {
+        "file": "patches/ps2recomp/0227-reset-ee-sif-library-on-exec.patch",
+        "sha256": "418304912ed49d0adc622678d59a024275483cd79ebb4f98d8aa0210a2a49300",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "2c93eae642aa7778ee9ef67c20262a0a4433900992db0c8496a5603c7af87bd5",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "42d72157189fd8dd3b3ff57a74066337aa9b11fdadc8ea438d05ccca0eab20dc"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "4fb94ea55e6268d564272f32983fa87eb0d5b9227e8251c4ef1c43d33be9930a",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "9bb5236667cae6df6b29ec173b5717fbb103909e5d5c4587412eda748c5f26c5"
+        }
       }
     ]
   },

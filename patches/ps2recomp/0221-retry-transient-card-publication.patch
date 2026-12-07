@@ -1,0 +1,29 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+@@ -12,6 +12,7 @@
+ #include <cerrno>
+ #include <fstream>
+ #include <limits>
++#include <system_error>
+ #ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -371,7 +372,16 @@
+     if(!output.write(reinterpret_cast<const char*>(bytes.data()),bytes.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
+     output.close(); if(!output) throw Error(-5,"Cannot close memory-card transaction");
+ #ifdef _WIN32
+-    if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) throw Error(-5,"Cannot publish memory-card transaction");
++    DWORD error=ERROR_SUCCESS;
++    for(unsigned attempt=0;attempt<=20;++attempt) {
++        if(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return;
++        error=GetLastError();
++        if((error!=ERROR_SHARING_VIOLATION&&error!=ERROR_ACCESS_DENIED)||attempt==20) break;
++        Sleep(10); // A short-lived reader may deny atomic replacement; never discard the previous image.
++    }
++    const auto message="Cannot publish memory-card transaction: Windows error "+std::to_string(error)+
++        " ("+std::system_category().message(static_cast<int>(error))+")";
++    throw Error(-5,message.c_str());
+ #else
+     const int fd=open(temporary.c_str(),O_RDONLY);
+     if(fd<0) throw Error(-5,"Cannot open memory-card transaction for synchronization");
