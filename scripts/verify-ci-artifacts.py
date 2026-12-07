@@ -1,5 +1,6 @@
 """Require one immutable verified CI artifact for each supported native platform."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -22,13 +23,52 @@ def verify_artifacts(artifacts, version):
     return sorted(expected)
 
 
+def verify_assets(directory, version, remote=None):
+    archives = {'ps2-native-' + version + '-' + platform + ('.tar.gz' if platform.startswith('linux-') else '.zip')
+                for platform in verifier.PLATFORMS}
+    expected = archives | {name + '.sha256' for name in archives}
+    actual = {path.name for path in directory.iterdir()}
+    if actual != expected or any(not (directory / name).is_file() or (directory / name).is_symlink() for name in expected):
+        raise ValueError('Release requires exactly six archives and their checksums')
+    files = {}
+    for name in sorted(expected):
+        path = directory / name
+        with path.open('rb') as stream:
+            files[name] = {'size': path.stat().st_size, 'digest': 'sha256:' + hashlib.file_digest(stream, 'sha256').hexdigest()}
+    for name in archives:
+        if files[name]['size'] <= 0 or (directory / (name + '.sha256')).read_text(encoding='ascii') != files[name]['digest'][7:] + '  ' + name + '\n':
+            raise ValueError('Release archive checksum mismatch: ' + name)
+    if remote is not None:
+        if len(remote) != len(expected) or {item['name'] for item in remote} != expected:
+            raise ValueError('Uploaded release asset set differs from the verified packages')
+        for item in remote:
+            if item['size'] != files[item['name']]['size'] or item.get('digest') != files[item['name']]['digest']:
+                raise ValueError('Uploaded release asset differs: ' + item['name'])
+    return sorted(expected)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repository', required=True)
     parser.add_argument('--run-id', type=int, required=True)
     parser.add_argument('--version', required=True)
+    parser.add_argument('--assets', type=Path)
+    parser.add_argument('--release-tag', help='Verify uploaded draft assets without publishing')
     args = parser.parse_args()
     path = 'repos/' + args.repository + '/actions/runs/' + str(args.run_id) + '/artifacts?per_page=100'
     result = subprocess.check_output(['gh', 'api', path], text=True)
     for name in verify_artifacts(json.loads(result)['artifacts'], args.version):
         print('Verified artifact: ' + name)
+    if args.release_tag and not args.assets:
+        parser.error('--release-tag requires --assets')
+    if args.assets:
+        remote = None
+        if args.release_tag:
+            if args.release_tag != 'v' + args.version:
+                parser.error('Release tag must match the package version')
+            release = json.loads(subprocess.check_output(['gh', 'api', 'repos/' + args.repository + '/releases/tags/' + args.release_tag], text=True))
+            if not release['draft']:
+                raise ValueError('Only an unpublished draft may pass the publication gate')
+            remote = release['assets']
+        for name in verify_assets(args.assets, args.version, remote):
+            print('Verified release asset: ' + name)

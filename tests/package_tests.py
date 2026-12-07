@@ -79,6 +79,29 @@ class PackageIntegrity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(package.link_items(words))
 
+    def test_downloaded_and_uploaded_release_assets_are_complete_and_identical(self):
+        spec = importlib.util.spec_from_file_location('release_gate', Path(__file__).parents[1] / 'scripts/verify-ci-artifacts.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for platform in verify.PLATFORMS:
+                name = 'ps2-native-test-' + platform + ('.tar.gz' if platform.startswith('linux-') else '.zip')
+                (root / name).write_bytes(b'public fixture')
+                (root / (name + '.sha256')).write_text(hashlib.sha256(b'public fixture').hexdigest() + '  ' + name + '\n', encoding='ascii')
+            names = gate.verify_assets(root, 'test')
+            remote = [dict(name=name, size=(root / name).stat().st_size,
+                           digest='sha256:' + hashlib.sha256((root / name).read_bytes()).hexdigest()) for name in names]
+            self.assertEqual(gate.verify_assets(root, 'test', remote), names)
+            with self.assertRaises(ValueError):
+                gate.verify_assets(root, 'test', remote[:-1])
+            remote[0]['digest'] = 'sha256:' + '0' * 64
+            with self.assertRaises(ValueError):
+                gate.verify_assets(root, 'test', remote)
+            (root / next(name for name in names if name.endswith('.zip'))).write_bytes(b'modified')
+            with self.assertRaises(ValueError):
+                gate.verify_assets(root, 'test')
+
     def test_old_and_new_cmake_architecture_format(self):
         for architecture in ['x64', '"x64"']:
             contract = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n'
