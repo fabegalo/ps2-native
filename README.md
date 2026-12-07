@@ -14,9 +14,11 @@
 
 </div>
 
-> **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow, speed varies by scene; the native alpha packages are being prepared by CI. Passing CI does not prove gameplay on every platform.
+> **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow and speed varies by scene. The first release is an experimental alpha; passing CI does not prove gameplay on every platform.
 
-## Native alpha candidates (not published)
+## Native alpha 0.1.0-alpha.1
+
+[Download the first alpha](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.1). Choose the archive for your operating system and CPU in Assets; each package has a SHA-256 checksum.
 
 CI prepares `0.1.0-alpha.1` for Windows, Linux and macOS on x64 and ARM64, using the same launcher, PS2Recomp tools and precompiled runtime SDK. Windows packages include CMake, Ninja and Python; install **Visual Studio Build Tools, native MSVC at the SDK minimum version, and the Windows SDK**. Linux/macOS use native CMake, Ninja, Python 3, pkg-config, a C++20 compiler and FFmpeg development packages; required ABIs are recorded in `sdk/ps2n-sdk.json`. See [Launcher](docs/LAUNCHER.md) for dependencies and archive formats. Use your own authorized BIOS and disc images; none are included. A Vulkan-capable GPU and its driver are required for Fidelity mode; the hardware validation is Windows 11 x64 / RTX 4070.
 
@@ -24,7 +26,7 @@ Extract the entire package. On Linux use `./ps2n --check-setup` and `./ps2-nativ
 
 The default data root is `%LOCALAPPDATA%/ps2-native` on Windows, `$XDG_DATA_HOME/ps2-native` (or `~/.local/share/ps2-native`) on Linux and `~/Library/Application Support/ps2-native` on macOS. Prepared content uses `native/`; cards and NVM use `console/`. `PS2N_DATA_DIR` selects an explicit shared data root. The launcher's `--data-dir` changes its library/settings, not the console's persistent storage. Never delete the console directory to clear a build cache.
 
-This is experimental software with narrow compatibility. Killzone has unresolved loud audio noise, graphical artifacts and low performance; it is outside the verified alpha set. A reported Browser formatting failure remains unexplained despite successful isolated retries. Other platforms, all firmware revisions, DVD9 console boot, complete games and stable frame rates are not certified. See [the current evidence and limitations](docs/NEXT-TASK.md). Local packages include source archives, dependency notices, a file manifest and its verifier; no release has been published.
+This is experimental software with narrow compatibility. Killzone has unresolved loud audio noise, graphical artifacts and low performance; it is outside the verified alpha set. A reported Browser formatting failure remains unexplained despite successful isolated retries. Other platforms, all firmware revisions, DVD9 console boot, complete games and stable frame rates are not certified. See [the current evidence and limitations](docs/NEXT-TASK.md). Packages include source archives, dependency notices, a file manifest and its verifier.
 
 ## What is ps2-native?
 
