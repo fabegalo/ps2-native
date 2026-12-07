@@ -10,7 +10,7 @@ Linux/macOS precisam de CMake 3.24+, Ninja, Python 3.11+, pkg-config, compilador
 
 Para preparar um pacote, solicite o codemodel criando `out/build/.cmake/api/v1/query/codemodel-v2`, configure Release/Ninja, Qt, `PS2N_PARALLEL_GS=ON`, compile `ps2n-release-checks` e execute `python scripts/package-desktop.py --build out/build --platform <os-arch> --output <pasta-nova> --archive <arquivo.zip|arquivo.tar.gz>`. O probe sem conteúdo fornece o contrato de headers/defines/bibliotecas; o SDK reutiliza as funções EE/IOP/VU existentes. Fontes, avisos e manifestos acompanham o pacote. `verify-package.py` verifica arquivos, arquitetura e links confinados; o manifesto não é assinatura digital.
 
-Estado: a falha Linux x64 do VU1 foi corrigida no patch SDK 0231 e passou no GCC. A nova matriz de pacotes permanece em validação; não tratar build ou probe sem conteúdo como gameplay. A validação anterior exclusiva Windows x64 está registrada em NEXT-TASK.
+Os resultados e limites da candidata atual estão registrados em [NEXT-TASK](NEXT-TASK.md#atual--alpha-nativa-e-ci-de-release-em-seis-plataformas-07122026).
 
 ## Histórico anterior à integração atual
 
