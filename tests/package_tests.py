@@ -68,6 +68,17 @@ class PackageIntegrity(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.verify_artifacts(artifacts, 'test')
 
+    def test_native_link_escapes_preserve_frameworks_and_whole_archives(self):
+        words = ['-Xlinker', '-force_load', '-Xlinker', '/pasta portátil/libspu2.a',
+                 '-framework', 'CoreFoundation', '-Xlinker', '-framework', '-Xlinker', 'Cocoa',
+                 '/WHOLEARCHIVE:"C:/pasta portátil/spu2.lib"', '-Wl,--whole-archive']
+        self.assertEqual(list(package.link_items(words)), [
+            ('/pasta portátil/libspu2.a', True), ('-framework CoreFoundation', False),
+            ('-framework Cocoa', False), ('C:/pasta portátil/spu2.lib', True), ('-Wl,--whole-archive', False)])
+        for words in [['-force_load'], ['-Xlinker'], ['-framework', '-Xlinker']]:
+            with self.assertRaises(ValueError):
+                list(package.link_items(words))
+
     def test_old_and_new_cmake_architecture_format(self):
         for architecture in ['x64', '"x64"']:
             contract = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n'

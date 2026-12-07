@@ -32,7 +32,8 @@ for module in ['qtbase', 'qtdeclarative', 'qtsvg', 'qtimageformats']:
     with archive.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha1').hexdigest() != expected.lower():
             raise ValueError('Qt SDK hash mismatch: ' + name)
-    subprocess.run(['7zz', 'x', '-y', '-bd', '-xr!*.dSYM', '-o' + str(prefix), str(archive)], check=True, stdout=subprocess.DEVNULL)
+    # The launcher persists JSON and does not use Qt SQL drivers or their external databases.
+    subprocess.run(['7zz', 'x', '-y', '-bd', '-xr!*.dSYM', '-xr!sqldrivers', '-o' + str(prefix), str(archive)], check=True, stdout=subprocess.DEVNULL)
     print('Verified and installed ' + module, flush=True)
 
 configs = list(prefix.rglob('Qt6Config.cmake'))

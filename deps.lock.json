@@ -3206,7 +3206,7 @@
       "files": 871,
       "directory": "external/parallel-gs/Granite",
       "archive": "out/dependencies/graphics-granite.tar.gz",
-      "tree_sha256": "6d6955a55ff10b72b5cec3adcd9d82d1d575dc941baae0a65ce2ce582a8af865",
+      "tree_sha256": "61318a95681a5c195304011fbc74ccf1c3b51dd4b7fa7d3844dbeeb54fe7e9b7",
       "excluded_directories": [
         "third_party/volk",
         "third_party/khronos/vulkan-headers",
@@ -3214,7 +3214,7 @@
       ],
       "patch": {
         "file": "patches/granite/0002-native-platform-ports.patch",
-        "sha256": "fc0dc45aaa17871b52eb3ca93bcba12b76cfdb8c5a9db860190048a54225ca21",
+        "sha256": "d5762ee0b4a86eef1e7137c58cbe59376a25e8f9ec4e415e5c6a41c5d86832f6",
         "base_tree_sha256": "dd669ae7a14a3b7b0fd3d41679bf29f0529506a974d5dc6535c4aa91a2c73393"
       }
     },

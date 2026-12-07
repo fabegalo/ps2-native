@@ -95,6 +95,33 @@ def is_msvc_arch(contract, architecture):
                                    ('CMAKE_CXX_COMPILER_ARCHITECTURE_ID', architecture)])
 
 
+def link_items(words):
+    tokens = iter(words)
+    def take():
+        word = next(tokens).strip().strip('"')
+        if word == '-Xlinker':
+            try:
+                return next(tokens).strip().strip('"')
+            except StopIteration:
+                raise ValueError('Incomplete native link escape: -Xlinker') from None
+        return word
+    while True:
+        try:
+            word = take()
+        except StopIteration:
+            return
+        if word in {'-framework', '-force_load'}:
+            try:
+                argument = take()
+            except StopIteration:
+                raise ValueError('Incomplete native link option: ' + word) from None
+            yield ('-framework ' + argument, False) if word == '-framework' else (argument, True)
+        elif word.startswith('/WHOLEARCHIVE:'):
+            yield word[len('/WHOLEARCHIVE:'):].strip('"'), True
+        else:
+            yield word, False
+
+
 def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     sdk = destination / 'sdk'
     probe = target_model(build, 'ps2n-sdk-probe')
@@ -144,17 +171,10 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     content = None
     fragments = [word for fragment in probe['link']['commandFragments'] if fragment['role'] == 'libraries'
                  for word in shlex.split(fragment['fragment'], posix=not target_platform.startswith('windows-'))]
-    index = 0
-    while index < len(fragments):
-        name = fragments[index].strip().strip('"')
-        index += 1
-        if name == '-framework':
-            libraries.append('-framework ' + fragments[index])
-            index += 1
+    for name, whole in link_items(fragments):
+        if name.startswith('-framework '):
+            libraries.append(name)
             continue
-        whole = name.startswith('/WHOLEARCHIVE:')
-        if whole:
-            name = name[len('/WHOLEARCHIVE:'):].strip('"')
         source = Path(name)
         if not source.is_absolute():
             source = build / source

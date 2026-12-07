@@ -3,9 +3,13 @@
 #ifdef PS2N_TEST_SCALAR_MUGLM
 #include "simd_headers.hpp"
 #undef __SSE__
+#undef __SSE3__
+#undef __SSE4_1__
+#undef __AVX__
 #undef __ARM_NEON
 #include "../external/parallel-gs/Granite/math/muglm/muglm.cpp"
 #endif
+#include "simd.hpp"
 #include <iostream>
 
 int main() {
@@ -18,6 +22,22 @@ int main() {
                 std::cerr << "Affine conversion changed a matrix element\n";
                 return 1;
             }
+    const Granite::vec4 planes[] = {{1, 0, 0, 1}, {-1, 0, 0, 1}, {0, 1, 0, 1},
+                                    {0, -1, 0, 1}, {0, 0, 1, 1}, {0, 0, -1, 1}};
+    for (int axis = -1; axis < 3; ++axis)
+        for (int side : {-1, 1}) {
+            Granite::vec3 lo(-0.5f), hi(0.5f);
+            if (axis >= 0) {
+                lo[axis] = side > 0 ? 2.0f : -3.0f;
+                hi[axis] = side > 0 ? 3.0f : -2.0f;
+            }
+            if (Granite::SIMD::frustum_cull(Granite::AABB(lo, hi), planes) != (axis < 0)) {
+                std::cerr << "Frustum visibility differs from the six clipping planes\n";
+                return 1;
+            }
+        }
+    if (!Granite::SIMD::frustum_cull(Granite::AABB(Granite::vec3(1), Granite::vec3(2)), planes))
+        return 1;
 #ifdef __APPLE__
     const auto start = Util::get_current_time_nsecs();
     if (start <= 0) return 1;

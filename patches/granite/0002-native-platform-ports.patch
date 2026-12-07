@@ -61,3 +61,23 @@ diff --git a/math/muglm/muglm.cpp b/math/muglm/muglm.cpp
  #endif
  }
  
+diff --git a/math/simd.hpp b/math/simd.hpp
+--- a/math/simd.hpp
++++ b/math/simd.hpp
+@@ -100,7 +100,15 @@
+ 	return vget_lane_f32(merged_half, 0) >= 0.0f;
+ #endif
+ #else
+-#error "Implement me."
++	for (unsigned i = 0; i < 6; i++)
++	{
++		vec4 corner;
++		for (unsigned axis = 0; axis < 4; axis++)
++			corner[axis] = planes[i][axis] > 0.0f ? aabb.get_maximum4()[axis] : aabb.get_minimum4()[axis];
++		if (dot(planes[i], corner) < 0.0f)
++			return false;
++	}
++	return true;
+ #endif
+ }
+ 
