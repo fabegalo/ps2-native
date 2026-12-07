@@ -13,6 +13,7 @@
 #include "ps2_iop_host.h"
 #include "ps2_transfer_state.h"
 #include "Kernel/Stubs/Pad.h"
+#include "Kernel/Stubs/CD.h"
 #include "../src/host/pad_test_input.h"
 
 #include <iostream>
@@ -1284,6 +1285,7 @@ static void sif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* run
 
 static unsigned apiRpcCallbacks = 0;
 static int apiRpcWakeSemaphore = 0;
+static uint32_t apiRpcCompletionToken = 46;
 static void api_rpc_callback(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
     require(getRegU32(context,4)==0x4242 && getRegU32(context,28)==0x1234 && getRegU32(context,29)!=0,
             "Pending IOP RPC callback lost its argument, GP or stack");
@@ -1304,11 +1306,27 @@ static void api_rpc_resumed_main(uint8_t*, R5900Context* context, PS2Runtime* ru
     api_rpc_main(nullptr,context,runtime);
 }
 static void api_rpc_complete_worker(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
-    const uint32_t packet[16]={64,0,0x80000008,0,46,0,0,0x6800,0x8000000a};
+    const uint32_t packet[16]={64,0,0x80000008,0,apiRpcCompletionToken,0,0,0x6800,0x8000000a};
     require(ps2_syscalls::completeIopApiRpc(ram,runtime,packet,sizeof packet),"Worker RPC completion failed");
     context->pc=0x4004;
 }
 static void api_rpc_worker_exit(uint8_t*,R5900Context* context,PS2Runtime*) { context->pc=0; }
+static void api_cd_sync_main(uint8_t* ram,R5900Context* context,PS2Runtime* runtime) {
+    context->pc=0x2004; SET_GPR_U32(context,4,0);
+    ps2_stubs::sceCdSync(ram,context,runtime);
+}
+static void api_cd_sync_resumed(uint8_t* ram,R5900Context* context,PS2Runtime* runtime) {
+    require(static_cast<int32_t>(getRegU32(context,2))==0,"Blocking sceCdSync did not return completed");
+    api_rpc_resumed_main(ram,context,runtime);
+}
+static void api_cd_sync_cancel(uint8_t*,R5900Context* context,PS2Runtime* runtime) {
+    ps2_syscalls::cancelIopApiRpc(runtime); context->pc=0;
+}
+static void api_cd_sync_cancelled(uint8_t*,R5900Context* context,PS2Runtime* runtime) {
+    require(static_cast<int32_t>(getRegU32(context,2))==KE_WAIT_DELETE && runtime->memory().transferState()->pendingApiRpc.empty(),
+            "IOP cancellation left CdSync blocked or reported successful data delivery");
+    runtime->requestStop(); context->pc=0;
+}
 static void pending_iop_rpc_completion_test() {
     auto runtime=std::make_unique<PS2Runtime>();
     require(runtime->memory().initialize(), "Pending RPC RAM initialization");
@@ -1321,7 +1339,7 @@ static void pending_iop_rpc_completion_test() {
         scheduler.setFunctionOverride(0x2000,api_rpc_main);
         scheduler.setFunctionOverride(0x3000,api_rpc_callback);
         PS2Memory::TransferState::PendingApiRpc call{};
-        call.token=token; call.gp=0x1234; call.endFunction=0x3000; call.endParameter=0x4242;
+        call.token=token; call.sid=0x80000595; call.gp=0x1234; call.endFunction=0x3000; call.endParameter=0x4242;
         runtime->memory().transferState()->pendingApiRpc[client]=call;
         std::lock_guard lock(g_rpc_mutex); g_rpc_clients[client].busy=true;
     };
@@ -1331,6 +1349,15 @@ static void pending_iop_rpc_completion_test() {
         return ps2_syscalls::completeIopApiRpc(ram,runtime.get(),packet,sizeof packet);
     };
     apiRpcCallbacks=0; prepare(42);
+    SET_GPR_U32(&context,4,1);
+    ps2_stubs::sceCdSync(ram,&context,runtime.get());
+    require(getRegU32(&context,2)==1,"sceCdSync reported completion before the pending disc read finished");
+    ps2_stubs::sceCdSyncS(ram,&context,runtime.get());
+    require(getRegU32(&context,2)==0,"SCMD synchronization waited for an unrelated NCMD");
+    runtime->memory().transferState()->pendingApiRpc.at(client).sid=0x80001300;
+    ps2_stubs::sceCdSync(ram,&context,runtime.get());
+    require(getRegU32(&context,2)==0,"Disc synchronization waited for pad RPC");
+    runtime->memory().transferState()->pendingApiRpc.at(client).sid=0x80000595;
     require(complete(42) && complete(42) && apiRpcCallbacks==0 && busy(),
             "RPC completion ran its callback early or cleared busy before it returned");
     scheduler.run();
@@ -1359,6 +1386,24 @@ static void pending_iop_rpc_completion_test() {
     scheduler.run();
     require(apiRpcCallbacks==3 && !busy(),"RPC wake completion failed");
     apiRpcWakeSemaphore=0;
+    prepare(47); apiRpcCompletionToken=47;
+    scheduler.setFunctionOverride(0x2000,api_cd_sync_main);
+    scheduler.setFunctionOverride(0x2004,api_cd_sync_resumed);
+    scheduler.setFunctionOverride(0x4000,api_rpc_complete_worker);
+    scheduler.setFunctionOverride(0x4004,api_rpc_worker_exit);
+    const int syncWorker=scheduler.createThread(worker);
+    require(syncWorker>0 && scheduler.startThread(syncWorker,0,context,false)==0,"CdSync worker creation failed");
+    scheduler.run();
+    require(apiRpcCallbacks==4 && !busy(),"CdSync resumed before the RPC callback completed");
+    prepare(48);
+    scheduler.setFunctionOverride(0x2000,api_cd_sync_main);
+    scheduler.setFunctionOverride(0x2004,api_cd_sync_cancelled);
+    scheduler.setFunctionOverride(0x4000,api_cd_sync_cancel);
+    const int cancelWorker=scheduler.createThread(worker);
+    require(cancelWorker>0 && scheduler.startThread(cancelWorker,0,context,false)==0,"CdSync cancellation worker creation failed");
+    scheduler.run();
+    require(apiRpcCallbacks==4 && !busy(),"IOP cancellation executed an aborted disc callback");
+    apiRpcCompletionToken=46;
     { std::lock_guard lock(g_rpc_mutex); g_rpc_clients.erase(client); }
 }
 

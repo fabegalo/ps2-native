@@ -3091,6 +3091,23 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "4fb94ea55e6268d564272f32983fa87eb0d5b9227e8251c4ef1c43d33be9930a",
           "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "9bb5236667cae6df6b29ec173b5717fbb103909e5d5c4587412eda748c5f26c5"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0228-synchronize-cdvd-api-rpc.patch",
+        "sha256": "ce038d46dc21f2916b0f552e496da640bb5f120c093adf43f81dfd89553cf260",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp": "20726e8e0f1bfa21728b831958e6868ab3052b1a5e593858551dd763a5a0b1b0",
+          "ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp": "326c1dbef2f6166f1d1cc221e2d1020fd33300a360d175944ec794bf4135b86e",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "ded54cc455244c3635e3080e0347ba3ad905e948e3721dcf7a049e3f5e716f33",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "4fb94ea55e6268d564272f32983fa87eb0d5b9227e8251c4ef1c43d33be9930a"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp": "d3529db3389ccc2533aead9a64b92336e9a7ea424b60670a1b6358a74e6f05d4",
+          "ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp": "c77bbb0e8f6a46c371f36a669802b19d67b6f667b7d6210d0b14c5daa779f8ef",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "76ad543ab10a5c5f223247451394cc9153a2479ae630356d96ea374e4330d13d",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "11153368d9f856ab22e827f090cc15d456adaabc80241425dafae0f8db65bcb3"
+        }
       }
     ]
   },

@@ -1,0 +1,111 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+@@ -164,13 +164,15 @@
+         if (found == pending.end() || found->second.token != token || found->second.completionQueued)
+             return true; // Reset, a reused client, or an already accepted completion.
+         const auto call = found->second;
+-        const auto finish = [runtime, client, token] {
++        const auto finish = [runtime, client, token, sid = call.sid] {
+             auto& calls = runtime->memory().transferState()->pendingApiRpc;
+             const auto active = calls.find(client);
+             if (active == calls.end() || active->second.token != token) return;
+             { std::lock_guard lock(g_rpc_mutex);
+               if (const auto state = g_rpc_clients.find(client); state != g_rpc_clients.end()) state->second.busy = false; }
+             calls.erase(active);
++            if (!runtime->memory().transferState()->hasPendingApiRpc(sid))
++                runtime->eeScheduler().completeExternalWait(kCdvdRpcWaitType, sid, KE_OK);
+         };
+         if (!call.endFunction) {
+             (void)signalRpcCompletionSema(runtime, call.semaphore);
+@@ -204,6 +206,8 @@
+             if (const auto state = g_rpc_clients.find(client); state != g_rpc_clients.end()) state->second.busy = false;
+         }
+         pending.clear();
++        for (const uint32_t sid : {0x80000595u, 0x80000593u})
++            runtime->eeScheduler().completeExternalWait(kCdvdRpcWaitType, sid, KE_WAIT_DELETE);
+     }
+ 
+     void SifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+@@ -1,5 +1,6 @@
+ #include "Common.h"
+ #include "CD.h"
++#include "../../ps2_transfer_state.h"
+ #include "MPEG.h"
+ #include "runtime/ee_scheduler.h"
+ #include "runtime/host_devices.h"
+@@ -8,6 +9,13 @@
+ {
+     namespace
+     {
++        void syncCdvdRpc(R5900Context* ctx, PS2Runtime* runtime, uint32_t sid) {
++            const bool busy = runtime && runtime->memory().transferState()->hasPendingApiRpc(sid);
++            if (busy && getRegU32(ctx, 4) == 0u)
++                runtime->eeScheduler().waitExternal(EeWaitReason::External, kCdvdRpcWaitType, sid);
++            setReturnS32(ctx, busy ? 1 : 0);
++        }
++
+         constexpr uint32_t kCdStreamBlocking = 1u;
+         constexpr uint32_t kDvdSectorsPerSecondX1 = 675u;
+         constexpr uint32_t kDvdSectorsPerSecondX4 = kDvdSectorsPerSecondX1 * 4u;
+@@ -326,7 +334,7 @@
+ 
+     void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        setReturnS32(ctx, 0); // 0 = completed/not busy
++        syncCdvdRpc(ctx, runtime, 0x80000595u);
+     }
+ 
+     void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -1032,7 +1040,7 @@
+ 
+     void sceCdSyncS(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        setReturnS32(ctx, 0);
++        syncCdvdRpc(ctx, runtime, 0x80000593u);
+     }
+ 
+     void sceCdTrayReq(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -19,16 +19,23 @@
+     GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
+     struct PendingApiRpc {
+         uint64_t token = 0;
+-        uint32_t gp = 0, endFunction = 0, endParameter = 0, semaphore = 0;
++        uint32_t sid = 0, gp = 0, endFunction = 0, endParameter = 0, semaphore = 0;
+         bool completionQueued = false;
+     };
+     std::unordered_map<uint32_t, PendingApiRpc> pendingApiRpc;
++    bool hasPendingApiRpc(uint32_t sid) const {
++        for (const auto& [client, call] : pendingApiRpc)
++            if (call.sid == sid) return true;
++        return false;
++    }
+     bool eeSifInitialized = false;
+     uint32_t mode = 0;
+     bool consumerActive = false;
+     bool tagLoaded = false;
+     bool endTag = false;
+ };
++
++inline constexpr uint32_t kCdvdRpcWaitType = 0x43445644u;
+ 
+ // Both dispatch policies are suppressed while the IOP owns an unfinished API call.
+ inline bool ps2IopApiRpcPending(const ps2x::iop::RpcResult& result) {
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -738,7 +738,7 @@
+     const auto result = m_iopSubsystem->handleRpc(request);
+     if (ps2IopApiRpcPending(result)) {
+         PS2Memory::TransferState::PendingApiRpc call{};
+-        call.token = request.callToken;
++        call.token = request.callToken; call.sid = request.sid;
+         call.gp = ctx ? getRegU32(ctx, 28) : 0u;
+         call.endFunction = request.endFunction; call.endParameter = request.endParameter;
+         pending.emplace(request.clientAddress, call);
