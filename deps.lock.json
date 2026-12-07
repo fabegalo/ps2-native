@@ -3108,6 +3108,19 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "76ad543ab10a5c5f223247451394cc9153a2479ae630356d96ea374e4330d13d",
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "11153368d9f856ab22e827f090cc15d456adaabc80241425dafae0f8db65bcb3"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0229-fix-cross-platform-builds.patch",
+        "sha256": "cb20c62f5ad8060748837efefe1f79188f70175f701f5bddba5c1bac15506cac",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "281ad225b7fb656c2adf920f87d8dd4d8c15ab86259b8105336fa0ec70b75bfa",
+          "ps2xRuntime/CMakeLists.txt": "28b663ccfd6e0bca2ddbe7827e2b43964505dc18211f48050708e351086cb6ea"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "b6f8d06fc344cbc193c687024064c20bf237923117cd3957c97131bb74ab359d",
+          "ps2xRuntime/CMakeLists.txt": "a53176c2a42ed02f089599d06233941ed7d40bcbe56183f3fc58871356dba5d6"
+        }
       }
     ]
   },

@@ -152,7 +152,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build launcher and its tools
-        run: cmake --build out/build --config Release --parallel 2 --target ps2-native ps2n-launcher-fixtures
+        run: cmake --build out/build --config Release --parallel 2 --target ps2-native ps2n-launcher-fixtures ps2n-cover-tests
 
       - name: Test launcher core and UI
         run: ctest --test-dir out/build -C Release -R "^launcher-" --output-on-failure
