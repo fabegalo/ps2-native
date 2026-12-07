@@ -16,15 +16,15 @@
 
 > **Experimental, but already running commercial games.** God of War, Shadow of the Colossus and Super Bust-A-Move boot from the user's own disc, are recompiled ahead of time and run natively with picture, sound and controller input. Compatibility is still narrow and speed varies by scene. The first release is an experimental alpha; passing CI does not prove gameplay on every platform.
 
-## Native alpha 0.1.0-alpha.1
+## Native alpha 0.1.0-alpha.2
 
-[Download the first alpha](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.1). Choose the archive for your operating system and CPU in Assets; each package has a SHA-256 checksum.
+[Download the alpha](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.2). Choose the archive for your operating system and CPU in Assets; each package has a SHA-256 checksum.
 
-CI prepares `0.1.0-alpha.1` for Windows, Linux and macOS on x64 and ARM64, using the same launcher, PS2Recomp tools and precompiled runtime SDK. Windows packages include CMake, Ninja and Python; install **Visual Studio Build Tools, native MSVC at the SDK minimum version, and the Windows SDK**. Linux/macOS use native CMake, Ninja, Python 3, pkg-config, a C++20 compiler and FFmpeg development packages; required ABIs are recorded in `sdk/ps2n-sdk.json`. See [Launcher](docs/LAUNCHER.md) for dependencies and archive formats. Use your own authorized BIOS and disc images; none are included. A Vulkan-capable GPU and its driver are required for Fidelity mode; the hardware validation is Windows 11 x64 / RTX 4070.
+CI prepares `0.1.0-alpha.2` for Windows, Linux and macOS on x64 and ARM64, using the same launcher, PS2Recomp tools and precompiled runtime SDK. Windows packages include CMake, Ninja and Python. Linux/macOS use native CMake, Ninja, Python 3, pkg-config, a C++20 compiler and FFmpeg development packages; required ABIs are recorded in `sdk/ps2n-sdk.json`. See [Launcher](docs/LAUNCHER.md) for dependencies and archive formats. Use your own authorized BIOS and disc images; none are included. A Vulkan-capable GPU and its driver are required for Fidelity mode; the hardware validation is Windows 11 x64 / RTX 4070.
 
 Extract the entire package. On Linux use `./ps2n --check-setup` and `./ps2-native`; on macOS use `ps2-native.app/Contents/MacOS/ps2n --check-setup` and open the app. On Windows open `ps2-native.exe`. Import a BIOS and disc, select the matching console profile, and use Play or the console actions. The first preparation compiles the original software and may take several minutes and multiple GiB. Verify its files with `tools\python\python.exe verify-package.py .`.
 
-New Windows candidates from `main` check prerequisites in the launcher. If components are missing, choose **Configure and continue** to download the verified official Microsoft installer with MSVC and Windows SDK selected. Microsoft handles administrator approval and license terms; preparation resumes only after a successful check. The published `v0.1.0-alpha.1` still requires manual installation.
+Windows packages check prerequisites in the launcher. If components are missing, choose **Configure and continue** to download the verified official Microsoft installer with MSVC and Windows SDK selected. Microsoft handles administrator approval and license terms; preparation resumes only after a successful check. Complete installation on a clean Windows system has not yet been validated.
 
 The default data root is `%LOCALAPPDATA%/ps2-native` on Windows, `$XDG_DATA_HOME/ps2-native` (or `~/.local/share/ps2-native`) on Linux and `~/Library/Application Support/ps2-native` on macOS. Prepared content uses `native/`; cards and NVM use `console/`. `PS2N_DATA_DIR` selects an explicit shared data root. The launcher's `--data-dir` changes its library/settings, not the console's persistent storage. Never delete the console directory to clear a build cache.
 

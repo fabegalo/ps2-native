@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(ps2-native VERSION 0.1.0 LANGUAGES C CXX)
-set(PS2N_VERSION_LABEL "${PROJECT_VERSION}-alpha.1")
+set(PS2N_VERSION_LABEL "${PROJECT_VERSION}-alpha.2")
 if(APPLE)
     enable_language(OBJC)  # GLFW (raylib) and SDL3 CoreAudio, before any subdirectory
 endif()

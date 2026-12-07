@@ -531,7 +531,7 @@ def main():
     source_archive(output / 'sources.zip', build)
     if host_os == 'macos':
         run(['codesign', '--force', '--deep', '--sign', '-', output / 'ps2-native.app'])
-    manifest = {'format': 1, 'version': '0.1.0-alpha.1', 'platform': target_platform,
+    manifest = {'format': 1, 'version': '0.1.0-alpha.2', 'platform': target_platform,
                 'source_commit': run(['git', 'rev-parse', 'HEAD'], cwd=ROOT).strip(),
                 'published': False,
                 'files': {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()},
