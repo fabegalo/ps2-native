@@ -35,6 +35,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: launcher-${{ inputs.windows_alpha && 'alpha' || 'ui' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   launcher:
     name: ${{ matrix.name }}

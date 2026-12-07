@@ -373,7 +373,7 @@ def main():
     for directory in [output, tools, tools / 'cmake/bin']:
         for dll in crt.glob('*.dll'):
             copy(dll, directory / dll.name)
-    run([qt / 'bin/windeployqt.exe', '--release', '--no-translations', '--qmldir', ROOT / 'launcher/qml',
+    run([qt / 'bin/windeployqt.exe', '--release', '--no-translations', '--no-compiler-runtime', '--qmldir', ROOT / 'launcher/qml',
          '--dir', output, output / 'ps2-native.exe'])
     search = [output, binaries, qt / 'bin', build / 'ThirdParty/ffmpeg-prefix/src/ffmpeg_external/bin']
     deploy_dependencies([output / 'ps2n.exe', binaries / 'ps2n-sdk-probe.exe'], search, output, compiler.with_name('dumpbin.exe'))

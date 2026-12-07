@@ -25,7 +25,7 @@ for line in result.decode('utf-16-le').splitlines():
         env[name.upper()] = value
 cmake = package / 'tools/cmake/bin/cmake.exe'
 build = data / 'native/build'
-subprocess.run([str(cmake), '-S', str(package / 'sdk'), '-B', str(build), '-G', 'Ninja',
+subprocess.run([str(cmake), '--fresh', '-S', str(package / 'sdk'), '-B', str(build), '-G', 'Ninja',
                 '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON',
                 '-DCMAKE_MAKE_PROGRAM=' + str(package / 'tools/ninja.exe'),
                 '-DPython3_EXECUTABLE=' + str(package / 'tools/python/python.exe')], env=env, check=True, timeout=600)
