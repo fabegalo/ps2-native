@@ -3132,6 +3132,17 @@
         "files": {
           "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "be33991df7024ac439a1c6c5e33e3642bffc2300e82f35fcd24e2e04bbd55e81"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0231-stabilize-vu-multiply-operand-order.patch",
+        "sha256": "3230c4adb60c3cb63a5c310958a66cfe0cbf9ed1917ef576f957ccbbe98bfb7d",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp": "3c5ad1b0771a110d05f8785a809e719e6f6fda61015f92d845a00e0c0d8632b7"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp": "e51ea0b023a99ee32d429cc4657e31140faddbf18fad7c27b7c2c0b96769c033"
+        }
       }
     ]
   },

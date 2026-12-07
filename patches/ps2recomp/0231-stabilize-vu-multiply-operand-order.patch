@@ -1,0 +1,19 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
+--- a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
+@@ -653,7 +653,15 @@
+ 
+ static __fi float _vuOpMUL(u32 fs, u32 ft)
+ {
++#if defined(__GNUC__) && defined(__x86_64__)
++	// Keep NaN operand priority identical in the interpreter and inlined AOT copies.
++	float left = vuDouble(fs);
++	const float right = vuDouble(ft);
++	__asm__("mulss %1, %0" : "+x"(left) : "x"(right));
++	return left;
++#else
+ 	return vuDouble(fs) * vuDouble(ft);
++#endif
+ }
+ 
+ static __fi void _vuMUL(VURegs* VU)
