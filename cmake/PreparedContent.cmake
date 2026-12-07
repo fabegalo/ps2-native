@@ -26,4 +26,3 @@ foreach(_generated IN LISTS _ps2n_ee_modules)
     get_filename_component(_identity "${_module}" NAME)
     ps2x_add_ee_aot_module(ps2n-ee-${_identity} "${_generated}")
 endforeach()
-

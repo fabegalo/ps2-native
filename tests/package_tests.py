@@ -6,6 +6,8 @@ import tempfile
 import struct
 import unittest
 import zipfile
+import subprocess
+import sys
 
 spec = importlib.util.spec_from_file_location('verify_package', Path(__file__).parents[1] / 'scripts/verify-package.py')
 verify = importlib.util.module_from_spec(spec)
@@ -16,6 +18,15 @@ package_spec.loader.exec_module(package)
 
 
 class PackageIntegrity(unittest.TestCase):
+    def test_msvc_response_preserves_unicode_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            response = Path(directory) / 'link.rsp'
+            text = '"C:/pasta portátil/sdk/lib/runtime.lib"\n'
+            response.write_bytes(text.encode('utf-8'))
+            helper = Path(__file__).parents[1] / 'scripts/msvc-link.py'
+            check = 'import pathlib,sys; assert pathlib.Path(sys.argv[1][1:]).read_text(encoding="utf-16") == sys.argv[2]'
+            subprocess.run([sys.executable, str(helper), sys.executable, '-c', check, '@' + str(response), text], check=True)
+
     def test_zip_and_checksum_preserve_unicode_and_existing_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
