@@ -84,7 +84,7 @@ jobs:
         run: |
           python3 scripts/verify-ci-artifacts.py --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --version 0.1.0-alpha.2 --assets out/release
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$GITHUB_REF_NAME" out/release/* --draft --prerelease --verify-tag --title "ps2-native $GITHUB_REF_NAME" --generate-notes
+          gh release create "$GITHUB_REF_NAME" out/release/*.zip out/release/*.tar.gz --draft --prerelease --verify-tag --title "ps2-native $GITHUB_REF_NAME" --generate-notes
           python3 scripts/verify-ci-artifacts.py --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --version 0.1.0-alpha.2 --assets out/release --release-tag "$GITHUB_REF_NAME"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           gh release edit "$GITHUB_REF_NAME" --draft=false

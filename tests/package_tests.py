@@ -130,8 +130,12 @@ class PackageIntegrity(unittest.TestCase):
                 (root / (name + '.sha256')).write_text(hashlib.sha256(b'public fixture').hexdigest() + '  ' + name + '\n', encoding='ascii')
             names = gate.verify_assets(root, 'test')
             remote = [dict(name=name, size=(root / name).stat().st_size,
-                           digest='sha256:' + hashlib.sha256((root / name).read_bytes()).hexdigest()) for name in names]
+                           digest='sha256:' + hashlib.sha256((root / name).read_bytes()).hexdigest())
+                      for name in names if not name.endswith('.sha256')]
             self.assertEqual(gate.verify_assets(root, 'test', remote), names)
+            self.assertEqual(len(remote), 6)
+            with self.assertRaises(ValueError):
+                gate.verify_assets(root, 'test', remote + [dict(name=remote[0]['name'] + '.sha256')])
             with self.assertRaises(ValueError):
                 gate.verify_assets(root, 'test', remote[:-1])
             remote[0]['digest'] = 'sha256:' + '0' * 64

@@ -39,7 +39,7 @@ def verify_assets(directory, version, remote=None):
         if files[name]['size'] <= 0 or (directory / (name + '.sha256')).read_text(encoding='ascii') != files[name]['digest'][7:] + '  ' + name + '\n':
             raise ValueError('Release archive checksum mismatch: ' + name)
     if remote is not None:
-        if len(remote) != len(expected) or {item['name'] for item in remote} != expected:
+        if len(remote) != len(archives) or {item['name'] for item in remote} != archives:
             raise ValueError('Uploaded release asset set differs from the verified packages')
         for item in remote:
             if item['size'] != files[item['name']]['size'] or item.get('digest') != files[item['name']]['digest']:

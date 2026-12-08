@@ -18,7 +18,7 @@
 
 ## Native alpha 0.1.0-alpha.2
 
-[Download the alpha](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.2). Choose the archive for your operating system and CPU in Assets; each package has a SHA-256 checksum.
+[Download the alpha](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.2). Choose the archive for your operating system and CPU in Assets.
 
 CI prepares `0.1.0-alpha.2` for Windows, Linux and macOS on x64 and ARM64, using the same launcher, PS2Recomp tools and precompiled runtime SDK. Windows packages include CMake, Ninja and Python. Linux/macOS use native CMake, Ninja, Python 3, pkg-config, a C++20 compiler and FFmpeg development packages; required ABIs are recorded in `sdk/ps2n-sdk.json`. See [Launcher](docs/LAUNCHER.md) for dependencies and archive formats. Use your own authorized BIOS and disc images; none are included. A Vulkan-capable GPU and its driver are required for Fidelity mode; the hardware validation is Windows 11 x64 / RTX 4070.
 
