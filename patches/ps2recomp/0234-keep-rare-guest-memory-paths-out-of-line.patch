@@ -1,0 +1,175 @@
+Keep rare guest memory paths out of line
+
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -381,6 +381,28 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
+ // Fast path: Direct RDRAM access (masked).
+ // Slow path: Full runtime->Load/Store
+ 
++#ifndef PS2_NOINLINE
++#if defined(_MSC_VER)
++#define PS2_NOINLINE __declspec(noinline)
++#else
++#define PS2_NOINLINE __attribute__((noinline))
++#endif
++#endif
++
++// Rare paths stay out of line. Generated functions inline every guest access, and the optimizer's time
++// grows faster than function size: inlining them took roughly half of the backend time of each unit.
++PS2_NOINLINE inline void Ps2WrappedCopyFromRam(const uint8_t *rdram, uint32_t offset, uint8_t *out, uint32_t bytes)
++{
++    for (uint32_t i = 0; i < bytes; ++i)
++        out[i] = rdram[(offset + i) & PS2_RAM_MASK];
++}
++
++PS2_NOINLINE inline void Ps2WrappedCopyToRam(uint8_t *rdram, uint32_t offset, const uint8_t *in, uint32_t bytes)
++{
++    for (uint32_t i = 0; i < bytes; ++i)
++        rdram[(offset + i) & PS2_RAM_MASK] = in[i];
++}
++
+ static PS2_FORCEINLINE bool Ps2FastRangeIsContiguous(uint32_t offset, uint32_t bytes)
+ {
+     return offset <= (PS2_RAM_SIZE - bytes);
+@@ -397,10 +419,7 @@ static PS2_FORCEINLINE uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t add
+     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
+     {
+         uint8_t wrapped[sizeof(uint16_t)];
+-        for (uint32_t i = 0; i < sizeof(uint16_t); ++i)
+-        {
+-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+-        }
++        Ps2WrappedCopyFromRam(rdram, offset, wrapped, sizeof(uint16_t));
+         uint16_t value;
+         std::memcpy(&value, wrapped, sizeof(value));
+         return value;
+@@ -417,10 +436,7 @@ static PS2_FORCEINLINE uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t add
+     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
+     {
+         uint8_t wrapped[sizeof(uint32_t)];
+-        for (uint32_t i = 0; i < sizeof(uint32_t); ++i)
+-        {
+-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+-        }
++        Ps2WrappedCopyFromRam(rdram, offset, wrapped, sizeof(uint32_t));
+         uint32_t value;
+         std::memcpy(&value, wrapped, sizeof(value));
+         return value;
+@@ -437,10 +453,7 @@ static PS2_FORCEINLINE uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t add
+     if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
+     {
+         uint8_t wrapped[sizeof(uint64_t)];
+-        for (uint32_t i = 0; i < sizeof(uint64_t); ++i)
+-        {
+-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+-        }
++        Ps2WrappedCopyFromRam(rdram, offset, wrapped, sizeof(uint64_t));
+         uint64_t value;
+         std::memcpy(&value, wrapped, sizeof(value));
+         return value;
+@@ -457,10 +470,7 @@ static PS2_FORCEINLINE __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t add
+     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
+     {
+         alignas(16) uint8_t wrapped[sizeof(__m128i)];
+-        for (uint32_t i = 0; i < sizeof(__m128i); ++i)
+-        {
+-            wrapped[i] = rdram[(offset + i) & PS2_RAM_MASK];
+-        }
++        Ps2WrappedCopyFromRam(rdram, offset, wrapped, sizeof(__m128i));
+         __m128i value;
+         std::memcpy(&value, wrapped, sizeof(value));
+         return value;
+@@ -483,10 +493,7 @@ static PS2_FORCEINLINE void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16
+     {
+         uint8_t wrapped[sizeof(uint16_t)];
+         std::memcpy(wrapped, &value, sizeof(value));
+-        for (uint32_t i = 0; i < sizeof(uint16_t); ++i)
+-        {
+-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+-        }
++        Ps2WrappedCopyToRam(rdram, offset, wrapped, sizeof(uint16_t));
+         return;
+     }
+     std::memcpy(rdram + offset, &value, sizeof(value));
+@@ -499,10 +506,7 @@ static PS2_FORCEINLINE void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32
+     {
+         uint8_t wrapped[sizeof(uint32_t)];
+         std::memcpy(wrapped, &value, sizeof(value));
+-        for (uint32_t i = 0; i < sizeof(uint32_t); ++i)
+-        {
+-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+-        }
++        Ps2WrappedCopyToRam(rdram, offset, wrapped, sizeof(uint32_t));
+         return;
+     }
+     std::memcpy(rdram + offset, &value, sizeof(value));
+@@ -515,10 +519,7 @@ static PS2_FORCEINLINE void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64
+     {
+         uint8_t wrapped[sizeof(uint64_t)];
+         std::memcpy(wrapped, &value, sizeof(value));
+-        for (uint32_t i = 0; i < sizeof(uint64_t); ++i)
+-        {
+-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+-        }
++        Ps2WrappedCopyToRam(rdram, offset, wrapped, sizeof(uint64_t));
+         return;
+     }
+     std::memcpy(rdram + offset, &value, sizeof(value));
+@@ -531,10 +532,7 @@ static PS2_FORCEINLINE void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m12
+     {
+         alignas(16) uint8_t wrapped[sizeof(__m128i)];
+         std::memcpy(wrapped, &value, sizeof(value));
+-        for (uint32_t i = 0; i < sizeof(__m128i); ++i)
+-        {
+-            rdram[(offset + i) & PS2_RAM_MASK] = wrapped[i];
+-        }
++        Ps2WrappedCopyToRam(rdram, offset, wrapped, sizeof(__m128i));
+         return;
+     }
+     std::memcpy(rdram + offset, &value, sizeof(value));
+@@ -552,8 +550,42 @@ static PS2_FORCEINLINE void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m12
+ #define FAST_WRITE64(addr, val) Ps2FastWrite64(rdram, (uint32_t)(addr), (uint64_t)(val))
+ #define FAST_WRITE128(addr, val) Ps2FastWrite128(rdram, (uint32_t)(addr), (val))
+ 
+-// Guest loads/stores: RAM goes straight to rdram, everything else through the runtime.
+-#define PS2_GUEST_ACCESS(bits, type)                                                                       static PS2_FORCEINLINE type Ps2GuestRead##bits(uint8_t *rdram, R5900Context *ctx,                                                                      PS2Runtime *runtime, uint32_t addr)                     {                                                                                                          return PS2Runtime::isSpecialAddress(addr) ? runtime->Load##bits(rdram, ctx, addr)                                                                : Ps2FastRead##bits(rdram, addr);                        }                                                                                                      static PS2_FORCEINLINE void Ps2GuestWrite##bits(uint8_t *rdram, R5900Context *ctx,                                                                      PS2Runtime *runtime, uint32_t addr, type value)        {                                                                                                          if (PS2Runtime::isSpecialAddress(addr))                                                                    runtime->Store##bits(rdram, ctx, addr, value);                                                     else                                                                                                       Ps2FastWrite##bits(rdram, addr, value);                                                        }
++// Guest loads/stores: RAM and its uncached mirrors go straight to rdram, everything else through the runtime.
++static PS2_FORCEINLINE bool Ps2IsInlineRamAddress(uint32_t addr)
++{
++    return addr < PS2_IO_BASE || (addr - PS2_EE_UNCACHED_RAM_MIRROR_BASE) < PS2_EE_UNCACHED_RAM_MIRROR_SIZE;
++}
++
++#define PS2_GUEST_ACCESS(bits, type)                                                                           \
++    PS2_NOINLINE inline type Ps2GuestRead##bits##Slow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime,  \
++                                                      uint32_t addr)                                           \
++    {                                                                                                          \
++        return PS2Runtime::isSpecialAddress(addr) ? runtime->Load##bits(rdram, ctx, addr)                      \
++                                                  : Ps2FastRead##bits(rdram, addr);                            \
++    }                                                                                                          \
++    static PS2_FORCEINLINE type Ps2GuestRead##bits(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime,     \
++                                                   uint32_t addr)                                              \
++    {                                                                                                          \
++        if (Ps2IsInlineRamAddress(addr)) [[likely]]                                                            \
++            return Ps2FastRead##bits(rdram, addr);                                                             \
++        return Ps2GuestRead##bits##Slow(rdram, ctx, runtime, addr);                                            \
++    }                                                                                                          \
++    PS2_NOINLINE inline void Ps2GuestWrite##bits##Slow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, \
++                                                       uint32_t addr, type value)                              \
++    {                                                                                                          \
++        if (PS2Runtime::isSpecialAddress(addr))                                                                \
++            runtime->Store##bits(rdram, ctx, addr, value);                                                     \
++        else                                                                                                   \
++            Ps2FastWrite##bits(rdram, addr, value);                                                            \
++    }                                                                                                          \
++    static PS2_FORCEINLINE void Ps2GuestWrite##bits(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime,    \
++                                                    uint32_t addr, type value)                                 \
++    {                                                                                                          \
++        if (Ps2IsInlineRamAddress(addr)) [[likely]]                                                            \
++            Ps2FastWrite##bits(rdram, addr, value);                                                            \
++        else                                                                                                   \
++            Ps2GuestWrite##bits##Slow(rdram, ctx, runtime, addr, value);                                       \
++    }
+ PS2_GUEST_ACCESS(8, uint8_t)
+ PS2_GUEST_ACCESS(16, uint16_t)
+ PS2_GUEST_ACCESS(32, uint32_t)

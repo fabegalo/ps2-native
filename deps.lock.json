@@ -3167,6 +3167,17 @@
           "ps2xIOP/cmake/PS2IOPAot.cmake": "654ec269efa123ec2b2b410f52536adf6456902c2cc345986b311345b46ab9a3",
           "ps2xRuntime/cmake/PS2EEAot.cmake": "8fe8adde14c9718a317f03793e21f9dde35ef32b821543b963686f0cc3528c9b"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0234-keep-rare-guest-memory-paths-out-of-line.patch",
+        "sha256": "95648e678d77dc8c68264ba62e995dd1ec1fdfc9aabfde350e2c6277e433a7bf",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/include/ps2_runtime_macros.h": "e89057e92b5835e9dc1a9bc486965444b122191a9b69f3ea9999c8047020b36f"
+        },
+        "files": {
+          "ps2xRuntime/include/ps2_runtime_macros.h": "7b2aba29bc203ae36b3df86a20e04312fd0bd4d956bc068fcd585082d718da95"
+        }
       }
     ]
   },

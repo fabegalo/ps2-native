@@ -80,6 +80,24 @@ int main() {
         require(Ps2GuestRead8(ram, &runtime->cpu(), runtime.get(), 0x1f40200f) == 0x12 &&
             Ps2GuestRead8(ram, &runtime->cpu(), runtime.get(), 0xbf40200f) == 0x12,
             "Generated EE access bypassed the CDVD bus");
+        // Generated code reaches RAM and its uncached mirrors inline and every other address out of line;
+        // each route must land where the runtime's own classification sends it.
+        auto* cpu = &runtime->cpu();
+        Ps2GuestWrite32(ram, cpu, runtime.get(), 0x21f00000u, 0x11223344u);
+        require(Ps2GuestRead32(ram, cpu, runtime.get(), 0x01f00000u) == 0x11223344u &&
+            Ps2GuestRead32(ram, cpu, runtime.get(), 0x31f00000u) == 0x11223344u &&
+            Ps2GuestRead32(ram, cpu, runtime.get(), 0xa1f00000u) == 0x11223344u, "RAM mirrors reached different memory");
+        uint32_t below;
+        std::memcpy(&below, ram + 0x10, 4);
+        Ps2GuestWrite32(ram, cpu, runtime.get(), 0x70000010u, ~below);
+        require(Ps2GuestRead32(ram, cpu, runtime.get(), 0x70000010u) == ~below && std::memcmp(ram + 0x10, &below, 4) == 0,
+            "Scratchpad access reached RAM");
+        uint8_t edge[8];
+        std::memcpy(edge, ram + 0x1fffffc, 4); std::memcpy(edge + 4, ram, 4);
+        Ps2GuestWrite64(ram, cpu, runtime.get(), 0x21fffffcu, 0x0807060504030201ull);
+        require(ram[0x1ffffff] == 0x04 && ram[0] == 0x05 &&
+            Ps2GuestRead64(ram, cpu, runtime.get(), 0x01fffffcu) == 0x0807060504030201ull, "RAM-end access did not wrap");
+        std::memcpy(ram + 0x1fffffc, edge, 4); std::memcpy(ram, edge + 4, 4);
         std::memcpy(ram + 0x1e0000, "cdrom0:\\FAKE.ELF;1", 19);
         std::memcpy(ram + 0x1e0100, "argument", 9);
         const uint32_t pointer = 0x1e0100;
