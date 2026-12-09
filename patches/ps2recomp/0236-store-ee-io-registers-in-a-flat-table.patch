@@ -1,0 +1,130 @@
+Store EE I/O registers in a flat table
+
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 8847489..49a372d 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -6,6 +6,8 @@
+ #include <array>
+ #include <functional>
+ #include <vector>
++#include <stdexcept>
++#include <algorithm>
+ #include <unordered_map>
+ #include <atomic>
+ #include <iostream>
+@@ -269,6 +271,73 @@ struct JumpTable
+     std::vector<uint32_t> targets; // Jump targets
+ };
+ 
++// EE I/O register values. The 0x10000000-0x1000FFFF window is a flat table (a hash lookup per access was a
++// measurable share of the EE thread); other addresses written by direct callers keep a map. Same contract as the
++// unordered_map it replaces: operator[] creates a zero entry, count/find/at see only created entries.
++class Ps2IoRegisters
++{
++public:
++    Ps2IoRegisters() : m_values(kSlots, 0u), m_present(kSlots, 0u) {}
++
++    uint32_t &operator[](uint32_t address)
++    {
++        const uint32_t slot = (address - PS2_IO_BASE) >> 2;
++        if (slot < kSlots && !(address & 3u)) [[likely]]
++        {
++            if (!m_present[slot]) m_present[slot] = 1u;
++            return m_values[slot];
++        }
++        return m_other[address];
++    }
++    // Iterator subset the callers use: compare with end(), read or write ->second.
++    class iterator
++    {
++    public:
++        iterator(uint32_t *value = nullptr) : m_value(value) {}
++        struct Entry
++        {
++            uint32_t &second;
++            Entry *operator->() { return this; }
++        };
++        Entry operator->() const { return {*m_value}; }
++        bool operator==(const iterator &other) const { return m_value == other.m_value; }
++        bool operator!=(const iterator &other) const { return m_value != other.m_value; }
++
++    private:
++        uint32_t *m_value;
++    };
++
++    iterator find(uint32_t address) const
++    {
++        auto *self = const_cast<Ps2IoRegisters *>(this);
++        const uint32_t slot = (address - PS2_IO_BASE) >> 2;
++        if (slot < kSlots && !(address & 3u))
++            return m_present[slot] ? &self->m_values[slot] : nullptr;
++        const auto it = self->m_other.find(address);
++        return it == self->m_other.end() ? nullptr : &it->second;
++    }
++    iterator end() const { return {}; }
++    size_t count(uint32_t address) const { return find(address) != end() ? 1u : 0u; }
++    uint32_t &at(uint32_t address)
++    {
++        const iterator it = find(address);
++        if (it == end()) throw std::out_of_range("I/O register was never written");
++        return it->second;
++    }
++    void clear()
++    {
++        std::fill(m_values.begin(), m_values.end(), 0u);
++        std::fill(m_present.begin(), m_present.end(), uint8_t{0});
++        m_other.clear();
++    }
++
++private:
++    static constexpr uint32_t kSlots = PS2_IO_SIZE / 4u;
++    std::vector<uint32_t> m_values;
++    std::vector<uint8_t> m_present; // bytes, not bits: threads creating neighbouring registers never share a word
++    std::unordered_map<uint32_t, uint32_t> m_other;
++};
++
+ class PS2Memory
+ {
+ public:
+@@ -392,7 +461,7 @@ public:
+     std::atomic<uint64_t> m_vu0CodeGeneration{0};
+     std::atomic<uint64_t> m_vu1CodeGeneration{0};
+     // I/O registers
+-    std::unordered_map<uint32_t, uint32_t> m_ioRegisters;
++    Ps2IoRegisters m_ioRegisters;
+ 
+     // Registers
+     GSRegisters gs_regs;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 68d32ea..94c8f7b 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -249,7 +249,7 @@ namespace
+     __attribute__((noinline))
+ #endif
+     void refreshHotIoSlots(HotIoSlots &slots, const void *owner, uint64_t generation,
+-                           std::unordered_map<uint32_t, uint32_t> &registers)
++                           Ps2IoRegisters &registers)
+     {
+         slots.gifStat = &registers[0x10003020u];
+         slots.fromIpuChcr = &registers[0x1000B000u];
+@@ -259,7 +259,7 @@ namespace
+         slots.generation = generation;
+     }
+ 
+-    inline HotIoSlots &hotIoSlots(const void *owner, std::unordered_map<uint32_t, uint32_t> &registers)
++    inline HotIoSlots &hotIoSlots(const void *owner, Ps2IoRegisters &registers)
+     {
+         HotIoSlots &slots = t_hotIoSlots;
+         const uint64_t generation = g_ioMapGeneration.load(std::memory_order_acquire);
+@@ -787,9 +787,6 @@ bool PS2Memory::initialize(size_t ramSize, bool reuseConsoleStorage)
+ 
+         // Initialize I/O registers
+         m_ioRegisters.clear();
+-        // Aligned MMIO addresses collided in the hot GIF_STAT lookup during EE timer updates.
+-        m_ioRegisters.max_load_factor(0.25f);
+-        m_ioRegisters.reserve(256);
+         g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
+         // Hot slots exist up front so the checkpoint path never inserts; a zero value reads as before.
+         m_ioRegisters[0x10003020u] = 0u;

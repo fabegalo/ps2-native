@@ -3191,6 +3191,19 @@
           "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "a9e57dadd8640bd970632c6b4c63e7e60816a5de7fc9e4a67339a50100863210",
           "ps2xTest/src/code_generator_tests.cpp": "01d8be8a202fdd64de7ddc8d6b0c82435438005609841588c6896de579b16465"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0236-store-ee-io-registers-in-a-flat-table.patch",
+        "sha256": "10cb853167a7eb385e7c8da479eb2b7c8d8db110dc438621846e075e80dd3bf7",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_memory.h": "b64ccc7762726bb8dc4af94cf7735391eff64f289ac4b8604a0890202e26ba48",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "6dfb95ce630e59f297d0f901cdd42c811248cd97c7428d4925212a832f930d8c"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_memory.h": "71e13818b016f7add983ad7ee7ddf4cf437924cb5451edc2ff310872add9aa9e",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "65c4921b906edc4491e92ccc369796057d048a8ac08b326fd92fb8b97223fff8"
+        }
       }
     ]
   },

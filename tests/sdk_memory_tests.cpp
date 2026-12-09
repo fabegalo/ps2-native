@@ -98,6 +98,26 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void io_register_table_test() {
+    Ps2IoRegisters registers;
+    require(registers.count(0x1000E000u) == 0 && registers.find(0x1000E000u) == registers.end(),
+            "Unwritten I/O register is visible");
+    require(registers[0x1000E000u] == 0u && registers.count(0x1000E000u) == 1, "operator[] did not create the register");
+    registers[0x1000E000u] = 5u;
+    registers.find(0x1000E000u)->second |= 2u;
+    require(registers.at(0x1000E000u) == 7u, "I/O register value lost");
+    registers[0x11000010u] = 9u; // outside the I/O window
+    registers[0x1000E002u] = 3u; // unaligned key stays distinct
+    require(registers.at(0x11000010u) == 9u && registers.at(0x1000E002u) == 3u && registers.at(0x1000E000u) == 7u,
+            "Out-of-window or unaligned register aliases another");
+    bool threw = false;
+    try { registers.at(0x1000E010u); } catch (const std::out_of_range &) { threw = true; }
+    require(threw, "at() of an unwritten register did not throw");
+    registers.clear();
+    require(!registers.count(0x1000E000u) && !registers.count(0x11000010u) && registers[0x1000E000u] == 0u,
+            "clear() kept I/O registers");
+}
+
 void vif_worker_policy_test(bool expectedWorker) {
     const uint64_t packet[]{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
     bool submitted = false, onWorker = false, eeCompleted = false;
@@ -1550,6 +1570,7 @@ int main(int argc, char** argv) {
                     "Invalid VIF worker policy expectation");
             vif_worker_policy_test(!std::strcmp(argv[2], "--expect-worker"));
         }
+        io_register_table_test();
         missing_thread_entry_test();
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
