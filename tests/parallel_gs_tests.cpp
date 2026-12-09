@@ -580,6 +580,84 @@ static void restoredOffset(Vulkan::Device& device) {
     device.wait_idle();
 }
 
+// S/Q and T/Q come from the signed interpolants even when Q changes sign between vertices (Killzone's fog
+// layers): with T = Q at every vertex, v = 1.0 everywhere and a clamped lookup must return the last row.
+static void signedQTexture(Vulkan::Device& device) {
+    using namespace ParallelGS;
+    GSInterface gs;
+    GSOptions options{};
+    require(gs.init(&device, options), "signed Q GPU initialization failed");
+    constexpr uint32_t textureBlock = 0x100, edge = 0x80112233u, interior = 0x80aabbccu;
+    auto* initial = static_cast<uint8_t*>(gs.map_vram_write(0, options.vram_size));
+    require(initial != nullptr, "signed Q VRAM write mapping failed");
+    std::memset(initial, 0, options.vram_size);
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x)
+            GSMem::WriteCT32(initial, textureBlock, 1, x, y, y == 15 ? edge : interior);
+    std::vector<uint8_t> expected(initial, initial + options.vram_size);
+    gs.end_vram_write(0, options.vram_size);
+
+    FRAMEBits frame{};
+    frame.FBW = 1;
+    frame.PSM = PSMCT32;
+    gs.write_register(RegisterAddr::FRAME_1, frame);
+    ZBUFBits depth{};
+    depth.ZMSK = 1;
+    gs.write_register(RegisterAddr::ZBUF_1, depth);
+    SCISSORBits scissor{};
+    scissor.SCAX1 = scissor.SCAY1 = 63;
+    gs.write_register(RegisterAddr::SCISSOR_1, scissor);
+    gs.write_register(RegisterAddr::XYOFFSET_1, XYOFFSETBits{});
+    TESTBits test{};
+    test.ZTE = 1;
+    test.ZTST = 1;
+    gs.write_register(RegisterAddr::TEST_1, test);
+    TEX0Bits texture{};
+    texture.TBP0 = textureBlock;
+    texture.TBW = 1;
+    texture.PSM = PSMCT32;
+    texture.TW = texture.TH = 4;
+    texture.TCC = 1;
+    texture.TFX = 1; // DECAL
+    gs.write_register(RegisterAddr::TEX0_1, texture);
+    gs.write_register(RegisterAddr::TEX1_1, TEX1Bits{});
+    CLAMPBits clamp{};
+    clamp.WMS = clamp.WMT = CLAMPBits::CLAMP;
+    gs.write_register(RegisterAddr::CLAMP_1, clamp);
+    PRMODECONTBits control{};
+    control.AC = 1;
+    gs.write_register(RegisterAddr::PRMODECONT, control);
+    PRIMBits prim{};
+    prim.PRIM = static_cast<uint32_t>(PRIMType::TriangleList);
+    prim.TME = 1;
+    gs.write_register(RegisterAddr::PRIM, prim);
+    // Q is -1 along the top edge and +1 at y = 128, so it stays negative (and nonzero) inside the scissor.
+    const struct { uint32_t x, y; float q; } vertices[] = {{0, 0, -1.0f}, {256, 0, -1.0f}, {0, 128, 1.0f}};
+    for (const auto& vertex : vertices) {
+        STBits st{};
+        st.T = vertex.q;
+        gs.write_register(RegisterAddr::ST, st);
+        RGBAQBits color{};
+        color.A = 0x80;
+        color.Q = vertex.q;
+        gs.write_register(RegisterAddr::RGBAQ, color);
+        XYZBits position{};
+        position.X = vertex.x * 16;
+        position.Y = vertex.y * 16;
+        gs.write_register(RegisterAddr::XYZ2, position);
+    }
+    gs.flush();
+
+    for (unsigned y = 0; y < 64; ++y)
+        for (unsigned x = 0; x < 64; ++x)
+            GSMem::WriteCT32(expected.data(), 0, 1, x, y, edge);
+    const void* actual = gs.map_vram_read(0, options.vram_size);
+    require(actual && std::memcmp(actual, expected.data(), expected.size()) == 0,
+            "mixed-sign Q primitive sampled away from v = T/Q = 1.0");
+    std::cout << "PASS signed STQ interpolation across a Q sign change" << std::endl;
+    device.wait_idle();
+}
+
 int main() try {
     GSMem::InitLookupTables();
     {
@@ -607,5 +685,6 @@ int main() try {
     drawAndRead(device, ParallelGS::SuperSampling::X1);
     drawAndRead(device, ParallelGS::SuperSampling::X2);
     restoredOffset(device);
+    signedQTexture(device);
     frontendCommands(device);
 } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

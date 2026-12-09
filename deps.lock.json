@@ -3197,7 +3197,7 @@
       "files": 81,
       "directory": "external/parallel-gs",
       "archive": "out/dependencies/graphics-parallel-gs.tar.gz",
-      "tree_sha256": "df5a20afffa9add5f331bfc37d5e97ad99d03aee03cb767ad6471fe66012ac08",
+      "tree_sha256": "2b7158b4f103f0a46cffc10a22117fb107c5f0ba943a9e56edfb256ca1da9073",
       "excluded_directories": [
         "Granite"
       ],
@@ -3211,6 +3211,11 @@
           "file": "patches/parallel-gs/0002-refresh-xyoffset-after-register-restore.patch",
           "sha256": "bda5db01db99968a965b629e3f8e9e56207740885c7bdcfb5051020aa29f37d1",
           "base_tree_sha256": "53e9a223252791b9d95018754bceced48507add1c8445d813ff79e89fd5ee66b"
+        },
+        {
+          "file": "patches/parallel-gs/0003-interpolate-mixed-sign-q.patch",
+          "sha256": "88f34f99641cf152d7023cb596fc76c53277e5b12d2fadcd7c36f243960aa9b7",
+          "base_tree_sha256": "df5a20afffa9add5f331bfc37d5e97ad99d03aee03cb767ad6471fe66012ac08"
         }
       ]
     },
