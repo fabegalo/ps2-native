@@ -3215,6 +3215,19 @@
         "files": {
           "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "052ce789316098879ba6225b06bbbc04751eca8183d4cb20bdeedf1c0c218abe"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0238-resolve-copied-jump-table-indexes-and-ignore-jr-zero.patch",
+        "sha256": "f073f8d0ecdf446210847d2fdf235cc98630ee58b5c66910335360e402a4201b",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "a9e57dadd8640bd970632c6b4c63e7e60816a5de7fc9e4a67339a50100863210",
+          "ps2xTest/src/code_generator_tests.cpp": "01d8be8a202fdd64de7ddc8d6b0c82435438005609841588c6896de579b16465"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "068f04b5884e3db3c3f600f93bfe900e62379efcd0ce426790f6ba09437fbe0a",
+          "ps2xTest/src/code_generator_tests.cpp": "3820308f0498b6c23b5226f1abce33dda6399c8cb9da49489865537f39c7ceee"
+        }
       }
     ]
   },

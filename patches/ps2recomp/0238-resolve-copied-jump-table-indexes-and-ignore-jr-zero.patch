@@ -1,0 +1,228 @@
+Resolve copied jump-table indexes and ignore jr $zero
+
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index c3d7b6b..621c337 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -56,6 +56,92 @@ namespace ps2recomp
+                 return false;
+             }
+         }
++
++        bool isStoreOpcode(uint32_t opcode)
++        {
++            switch (opcode)
++            {
++            case OPCODE_SB: case OPCODE_SH: case OPCODE_SWL: case OPCODE_SW: case OPCODE_SDL: case OPCODE_SDR:
++            case OPCODE_SWR: case OPCODE_SD: case OPCODE_SQ: case OPCODE_SWC1: case OPCODE_SQC2:
++                return true;
++            default:
++                return false;
++            }
++        }
++
++        bool isCallOrSyscall(const Instruction &inst)
++        {
++            if (inst.opcode == OPCODE_JAL)
++                return true;
++            if (inst.opcode == OPCODE_SPECIAL)
++                return inst.function == SPECIAL_JALR || inst.function == SPECIAL_SYSCALL;
++            return inst.opcode == OPCODE_REGIMM && (inst.rt == REGIMM_BLTZAL || inst.rt == REGIMM_BGEZAL ||
++                                                    inst.rt == REGIMM_BLTZALL || inst.rt == REGIMM_BGEZALL);
++        }
++
++        // Source of a register copy (rd = rs + 0, rd = rs | 0), or 0.
++        uint32_t copySource(const Instruction &inst)
++        {
++            if (inst.opcode != OPCODE_SPECIAL ||
++                (inst.function != SPECIAL_ADDU && inst.function != SPECIAL_DADDU && inst.function != SPECIAL_OR))
++                return 0u;
++            return inst.rt == 0u ? inst.rs : inst.rs == 0u ? inst.rt : 0u;
++        }
++
++        // Unoptimized code copies the index before the shift and reloads it from its stack slot after the
++        // bound check, which tested an earlier load of that slot. Follow the copies and that reload; give
++        // up on a call, a write of the slot base or any store through it in between.
++        uint32_t jumpTableBoundThroughCopies(const std::vector<Instruction> &instructions, int sllIndex, uint32_t reg)
++        {
++            int slotBase = -1;
++            uint32_t slotOffset = 0u, slotOpcode = 0u;
++            const auto isSlotLoad = [&](const Instruction &inst)
++            { return inst.opcode == slotOpcode && static_cast<int>(inst.rs) == slotBase && inst.simmediate == slotOffset; };
++            for (int i = sllIndex - 1; i >= 0 && i >= sllIndex - kJumpTableBoundSearchLimit; --i)
++            {
++                const Instruction &inst = instructions[i];
++                const bool compare = inst.opcode == OPCODE_SLTIU || inst.opcode == OPCODE_SLTI;
++                if (compare && reg != 0u && inst.rs == reg)
++                    return inst.immediate;
++                if (compare && slotBase >= 0)
++                    for (int j = i - 1; j >= 0 && j >= i - kJumpTableBoundNearWindow; --j)
++                    {
++                        const Instruction &def = instructions[j];
++                        if (isCallOrSyscall(def) || writesGpr(def, slotBase) ||
++                            (isStoreOpcode(def.opcode) && static_cast<int>(def.rs) == slotBase))
++                            break;
++                        if (writesGpr(def, inst.rs))
++                        {
++                            if (isSlotLoad(def))
++                                return inst.immediate;
++                            break;
++                        }
++                    }
++                if (isCallOrSyscall(inst))
++                    return 0u;
++                if (slotBase >= 0 && (writesGpr(inst, slotBase) ||
++                                      (isStoreOpcode(inst.opcode) && static_cast<int>(inst.rs) == slotBase)))
++                    return 0u;
++                if (reg == 0u || !writesGpr(inst, reg) || (i > 0 && isBranchLikely(instructions[i - 1])))
++                    continue;
++                if (const uint32_t source = copySource(inst))
++                {
++                    reg = source;
++                    continue;
++                }
++                if (slotBase < 0 && (inst.rs == 29u || inst.rs == 30u) &&
++                    (inst.opcode == OPCODE_LW || inst.opcode == OPCODE_LWU || inst.opcode == OPCODE_LD))
++                {
++                    slotBase = static_cast<int>(inst.rs);
++                    slotOffset = inst.simmediate;
++                    slotOpcode = inst.opcode;
++                    reg = 0u;
++                    continue;
++                }
++                return 0u;
++            }
++            return 0u;
++        }
+     }
+ 
+     ControlFlowAnalyzer::ControlFlowAnalyzer(
+@@ -254,6 +340,9 @@ namespace ps2recomp
+                     queueResumeEntryTarget(jrInst->address + 8u);
+                 }
+ 
++                if (jrInst->rs == 0u)
++                    continue; // the target is address 0, never a label of this function
++
+                 bool foundTable = false;
+ 
+                 uint32_t jrReg = jrInst->rs;
+@@ -417,6 +506,9 @@ namespace ps2recomp
+                                 }
+                             }
+ 
++                            if (numCases == 0 && sllIndex > 0)
++                                numCases = jumpTableBoundThroughCopies(instructions, sllIndex, unshiftedIndexReg);
++
+                             if (!foundTable && numCases > 0 && numCases <= 1000)
+                             {
+                                 const Section *rodata = nullptr;
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index 63587f3..dca47da 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -2000,6 +2000,104 @@ void register_code_generator_tests()
+                       "a compare on an overwritten index must not be taken as the table bound");
+         });
+ 
++        tc.Run("unoptimized JR jump table bound reached through a copy and a stack reload", [](TestCase &t) {
++            // Super Bust-A-Move 0x1703c8 (-O0): the bound tests one load of the index slot; a second load is
++            // copied and shifted. Missing it left 11 of 12 tables resolved and promoted all 13,936 labels.
++            constexpr uint32_t tableAddress = 0x00200000u;
++            Function func;
++            func.name = "jr_o0_jump_table";
++            func.start = 0x1800u;
++            func.isRecompiled = true;
++            func.isStub = false;
++            std::vector<Instruction> instructions;
++            uint32_t address = func.start;
++            auto push = [&](Instruction inst, bool writes = true)
++            {
++                inst.address = address;
++                address += 4u;
++                inst.modificationInfo.modifiesGPR = writes;
++                instructions.push_back(inst);
++            };
++            Instruction copy{}; // daddu v1, v0, zero
++            copy.opcode = OPCODE_SPECIAL;
++            copy.function = SPECIAL_DADDU;
++            copy.rd = 3;
++            copy.rs = 2;
++            Instruction sll{}; // sll v0, v1, 2
++            sll.opcode = OPCODE_SPECIAL;
++            sll.function = SPECIAL_SLL;
++            sll.rd = 2;
++            sll.rt = 3;
++            sll.sa = 2;
++            Instruction addu{}; // addu v0, v0, v1
++            addu.opcode = OPCODE_SPECIAL;
++            addu.function = SPECIAL_ADDU;
++            addu.rd = 2;
++            addu.rs = 2;
++            addu.rt = 3;
++            push(makeLw(0, 2, 30, 0x20));                       // lw v0, 0x20(fp)
++            push(makeIType(0, OPCODE_SLTIU, 2, 3, 3));          // sltiu v1, v0, 3
++            push(makeNop(0), false);                            // bound branch and delay slot stand-ins
++            const size_t storeSlot = instructions.size();
++            push(makeNop(0), false);
++            push(makeLw(0, 2, 30, 0x20));                       // lw v0, 0x20(fp)
++            push(copy);
++            push(sll);
++            push(makeLui(0, 3, static_cast<uint16_t>(tableAddress >> 16)));
++            push(makeAddiu(0, 3, 3, static_cast<uint16_t>(tableAddress & 0xFFFFu)));
++            push(addu);
++            push(makeLw(0, 3, 2, 0));                           // lw v1, 0(v0)
++            const uint32_t jrAddress = address;
++            push(makeJr(0, 3), false);
++            push(makeNop(0), false);
++            uint32_t targets[3];
++            for (uint32_t &target : targets)
++            {
++                target = address;
++                push(makeNop(0), false);
++            }
++            func.end = address;
++            std::vector<uint8_t> table(sizeof(targets));
++            std::memcpy(table.data(), targets, sizeof(targets));
++            Section rodata{};
++            rodata.name = ".rodata";
++            rodata.address = tableAddress;
++            rodata.size = static_cast<uint32_t>(table.size());
++            rodata.isData = true;
++            rodata.isReadOnly = true;
++            rodata.data = table.data();
++            const std::vector<Symbol> symbols;
++            const std::vector<Section> sections{rodata};
++            CodeGenerator gen(symbols, sections);
++            CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, instructions);
++            t.IsTrue(analysis.jumpTableTargets.contains(jrAddress) &&
++                         analysis.jumpTableTargets.at(jrAddress).size() == 3u,
++                     "the bound on the first load of the index slot should size the table");
++            t.IsTrue(analysis.indirectFallbackEntryPoints.empty(), "a resolved table must not promote every label");
++
++            std::vector<Instruction> stored = instructions;
++            stored[storeSlot] = makeSw(stored[storeSlot].address, 4, 30, 0x20); // sw a0, 0x20(fp)
++            CodeGenerator::AnalysisResult storedAnalysis = gen.collectInternalBranchTargets(func, stored);
++            t.IsFalse(storedAnalysis.jumpTableTargets.contains(jrAddress),
++                      "a store to the slot between the loads must not reuse the earlier bound");
++        });
++
++        tc.Run("JR through the zero register never promotes the owner labels", [](TestCase &t) {
++            // God of War decodes data words inside sub_002A5B20 as "jr $zero"; the target is address 0.
++            Function func;
++            func.name = "jr_zero";
++            func.start = 0x1900u;
++            func.end = 0x1910u;
++            func.isRecompiled = true;
++            func.isStub = false;
++            const std::vector<Instruction> instructions{makeNop(0x1900u), makeJr(0x1904u, 0), makeNop(0x1908u),
++                                                        makeNop(0x190Cu)};
++            CodeGenerator gen({}, {});
++            CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, instructions);
++            t.IsTrue(analysis.indirectFallbackEntryPoints.empty() && !analysis.entryPoints.contains(0x190Cu),
++                     "jr $zero cannot land on a label of its function");
++        });
++
+         tc.Run("configured jump table addresses drive JR dispatch targets", [](TestCase &t) {
+             Function func;
+             func.name = "jr_configured_jump_table";
