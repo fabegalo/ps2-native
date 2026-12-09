@@ -3154,6 +3154,19 @@
         "files": {
           "ps2xRuntime/src/lib/ps2_memory.cpp": "6dfb95ce630e59f297d0f901cdd42c811248cd97c7428d4925212a832f930d8c"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0233-write-ee-unity-groups-and-find-python-once.patch",
+        "sha256": "65cf2bc00dcba6a1e8eaab5a493e489d21d4e8a2841a9743c80664ade06147db",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xIOP/cmake/PS2IOPAot.cmake": "58687ebf31003c4e20b082f588e88cf5ac9498cc24c0d845c83052f1fc95b298",
+          "ps2xRuntime/cmake/PS2EEAot.cmake": "98e0d5da915a0c6b90108385ce1b10da4e945c46548f1e004a59db1621b0ad53"
+        },
+        "files": {
+          "ps2xIOP/cmake/PS2IOPAot.cmake": "654ec269efa123ec2b2b410f52536adf6456902c2cc345986b311345b46ab9a3",
+          "ps2xRuntime/cmake/PS2EEAot.cmake": "8fe8adde14c9718a317f03793e21f9dde35ef32b821543b963686f0cc3528c9b"
+        }
       }
     ]
   },

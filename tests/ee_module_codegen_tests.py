@@ -76,8 +76,16 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
             assert result.returncode == 0, result.stdout + result.stderr
             return {p.name: p.read_bytes() for p in build.glob(f'CMakeFiles/{target}.dir/Unity/*.cxx')}
 
+        def compiled_alone(target):
+            # Generated functions compile only through their unity group; the registration file stands alone.
+            ninja = (build / 'build.ninja').read_text().replace('\\', '/')
+            assert f'build CMakeFiles/{target}.dir/Unity/unity_ee_' in ninja, 'Unity groups are not built'
+            alone = [line for line in ninja.splitlines() if line.startswith(f'build CMakeFiles/{target}.dir/generated/')]
+            return [line for line in alone if '/register_functions.cpp.' not in line.split(':')[0]]
+
         groups = configure()
         assert groups, 'SDK did not generate unity groups'
+        assert not compiled_alone('module'), 'Grouped sources also compile on their own'
         assert all(b'register_functions.cpp' not in data for data in groups.values())
         (root / 'generated/new_entry.cpp').write_text('void newly_learned_entry() {}\n')
         expanded = configure()
@@ -102,6 +110,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
             'set_target_properties(native PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 32)',
             'ps2x_group_ee_aot_sources(native 1024 ${sources})'))
         groups = configure('native')
+        assert not compiled_alone('native'), 'Sources listed on the target also compile on their own'
         (root / 'generated/entry_second.cpp').write_text('void second_entry() {}\n')
         expanded = configure('native')
         changed = {name for name in groups.keys() | expanded.keys()

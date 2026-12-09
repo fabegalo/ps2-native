@@ -169,7 +169,8 @@ endfunction()
 
 function(ps2n_add_game id generated)
     file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
-    add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL ${_sources} "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
+    # The generated EE sources enter through their unity groups (ps2x_group_ee_aot_sources below).
+    add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp")
     target_include_directories(ps2n-game-${id} PRIVATE "${generated}")
     # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
@@ -209,7 +210,6 @@ function(ps2n_add_game id generated)
     ps2n_add_vu1_blocks(ps2n-game-${id} "${_game_directory}")
     # The precompiled header is forced into each source it covers: keep host and registration sources out.
     get_target_property(_host_sources ps2n-game-${id} SOURCES)
-    list(REMOVE_ITEM _host_sources ${_sources})
     list(FILTER _host_sources EXCLUDE REGEX "^[$]<")
     set_source_files_properties(${_host_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     ps2x_group_ee_aot_sources(ps2n-game-${id} 1024 ${_sources})
