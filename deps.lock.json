@@ -3178,6 +3178,19 @@
         "files": {
           "ps2xRuntime/include/ps2_runtime_macros.h": "7b2aba29bc203ae36b3df86a20e04312fd0bd4d956bc068fcd585082d718da95"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0235-resume-unresolved-jalr-only-at-return.patch",
+        "sha256": "5390023a473d6f822a1bcf8390dd302163bb0158ee98c81b3bd28fff24ba8181",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "d8db4a9b38c4a64e2fcec5a426eee2859f1ad52244b2901e56ae2fe86d4397b5",
+          "ps2xTest/src/code_generator_tests.cpp": "91f9f940c79739fa5ee7d69ed3e29a6c03334ff08d4567c5c0765a5ab1e876ef"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "a9e57dadd8640bd970632c6b4c63e7e60816a5de7fc9e4a67339a50100863210",
+          "ps2xTest/src/code_generator_tests.cpp": "01d8be8a202fdd64de7ddc8d6b0c82435438005609841588c6896de579b16465"
+        }
       }
     ]
   },

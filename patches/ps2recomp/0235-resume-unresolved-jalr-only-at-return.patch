@@ -1,0 +1,48 @@
+Resume unresolved JALR only at its return pc
+
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index 0b46e0c..c3d7b6b 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -474,7 +474,10 @@ namespace ps2recomp
+                         }
+                     }
+                 }
+-                if (!foundTable)
++                // A JALR is a call: its target is a function entry, resolved by the runtime dispatcher (which
++                // reports an unregistered target), and its return pc is already a resume entry. Only an
++                // unresolved JR can land on an arbitrary label of this function.
++                if (!foundTable && jrInst->function != SPECIAL_JALR)
+                 {
+                     needsIndirectFallback = true;
+                 }
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index f60b5b3..63587f3 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -628,7 +628,7 @@ void register_code_generator_tests()
+                   "unresolved JR should not pretend it has a resolved local jump table");
+     });
+ 
+-    tc.Run("unresolved JALR marks internal labels as indirect fallback resume entries", [](TestCase &t) {
++    tc.Run("unresolved JALR resumes only at its return pc", [](TestCase &t) {
+         Function func;
+         func.name = "unresolved_jalr_fallback";
+         func.start = 0x3200;
+@@ -647,10 +647,12 @@ void register_code_generator_tests()
+         CodeGenerator gen({}, {});
+         CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, instructions);
+ 
+-        t.IsTrue(analysis.indirectFallbackEntryPoints.contains(0x320Cu),
+-                 "unresolved JALR should register internal labels as resumable entries for the owning function");
+-        t.IsTrue(analysis.entryPoints.contains(0x320Cu),
+-                 "unresolved JALR fallback targets should still emit labels in the owner");
++        t.IsTrue(analysis.resumeEntryPoints.contains(0x320Cu),
++                 "unresolved JALR should resume at its return pc");
++        t.IsTrue(analysis.indirectFallbackEntryPoints.empty(),
++                 "a call target is a function entry: JALR must not make every owner label an entry");
++        t.IsFalse(analysis.entryPoints.contains(0x3210u),
++                  "unresolved JALR must not add labels the owner never branches to");
+         t.IsFalse(analysis.jumpTableTargets.contains(0x3204u),
+                   "unresolved JALR should not pretend it has a resolved local jump table");
+     });
