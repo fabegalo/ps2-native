@@ -1,6 +1,8 @@
 #include <filesystem>
 static std::filesystem::path testCompiler;
-#define PS2N_RECOMP_EXE testCompiler
+// ps2n.cpp reads the compiler path as UTF-8 text, like the configured string it normally receives.
+#define PS2N_RECOMP_EXE [] { const auto text = testCompiler.u8string(); return std::string(text.begin(), text.end()); }()
+#define PS2N_VERSION "test"
 #define PS2N_ANALYZER_EXE "unused-analyzer"
 #define PS2N_CMAKE_COMMAND "unused-cmake"
 #define PS2N_BINARY_DIR "."
