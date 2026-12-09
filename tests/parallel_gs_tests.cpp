@@ -527,6 +527,59 @@ static void drawAndRead(Vulkan::Device& device, ParallelGS::SuperSampling sampli
     device.wait_idle();
 }
 
+// A GS dump restores the register file without XYOFFSET writes; the restored offset must still apply.
+static void restoredOffset(Vulkan::Device& device) {
+    using namespace ParallelGS;
+    GSInterface gs;
+    GSOptions options{};
+    require(gs.init(&device, options), "restored offset GPU initialization failed");
+    std::memset(gs.map_vram_write(0, options.vram_size), 0, options.vram_size);
+    gs.end_vram_write(0, options.vram_size);
+    auto& restored = gs.get_register_state().ctx[0].xyoffset.desc;
+    restored.OFX = restored.OFY = 1024 * 16;
+    gs.clobber_register_state();
+
+    FRAMEBits frame{};
+    frame.FBW = 1;
+    frame.PSM = PSMCT32;
+    gs.write_register(RegisterAddr::FRAME_1, frame);
+    ZBUFBits depth{};
+    depth.ZMSK = 1;
+    gs.write_register(RegisterAddr::ZBUF_1, depth);
+    SCISSORBits scissor{};
+    scissor.SCAX1 = scissor.SCAY1 = 63;
+    gs.write_register(RegisterAddr::SCISSOR_1, scissor);
+    TESTBits test{};
+    test.ZTE = 1;
+    test.ZTST = 1;
+    gs.write_register(RegisterAddr::TEST_1, test);
+    PRMODECONTBits control{};
+    control.AC = 1;
+    gs.write_register(RegisterAddr::PRMODECONT, control);
+    PRIMBits prim{};
+    prim.PRIM = static_cast<uint32_t>(PRIMType::Sprite);
+    gs.write_register(RegisterAddr::PRIM, prim);
+    RGBAQBits color{};
+    color.R = 0x12; color.G = 0x34; color.B = 0x56; color.A = 0x80; color.Q = 1.0f;
+    gs.write_register(RegisterAddr::RGBAQ, color);
+    XYZBits position{};
+    position.X = (1024 + 4) * 16; position.Y = (1024 + 6) * 16;
+    gs.write_register(RegisterAddr::XYZ2, position);
+    position.X = (1024 + 20) * 16; position.Y = (1024 + 18) * 16;
+    gs.write_register(RegisterAddr::XYZ2, position);
+    gs.flush();
+
+    std::vector<uint8_t> expected(options.vram_size);
+    for (unsigned y = 6; y < 18; ++y)
+        for (unsigned x = 4; x < 20; ++x)
+            GSMem::WriteCT32(expected.data(), 0, 1, x, y, 0x80563412u);
+    const void* actual = gs.map_vram_read(0, options.vram_size);
+    require(actual && std::memcmp(actual, expected.data(), expected.size()) == 0,
+            "restored XYOFFSET was ignored until the next XYOFFSET write");
+    std::cout << "PASS restored XYOFFSET after register state clobber" << std::endl;
+    device.wait_idle();
+}
+
 int main() try {
     GSMem::InitLookupTables();
     {
@@ -553,5 +606,6 @@ int main() try {
     std::cout << "GPU=" << device.get_gpu_properties().deviceName << std::endl;
     drawAndRead(device, ParallelGS::SuperSampling::X1);
     drawAndRead(device, ParallelGS::SuperSampling::X2);
+    restoredOffset(device);
     frontendCommands(device);
 } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

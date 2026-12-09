@@ -3197,15 +3197,22 @@
       "files": 81,
       "directory": "external/parallel-gs",
       "archive": "out/dependencies/graphics-parallel-gs.tar.gz",
-      "tree_sha256": "53e9a223252791b9d95018754bceced48507add1c8445d813ff79e89fd5ee66b",
+      "tree_sha256": "df5a20afffa9add5f331bfc37d5e97ad99d03aee03cb767ad6471fe66012ac08",
       "excluded_directories": [
         "Granite"
       ],
-      "patch": {
-        "file": "patches/parallel-gs/0001-preserve-field-history-parity.patch",
-        "sha256": "e4f6b16b1ae93d96e4ebcd8b4c3446d9ebd958c6027364141a7f878b0a9115db",
-        "base_tree_sha256": "259e17475e91508bc7fff29f6ccfe79aeb32670131b1befcbc64b5ac9a9ee5dd"
-      }
+      "patches": [
+        {
+          "file": "patches/parallel-gs/0001-preserve-field-history-parity.patch",
+          "sha256": "e4f6b16b1ae93d96e4ebcd8b4c3446d9ebd958c6027364141a7f878b0a9115db",
+          "base_tree_sha256": "259e17475e91508bc7fff29f6ccfe79aeb32670131b1befcbc64b5ac9a9ee5dd"
+        },
+        {
+          "file": "patches/parallel-gs/0002-refresh-xyoffset-after-register-restore.patch",
+          "sha256": "bda5db01db99968a965b629e3f8e9e56207740885c7bdcfb5051020aa29f37d1",
+          "base_tree_sha256": "53e9a223252791b9d95018754bceced48507add1c8445d813ff79e89fd5ee66b"
+        }
+      ]
     },
     {
       "name": "granite",

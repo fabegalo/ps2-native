@@ -1,0 +1,13 @@
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -4276,6 +4276,10 @@
+ void GSInterface::clobber_register_state()
+ {
+ 	state_tracker.dirty_flags = STATE_DIRTY_ALL_BITS;
++	// The XYOFFSET of the active context is cached outside the dirty flags; refresh it like a context switch does.
++	auto &ctx = registers.ctx[registers.prim.desc.CTXT];
++	render_pass.ofx = int32_t(ctx.xyoffset.desc.OFX);
++	render_pass.ofy = int32_t(ctx.xyoffset.desc.OFY);
+ 	update_draw_handler();
+ 	// We don't know which path will start executing so we cannot infer anything from pending GIFTags.
+ 	// Defer until we receive a fresh GIFTag header.
