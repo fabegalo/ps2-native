@@ -28,7 +28,7 @@ Windows packages check prerequisites in the launcher. If components are missing,
 
 The default data root is `%LOCALAPPDATA%/ps2-native` on Windows, `$XDG_DATA_HOME/ps2-native` (or `~/.local/share/ps2-native`) on Linux and `~/Library/Application Support/ps2-native` on macOS. Prepared content uses `native/`; cards and NVM use `console/`. `PS2N_DATA_DIR` selects an explicit shared data root. The launcher's `--data-dir` changes its library/settings, not the console's persistent storage. Never delete the console directory to clear a build cache.
 
-This is experimental software with narrow compatibility. Killzone has unresolved loud audio noise, graphical artifacts and low performance; it is outside the verified alpha set. A reported Browser formatting failure remains unexplained despite successful isolated retries. Other platforms, all firmware revisions, DVD9 console boot, complete games and stable frame rates are not certified. See [the current evidence and limitations](docs/NEXT-TASK.md). Packages include source archives, dependency notices, a file manifest and its verifier.
+This is experimental software with narrow compatibility. Killzone runs below original speed and its fog fix has only been verified offline; it is outside the verified alpha set. A reported Browser formatting failure remains unexplained despite successful isolated retries. Other platforms, all firmware revisions, DVD9 console boot, complete games and stable frame rates are not certified. See [the current evidence and limitations](docs/NEXT-TASK.md). Packages include source archives, dependency notices, a file manifest and its verifier.
 
 ## What is ps2-native?
 
