@@ -1,0 +1,84 @@
+Enter code after unconditional jumps
+
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index 621c337..11f3afd 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -268,6 +268,7 @@ namespace ps2recomp
+             }
+         }
+ 
++        std::vector<uint32_t> afterJumpStarts;
+         for (size_t index = 0; index < instructions.size(); ++index)
+         {
+             const auto &inst = instructions[index];
+@@ -276,6 +277,20 @@ namespace ps2recomp
+             if (nestedDelay && inst.isBranch && !isBranchLikely(inst) &&
+                 !(inst.opcode == OPCODE_BEQ && inst.rs == inst.rt))
+                 queueResumeEntryTarget(inst.address + 12u);
++            // Code after an unconditional jump, its delay slot and any zero padding that no branch of this
++            // function reaches is a function the boundary scan merged into this one, entered by threads and
++            // pointers. Checked once every branch and table target is known.
++            if (inst.hasDelaySlot && !nestedDelay &&
++                (inst.opcode == OPCODE_J || (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JR && inst.rs != 0u) ||
++                 (inst.opcode == OPCODE_BEQ && inst.rs == 0u && inst.rt == 0u)))
++            {
++                size_t next = index + 2u;
++                while (next < instructions.size() && instructions[next].raw == 0u &&
++                       instructions[next].address == instructions[next - 1u].address + 4u)
++                    ++next;
++                if (next < instructions.size() && instructions[next].address == inst.address + 8u + 4u * (next - index - 2u))
++                    afterJumpStarts.push_back(instructions[next].address);
++            }
+             // A guest-installed syscall handler runs as a separate invocation,
+             // so the scheduler resumes this thread at syscall+4 and needs an
+             // entry point there. +4, not +8: syscall has no delay slot.
+@@ -601,6 +616,9 @@ namespace ps2recomp
+             }
+         }
+ 
++        for (uint32_t start : afterJumpStarts)
++            if (!result.entryPoints.contains(start))
++                queueResumeEntryTarget(start);
+         return result;
+     }
+ 
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index dca47da..65c730d 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -2082,6 +2082,34 @@ void register_code_generator_tests()
+                       "a store to the slot between the loads must not reuse the earlier bound");
+         });
+ 
++        tc.Run("code after a return is a callable entry of its owner", [](TestCase &t) {
++            // Killzone 0x2f71d0: a thread entry right after "jr $ra; nop", merged into sub_002F6B90.
++            Function func;
++            func.name = "merged_after_return";
++            func.start = 0x1A00u;
++            func.end = 0x1A1Cu;
++            func.isRecompiled = true;
++            func.isStub = false;
++            const std::vector<Instruction> instructions{makeNop(0x1A00u), makeJr(0x1A04u, 31), makeNop(0x1A08u),
++                                                        makeNop(0x1A0Cu), makeLui(0x1A10u, 1, 0x42C8u),
++                                                        makeJr(0x1A14u, 31), makeNop(0x1A18u)};
++            CodeGenerator gen({}, {});
++            CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, instructions);
++            t.IsTrue(analysis.resumeEntryPoints.contains(0x1A10u),
++                     "code after jr $ra, its delay slot and padding needs an entry");
++            t.IsFalse(analysis.resumeEntryPoints.contains(0x1A0Cu) || analysis.resumeEntryPoints.contains(0x1A1Cu),
++                      "padding and the function end are not entries");
++
++            Function owner = func;
++            owner.end = 0x1A20u;
++            const std::vector<Instruction> branched{makeBranch(0x1A00u, 4u), makeNop(0x1A04u), makeJr(0x1A08u, 31),
++                                                    makeNop(0x1A0Cu), makeNop(0x1A10u), makeLui(0x1A14u, 1, 0x42C8u),
++                                                    makeJr(0x1A18u, 31), makeNop(0x1A1Cu)};
++            CodeGenerator::AnalysisResult internal = gen.collectInternalBranchTargets(owner, branched);
++            t.IsTrue(internal.entryPoints.contains(0x1A14u) && !internal.resumeEntryPoints.contains(0x1A14u),
++                     "a branch target after a return stays an internal label");
++        });
++
+         tc.Run("JR through the zero register never promotes the owner labels", [](TestCase &t) {
+             // God of War decodes data words inside sub_002A5B20 as "jr $zero"; the target is address 0.
+             Function func;

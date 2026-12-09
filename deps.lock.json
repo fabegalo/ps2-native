@@ -3243,6 +3243,19 @@
           "ps2xRuntime/src/lib/ps2_transfer.cpp": "2df62bf4306d93198dbda823d6677486418983db0a31439f2b62bd9412e43eab",
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "98ffd2a928462b14893e465463485deea9434561dc852c22fee3a81545f77cee"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0240-enter-code-after-unconditional-jumps.patch",
+        "sha256": "d4f73eb37452fde413b572bdd9f913edbae99f53df03a3107021a373a2f4e3c2",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "068f04b5884e3db3c3f600f93bfe900e62379efcd0ce426790f6ba09437fbe0a",
+          "ps2xTest/src/code_generator_tests.cpp": "3820308f0498b6c23b5226f1abce33dda6399c8cb9da49489865537f39c7ceee"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "3e0cd345384a1c70b1bd334ba202cd3007fa8f8c5d86ba977cf0d5cc8ebb13a2",
+          "ps2xTest/src/code_generator_tests.cpp": "48fe8fb5b3e9b4b31d23f171711465b3c4cca4edecc599251c86c088e4b9a866"
+        }
       }
     ]
   },
