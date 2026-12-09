@@ -1,0 +1,73 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2311,16 +2311,17 @@
+     if (mode == 1u && !fromScratchpad)
+         return processToScratchpadChain(chcr);
+     // Destination chain exists only on fromSPR: tags live in SPR at SADR (PCSX2 SPR.cpp _dmaSPR0).
+-    if (mode != 0u && !(mode == 1u && fromScratchpad))
++    // MOD=3 is undefined in the EE manual, so it is left to the caller.
++    if (mode == 3u)
+         return false;
+ 
+     uint32_t madr = m_ioRegisters[channelBase + 0x10u] & 0x7FFFFFF0u;
+     uint32_t sadr = m_ioRegisters[channelBase + 0x80u] & 0x3FF0u;
+     uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
+     uint32_t physicalEnd = 0u;
+-    const auto transfer = [&]
+-    {
+-        const uint32_t byteCount = qwc * 16u;
++    const auto transfer = [&](uint32_t quadwords)
++    {
++        const uint32_t byteCount = quadwords * 16u;
+         uint32_t mainOffset = 0u;
+         try
+         {
+@@ -2351,11 +2352,27 @@
+         }
+         madr = (madr + byteCount) & 0x7FFFFFF0u;
+         physicalEnd = mainOffset + byteCount;
+-        qwc = 0u;
++        qwc -= quadwords;
+         return true;
+     };
+ 
+-    if (!transfer())
++    if (mode == 2u && qwc != 0u)
++    {
++        // Interleave: move D_SQWC.TQWC quadwords, then skip D_SQWC.SQWC quadwords of main memory; the SPR side
++        // stays contiguous and TQWC=0 moves the whole QWC (PCSX2 SPR.cpp _SPR0interleave/_SPR1interleave).
++        // Killzone's stream feeder de-interleaves each ADPCM channel this way before uploading it to SPU2.
++        const uint32_t sqwc = m_ioRegisters[0x1000E030u];
++        const uint32_t burst = (sqwc >> 16u) & 0xFFu;
++        const uint32_t skipBytes = (sqwc & 0xFFu) * 16u;
++        while (qwc != 0u)
++        {
++            if (!transfer(burst != 0u ? std::min(burst, qwc) : qwc))
++                return false;
++            madr = (madr + skipBytes) & 0x7FFFFFF0u;
++            physicalEnd += skipBytes;
++        }
++    }
++    else if (!transfer(qwc))
+         return false;
+     if (mode == 1u)
+     {
+@@ -2372,7 +2389,7 @@
+             chcr = (chcr & 0xFFFFu) | (tag[0] & 0xFFFF0000u);
+             const uint32_t id = (tag[0] >> 28u) & 7u;
+             m_ioRegisters[channelBase] = chcr;
+-            if (!transfer())
++            if (!transfer(qwc))
+                 return false;
+             if (id == 0u) // CNTS
+                 advanceDmaStallAddress(kStallSourceFromSpr, physicalEnd);
+@@ -2385,7 +2402,7 @@
+     m_ioRegisters[channelBase + 0x20u] = 0u;
+     m_ioRegisters[channelBase + 0x80u] = sadr;
+     completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
+-    if (fromScratchpad && mode == 0u) // in a chain only CNTS tags move D_STADR
++    if (fromScratchpad && mode != 1u) // in a chain only CNTS tags move D_STADR
+         advanceDmaStallAddress(kStallSourceFromSpr, physicalEnd);
+     return true;
+ }

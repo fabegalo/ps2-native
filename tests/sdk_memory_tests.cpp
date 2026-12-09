@@ -852,6 +852,40 @@ void spr_destination_chain_test() {
     }
 }
 
+void spr_interleave_test() {
+    // DMAC MOD=2 moves D_SQWC.TQWC quadwords, then skips D_SQWC.SQWC in main memory; Killzone de-interleaves
+    // its ADPCM stream channels with toSPR this way before the SPU2 upload.
+    PS2Memory memory;
+    require(memory.initialize(), "SPR interleave initialization");
+    uint8_t *ram = memory.getRDRAM(), *scratch = memory.getScratchpad();
+    for (uint32_t i = 0; i < 0x200u; ++i) ram[0x30000u + i] = static_cast<uint8_t>(i / 16u);
+    memory.writeIORegister(0x1000E030u, (2u << 16u) | 3u);
+    memory.writeIORegister(0x1000D410u, 0x30000u);
+    memory.writeIORegister(0x1000D480u, 0x100u);
+    memory.writeIORegister(0x1000D420u, 6u);
+    memory.writeIORegister(0x1000D400u, 0x108u);
+    const uint8_t gathered[6]{0u, 1u, 5u, 6u, 10u, 11u};
+    for (uint32_t q = 0; q < 6u; ++q)
+        require(scratch[0x100u + q * 16u] == gathered[q] && scratch[0x10Fu + q * 16u] == gathered[q],
+                "toSPR interleave gathered the wrong quadwords");
+    require(memory.readIORegister(0x1000D410u) == 0x300F0u && memory.readIORegister(0x1000D480u) == 0x160u,
+            "toSPR interleave left the wrong MADR/SADR");
+    require(!(memory.readIORegister(0x1000D400u) & 0x100u) && (memory.readIORegister(0x1000E010u) & (1u << 9u)),
+            "toSPR interleave did not complete");
+
+    memory.writeIORegister(0x1000E000u, 0x21u); // DMAE, STS = fromSPR
+    memory.writeIORegister(0x1000E030u, (1u << 16u) | 2u);
+    std::memset(ram + 0x40000u, 0xEE, 0xC0u);
+    memory.writeIORegister(0x1000D010u, 0x40000u);
+    memory.writeIORegister(0x1000D080u, 0x100u);
+    memory.writeIORegister(0x1000D020u, 4u);
+    memory.writeIORegister(0x1000D000u, 0x108u);
+    for (uint32_t q = 0; q < 12u; ++q)
+        require(ram[0x40000u + q * 16u] == (q % 3u ? 0xEEu : gathered[q / 3u]), "fromSPR interleave scattered the wrong quadwords");
+    require(memory.readIORegister(0x1000D010u) == 0x400C0u && memory.readIORegister(0x1000E020u) == 0x400C0u,
+            "fromSPR interleave left the wrong MADR/D_STADR");
+}
+
 void transfer_lifetime_test() {
     alignas(PS2Memory) std::array<unsigned char, sizeof(PS2Memory)> storage{};
     auto *memory = new (storage.data()) PS2Memory;
@@ -1542,6 +1576,7 @@ int main(int argc, char** argv) {
         dma_chain_test();
         dma_resume_test();
         spr_destination_chain_test();
+        spr_interleave_test();
         transfer_lifetime_test();
         cop0_count_test();
         vu0_call_state_test();

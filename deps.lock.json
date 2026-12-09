@@ -3143,6 +3143,17 @@
         "files": {
           "ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp": "e51ea0b023a99ee32d429cc4657e31140faddbf18fad7c27b7c2c0b96769c033"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0232-implement-spr-interleave-dma.patch",
+        "sha256": "447155c2b05122256de29ff6f021fb47adf7a11d52e8557adfd0d0d344bdb885",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "0537c5ec0b492bcc7bdc2ef9ca80d79e073aaac2da3ee31dafb7f7b51e845b8d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "6dfb95ce630e59f297d0f901cdd42c811248cd97c7428d4925212a832f930d8c"
+        }
       }
     ]
   },
