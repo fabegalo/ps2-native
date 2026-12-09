@@ -3204,6 +3204,17 @@
           "ps2xRuntime/include/runtime/ps2_memory.h": "71e13818b016f7add983ad7ee7ddf4cf437924cb5451edc2ff310872add9aa9e",
           "ps2xRuntime/src/lib/ps2_memory.cpp": "65c4921b906edc4491e92ccc369796057d048a8ac08b326fd92fb8b97223fff8"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0237-schedule-ee-vblank-at-the-ntsc-field-rate.patch",
+        "sha256": "cd5c03dee9c221168caade591d9fce82c5bc846412aba36ac782c9b2b2e6e846",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "9bb5236667cae6df6b29ec173b5717fbb103909e5d5c4587412eda748c5f26c5"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "052ce789316098879ba6225b06bbbc04751eca8183d4cb20bdeedf1c0c218abe"
+        }
       }
     ]
   },
