@@ -3228,6 +3228,21 @@
           "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "068f04b5884e3db3c3f600f93bfe900e62379efcd0ce426790f6ba09437fbe0a",
           "ps2xTest/src/code_generator_tests.cpp": "3820308f0498b6c23b5226f1abce33dda6399c8cb9da49489865537f39c7ceee"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0239-queue-mfifo-drains-on-the-vif1-thread.patch",
+        "sha256": "9fbbea69ca2a1812f93c45bf8344b992cd9bc678f8ac522ec5ea55690a750e66",
+        "hash_format": "utf8-lf",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "65c4921b906edc4491e92ccc369796057d048a8ac08b326fd92fb8b97223fff8",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "b265b86bd517c6cf2968c80b97f17d363e0f28a1e163a4f1f2a9e9c43ba68a9a",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "76ad543ab10a5c5f223247451394cc9153a2479ae630356d96ea374e4330d13d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "8a4f8b59354a59253f674597c46e8d4327f82643e1e70e27d2e363c8ccc7761c",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "2df62bf4306d93198dbda823d6677486418983db0a31439f2b62bd9412e43eab",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "98ffd2a928462b14893e465463485deea9434561dc852c22fee3a81545f77cee"
+        }
       }
     ]
   },

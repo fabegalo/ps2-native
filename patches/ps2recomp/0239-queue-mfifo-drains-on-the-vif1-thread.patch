@@ -1,0 +1,219 @@
+Queue MFIFO drains on the VIF1/VU1 thread
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 94c8f7b..fc40fe5 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -373,7 +373,8 @@ namespace
+         // EE thread only: DMA channels whose completion waits for the worker.
+         bool gifPending = false;
+         bool vif1Pending = false;
+-        bool completionPending() const { return gifPending || vif1Pending; }
++        bool mfifoPending = false; // MFIFO drain bytes queued, or its END waiting (TransferState::mfifoCompletion)
++        bool completionPending() const { return gifPending || vif1Pending || mfifoPending; }
+         // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
+         std::vector<std::function<void()>> eeCalls;
+     };
+@@ -456,21 +457,27 @@ namespace
+         return worker && worker->owner == &memory && !t_vif1Worker ? worker : nullptr;
+     }
+ 
+-    // Hands VIF1 or GIF (PATH3) transfers to the worker, which runs them in kick order. False when this
+-    // memory has no worker (it runs them inline).
+-    template <typename Transfers>
+-    bool postTransfers(PS2Memory &memory, Transfers &transfers, bool gif)
++    // The worker that runs this memory's VIF1/GIF transfers, started on first use; null when they run inline.
++    Vif1Worker *postingWorker(PS2Memory &memory)
+     {
+         if (!vif1WorkerEnabled() || t_vif1Worker)
+-            return false;
++            return nullptr;
+         if (!g_vif1Worker)
+         {
+             g_vif1Worker = new Vif1Worker();
+             g_vif1Worker->owner = &memory;
+             g_vif1Worker->thread = std::thread(vif1WorkerLoop, g_vif1Worker);
+         }
+-        Vif1Worker *worker = g_vif1Worker;
+-        if (worker->owner != &memory)
++        return g_vif1Worker->owner == &memory ? g_vif1Worker : nullptr;
++    }
++
++    // Hands VIF1 or GIF (PATH3) transfers to the worker, which runs them in kick order. False when this
++    // memory has no worker (it runs them inline).
++    template <typename Transfers>
++    bool postTransfers(PS2Memory &memory, Transfers &transfers, bool gif)
++    {
++        Vif1Worker *worker = postingWorker(memory);
++        if (!worker)
+             return false;
+ 
+         std::unique_lock lock(worker->mutex);
+@@ -549,8 +556,8 @@ namespace
+     {
+         if (!worker.completionPending())
+             return;
+-        const bool gif = worker.gifPending, vif1 = worker.vif1Pending;
+-        worker.gifPending = worker.vif1Pending = false;
++        const bool gif = worker.gifPending, vif1 = worker.vif1Pending, mfifo = worker.mfifoPending;
++        worker.gifPending = worker.vif1Pending = worker.mfifoPending = false;
+         std::vector<std::function<void()>> calls;
+         calls.swap(worker.eeCalls);
+         for (auto &call : calls)
+@@ -559,6 +566,11 @@ namespace
+             completeDeferredDma(memory, 0x1000A000u, 2u);
+         if (vif1)
+             completeDeferredDma(memory, 0x10009000u, 1u);
++        if (uint32_t &drain = memory.transferState()->mfifoCompletion; mfifo && drain)
++        {
++            memory.completeDmacChannel(drain, drain == 0x10009000u ? 1u : 2u);
++            drain = 0u;
++        }
+         calls.clear();
+         worker.eeCalls.swap(calls); // keep the capacity
+         // Hand the worker's finished buffers back to the EE's DMA chain pool.
+@@ -645,6 +657,35 @@ namespace ps2vif1worker
+         g_vif1NotifyOwner = &memory;
+         g_vif1Notify = std::move(notify);
+     }
++
++    bool takesMfifo(PS2Memory &memory)
++    {
++        return postingWorker(memory) != nullptr;
++    }
++
++    void postMfifo(PS2Memory &memory, std::vector<uint8_t> &bytes, bool gif)
++    {
++        Vif1Worker *worker = postingWorker(memory);
++        if (!worker)
++            throw std::logic_error("MFIFO bytes posted without a VIF1/VU1 thread");
++        worker->mfifoPending = true;
++        if (bytes.empty())
++            return;
++        std::unique_lock lock(worker->mutex);
++        std::vector<uint8_t> job;
++        if (!worker->freeBuffers.empty())
++        {
++            job = std::move(worker->freeBuffers.back());
++            worker->freeBuffers.pop_back();
++        }
++        job.swap(bytes); // the caller keeps a cleared buffer with capacity
++        bytes.clear();
++        worker->jobs.push_back(Vif1Worker::Job{gif, std::move(job)});
++        worker->mxcsr = _mm_getcsr();
++        worker->busy.store(true, std::memory_order_relaxed);
++        lock.unlock();
++        worker->workCv.notify_one();
++    }
+ }
+ 
+ // Helpers for GS VRAM addressing (PSMCT32 path).
+@@ -1748,9 +1789,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+     if (g_vif1Worker &&
+         ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
+          (address == 0x10009000u && (value & 0x101u) == 0x100u) ||
+-         ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u) &&
+-          (m_ioRegisters[0x1000E000u] & 0xCu) != 0u)))
+-        ps2vif1worker::sync(*this); // GIF/VIF1 registers, and MFIFO DMA that drains to VIF1 or PATH3
++         ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u ||
++           address == 0x1000E000u) && transferState()->mfifoCompletion != 0u)))
++        ps2vif1worker::sync(*this); // GIF/VIF1 registers, VIF1 to memory, and MFIFO kicks after a drain END
+     if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
+         const auto reg = (address - 0x1000f200u) / 16u + 1u;
+         if (reg == 2u) return true; // SMCOM is written by the IOP.
+@@ -3441,7 +3482,8 @@ int PS2Memory::pollDmaRegisters()
+         {
+             ps2vif1worker::poll(*this);
+             if (Vif1Worker *worker = vif1WorkerFor(*this);
+-                worker && (channel == 0x10009000u ? worker->vif1Pending : worker->gifPending))
++                worker && ((channel == 0x10009000u ? worker->vif1Pending : worker->gifPending) ||
++                           transferState()->mfifoCompletion == channel))
+                 continue;
+         }
+         if ((channel == 0x10008000u && transferState()->vifDmaPending[0]) ||
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+index 8b0b9eb..11659db 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer.cpp
++++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
+@@ -152,9 +152,18 @@ bool PS2Memory::tryProcessMfifoDma(uint32_t channelBase, uint32_t chcr)
+             if (first) queueCompletedDmacCause(14u);
+         }
+     };
++    // With the VIF1/VU1 thread, drained bytes queue behind earlier VIF1/GIF DMA instead of waiting for it.
++    static thread_local std::vector<uint8_t> posted;
++    posted.clear(); // nothing left from a transfer that threw
++    const bool onWorker = ps2vif1worker::takesMfifo(*this);
+     const auto deliver = [&](const uint8_t *data, uint32_t bytes)
+     {
+-        if (drain == vif) { processVIF1Data(data, bytes); return; }
++        if (drain == vif)
++        {
++            if (onWorker) posted.insert(posted.end(), data, data + bytes);
++            else processVIF1Data(data, bytes);
++            return;
++        }
+         auto &pending = state.gif;
+         pending.insert(pending.end(), data, data + bytes);
+         size_t offset = 0;
+@@ -167,7 +176,8 @@ bool PS2Memory::tryProcessMfifoDma(uint32_t channelBase, uint32_t chcr)
+             const size_t payload = format == 0u ? loops * registers * 16u :
+                 format == 1u ? ((loops * registers * 8u + 15u) & ~15u) : loops * 16u;
+             if (pending.size() - offset < 16u + payload) break;
+-            submitGifPacket(GifPathId::Path3, pending.data() + offset, static_cast<uint32_t>(16u + payload));
++            if (onWorker) posted.insert(posted.end(), pending.data() + offset, pending.data() + offset + 16u + payload);
++            else submitGifPacket(GifPathId::Path3, pending.data() + offset, static_cast<uint32_t>(16u + payload));
+             offset += 16u + payload;
+         }
+         pending.erase(pending.begin(), pending.begin() + offset);
+@@ -175,7 +185,7 @@ bool PS2Memory::tryProcessMfifoDma(uint32_t channelBase, uint32_t chcr)
+     uint32_t tags = 0;
+     const auto consume = [&]
+     {
+-        if (!(m_ioRegisters[drain] & 0x100u)) return;
++        if (!(m_ioRegisters[drain] & 0x100u) || state.mfifoCompletion) return;
+         if (((m_ioRegisters[drain] >> 2u) & 3u) != 1u)
+             throw std::runtime_error("MFIFO drain requires source-chain mode");
+         state.consumerActive = true;
+@@ -268,7 +278,8 @@ bool PS2Memory::tryProcessMfifoDma(uint32_t channelBase, uint32_t chcr)
+             state.tagLoaded = false;
+             if (state.endTag)
+             {
+-                completeDmacChannel(drain, drain == vif ? 1u : 2u);
++                if (onWorker) state.mfifoCompletion = drain; // after the queued bytes run
++                else completeDmacChannel(drain, drain == vif ? 1u : 2u);
+                 state.consumerActive = false;
+                 return;
+             }
+@@ -295,5 +306,10 @@ bool PS2Memory::tryProcessMfifoDma(uint32_t channelBase, uint32_t chcr)
+         }
+         completeDmacChannel(spr, 8u);
+     }
++    if (onWorker && (!posted.empty() || state.mfifoCompletion))
++    {
++        ps2vif1worker::postMfifo(*this, posted, drain == gif);
++        ps2vif1worker::poll(*this); // an END with nothing left to run completes now
++    }
+     return true;
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 8d4d3d6..6e050b6 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -33,6 +33,7 @@ struct PS2Memory::TransferState
+     bool consumerActive = false;
+     bool tagLoaded = false;
+     bool endTag = false;
++    uint32_t mfifoCompletion = 0u; // drain whose END completes once the VIF1/VU1 thread is idle
+ };
+ 
+ inline constexpr uint32_t kCdvdRpcWaitType = 0x43445644u;
+@@ -71,4 +72,9 @@ namespace ps2vif1worker
+     void runOnEe(std::function<void()> fn);
+     // Called from the worker when it goes idle with a transfer to complete.
+     void setIdleNotify(PS2Memory &memory, std::function<void()> notify);
++    // True when MFIFO drain data goes to the thread (in order with VIF1/GIF DMA) instead of running inline.
++    bool takesMfifo(PS2Memory &memory);
++    // Queues drained bytes (VIF1 stream, or whole PATH3 GIF packets) and any END in
++    // TransferState::mfifoCompletion; both complete through sync/poll like a VIF1 DMA.
++    void postMfifo(PS2Memory &memory, std::vector<uint8_t> &bytes, bool gif);
+ }

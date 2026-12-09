@@ -21,6 +21,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <new>
 #include <memory>
 #include <span>
@@ -743,6 +746,7 @@ void mfifo_test(uint32_t mode, uint32_t disabled) {
     require((memory.readIORegister(drain) & 0x100u) != 0u, "Empty MFIFO lost its armed consumer");
     memory.writeIORegister(spr + 0x20u, disabled ? 3u : 1u);
     memory.writeIORegister(spr, 0x100u);
+    ps2vif1worker::sync(memory);
     if (disabled) {
         require(received.empty(), "Disabled DMAC transferred data");
         if (disabled == 1u) memory.writeIORegister(0x1000E000u, (mode << 2u) | 1u);
@@ -756,6 +760,7 @@ void mfifo_test(uint32_t mode, uint32_t disabled) {
         memory.writeIORegister(spr + 0x20u, 2u);
         memory.writeIORegister(spr, 0x100u);
     }
+    ps2vif1worker::sync(memory); // the drained bytes and the END run on the VIF1/VU1 thread when it is on
     require(received.size() == 32u && std::memcmp(received.data(), stream.data() + 4u, 32u) == 0,
             "MFIFO wrap/TTE changed the GIF packet");
     require((memory.readIORegister(drain) & 0x100u) == 0u, "END did not complete the consumer");
@@ -765,6 +770,54 @@ void mfifo_test(uint32_t mode, uint32_t disabled) {
             ((1u << 14u) | (1u << 8u) | (1u << (mode == 2u ? 1u : 2u))), "MFIFO completion/empty status missing");
     memory.writeIORegister(0x1000E010u, 1u << 14u);
     require(!(memory.readIORegister(0x1000E010u) & (1u << 14u)), "MFIFO empty status is not W1C");
+}
+
+// With the VIF1/VU1 thread busy, an MFIFO kick queues behind it instead of waiting. The drain END
+// completes after the queued bytes ran, and a DMAC poll meanwhile does not restart the drain.
+void mfifo_worker_test() {
+    constexpr uint32_t base = 0x20000u, spr = 0x1000D000u, vif = 0x10009000u;
+    const uint64_t packet[]{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
+    std::atomic<bool> entered{false}, release{false};
+    GifArbiter arbiter([&](const uint8_t *, uint32_t) {
+        entered = true;
+        while (!release) std::this_thread::yield();
+    });
+    PS2Memory memory;
+    require(memory.initialize(), "MFIFO worker memory initialization");
+    if (!ps2vif1worker::takesMfifo(memory)) return; // inline policy: mfifo_test covers it
+    memory.setGifArbiter(&arbiter);
+    std::memcpy(memory.getRDRAM() + 0x4000, packet, sizeof packet);
+    memory.writeIORegister(0x1000A010, 0x4000);
+    memory.writeIORegister(0x1000A020, 2);
+    memory.writeIORegister(0x1000A000, 0x101);
+    memory.processPendingTransfers();
+    std::thread releaser([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        release = true;
+    });
+    while (!entered) std::this_thread::yield();
+    std::array<uint32_t, 12> ring{(1u << 28u) | 1u, 0u, 0u, 0u, 0x0700ABCDu, 0u, 0u, 0u, 0x70000000u, 0u, 0u, 0u};
+    std::memcpy(memory.getRDRAM() + base, ring.data(), sizeof(ring));
+    memory.writeIORegister(0x1000E040u, 0xF0u);
+    memory.writeIORegister(0x1000E050u, base);
+    memory.writeIORegister(spr + 0x10u, base + 96u);
+    memory.writeIORegister(vif + 0x30u, base);
+    memory.writeIORegister(0x1000E000u, 9u);
+    memory.writeIORegister(vif, 0x105u);
+    const bool queued = !release;
+    const bool running = (memory.readIORegister(vif) & 0x100u) && !(memory.readIORegister(0x1000E010u) & 2u) &&
+                         memory.vif1_regs.mark != 0xABCDu;
+    memory.pollDmaRegisters();
+    const bool polledWhileBusy = !release;
+    releaser.join();
+    ps2vif1worker::sync(memory);
+    require(queued && polledWhileBusy, "MFIFO kick or DMAC poll waited for the VIF1/VU1 thread");
+    require(running, "MFIFO END completed before its queued bytes ran");
+    require(memory.vif1_regs.mark == 0xABCDu && !(memory.readIORegister(vif) & 0x100u) &&
+                (memory.readIORegister(0x1000E010u) & 2u) && !(memory.readIORegister(0x1000A000u) & 0x100u),
+            "MFIFO drain data, END or the earlier GIF DMA did not complete");
+    require(memory.readIORegister(vif + 0x30u) == base + 32u, "MFIFO drain did not stop at its END tag");
+    ps2vif1worker::shutdown(memory);
 }
 
 void dma_chain_test() {
@@ -793,6 +846,7 @@ void dma_chain_test() {
         memory.writeIORegister(vif + 0x30u, base);
         memory.writeIORegister(0x1000E000u, 9u);
         memory.writeIORegister(vif, 0x105u);
+        ps2vif1worker::sync(memory);
         require(!(memory.readIORegister(vif) & 0x100u), "MFIFO chain did not complete");
         require(((memory.readIORegister(vif) >> 4u) & 3u) == 0u, "CALL/RET left its address stack active");
         if (id != 2u) require(memory.readIORegister(0x10003C30u) == 0xABCDu, "MFIFO reference/inline data missing");
@@ -826,6 +880,7 @@ void dma_resume_test() {
     memory.writeIORegister(vif + 0x20u, 0xFFFF0001u);
     memory.writeIORegister(vif + 0x30u, base);
     memory.writeIORegister(vif, 0x105u); // resumed REFE, no new tag to fetch
+    ps2vif1worker::sync(memory);
     require(!(memory.readIORegister(vif) & 0x100u) && memory.readIORegister(vif + 0x20u) == 0u,
             "Resumed REFE did not complete");
     require(memory.readIORegister(0x10003C30u) == 0xABCDu, "Resumed REFE payload missing");
@@ -837,6 +892,7 @@ void dma_resume_test() {
     memory.writeIORegister(spr + 0x10u, base + 64u);
     memory.writeIORegister(vif + 0x30u, base);
     memory.writeIORegister(vif, 0x185u); // TIE stops after the first tag's payload
+    ps2vif1worker::sync(memory);
     require(!(memory.readIORegister(vif) & 0x100u) && memory.readIORegister(0x10003C30u) == 0xABCDu,
             "Tag IRQ/TIE did not stop at its payload boundary");
     require(memory.readIORegister(vif + 0x30u) == base + 32u, "CNT did not advance TADR with its payload");
@@ -1594,6 +1650,7 @@ int main(int argc, char** argv) {
         mfifo_test(3u, false);
         mfifo_test(2u, true);
         mfifo_test(2u, 2u);
+        mfifo_worker_test();
         dma_chain_test();
         dma_resume_test();
         spr_destination_chain_test();

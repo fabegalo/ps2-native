@@ -4,6 +4,8 @@
 
 **Decisões vigentes do mantenedor.** Aqui só o contrato e o estado; medições de ensaio ficam nas mensagens de commit e nas evidências locais.
 
+- **09/12/2026 — dreno MFIFO na worker VIF1/VU1 (aprovado pelo mantenedor).** Com a worker ativa, os bytes que o MFIFO drena para VIF1 ou PATH3 entram na mesma fila, em ordem com os DMAs VIF1/GIF anteriores, em vez de o EE esperar a worker e executá-los inline. O END do dreno conclui (CHCR STR, D_STAT, handlers) só depois que a worker executa esses bytes, como um DMA VIF1. O EE espera a worker só onde há dependência real: registradores GIF/VIF1, VIF1 para memória e um novo kick MFIFO/D_CTRL enquanto um END aguarda conclusão. Com `PS2N_VU1_THREAD=0`, o MFIFO continua inline.
+
 - **07/12/2026 — alpha Windows x64 (aprovado pelo mantenedor).** Distribuir o mesmo runtime pré-compilado, headers e ferramentas PS2Recomp como SDK relocável. O AOT reutiliza as funções CMake existentes e detecta MSVC/Windows SDK no destino; não há outro runtime, launcher ou supervisor. Fontes correspondentes e avisos acompanham o pacote. Compilar todo o runtime no primeiro uso foi a alternativa não escolhida.
 
 - **06/12/2026 — MODLOAD no HLE IOP existente (aprovado pelo mantenedor).** Conectar `LoadStartModule(7)` ao carregador/executor de módulos existente, com argumentos, ID, resultado real da inicialização e erros preservados; atender `IsIllegalBootDevice(15)` conforme a verificação original de caminhos. Executar o `HDDLOAD` original para oferecer seu RPC, preservando o Browser e um único estado IOP. Executar todo o MODLOAD original por AOT era a alternativa e não foi a escolha aprovada; não substituir o servidor por uma resposta de sucesso fabricada.
