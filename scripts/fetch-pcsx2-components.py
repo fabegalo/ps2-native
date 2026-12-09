@@ -21,17 +21,35 @@ def tree_hash(directory, excluded=()):
     return digest.hexdigest()
 
 
+def component_patches(entry):
+    """Ordered patch steps; each records the tree hash it applies to. A single 'patch' is one step."""
+    return entry.get('patches') or ([entry['patch']] if 'patch' in entry else [])
+
+
 def apply_component_patch(root, directory, entry, excluded):
-    patch = entry['patch']
-    if tree_hash(directory, excluded) != patch['base_tree_sha256']:
+    steps = component_patches(entry)
+    bases = [step['base_tree_sha256'] for step in steps]
+    current = tree_hash(directory, excluded)
+    if current not in bases:
         raise RuntimeError(f"Component patch base mismatch: {directory}; preserving existing files")
-    args = ['git', '-c', 'core.autocrlf=false', 'apply', '--directory',
-            entry['directory'], str(root / patch['file'])]
-    subprocess.run(args + ['--check'], cwd=root, check=True)
-    subprocess.run(args, cwd=root, check=True)
-    if tree_hash(directory, excluded) != entry['tree_sha256']:
-        subprocess.run(args + ['--reverse'], cwd=root, check=True)
-        raise RuntimeError(f"Component patch result mismatch: {directory}; restored base")
+    # A tree prepared with an earlier lock resumes from the first step it has not received yet.
+    applied = []
+    try:
+        for index in range(bases.index(current), len(steps)):
+            if index > bases.index(current) and tree_hash(directory, excluded) != bases[index]:
+                raise RuntimeError(f"Component patch step mismatch: {steps[index]['file']}")
+            # core.eol=lf: text=auto would give patched files the host line ending and a per-OS tree hash.
+            args = ['git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'apply', '--directory',
+                    entry['directory'], str(root / steps[index]['file'])]
+            subprocess.run(args + ['--check'], cwd=root, check=True)
+            subprocess.run(args, cwd=root, check=True)
+            applied.append(args)
+        if tree_hash(directory, excluded) != entry['tree_sha256']:
+            raise RuntimeError(f"Component patch result mismatch: {directory}; restored base")
+    except (RuntimeError, subprocess.CalledProcessError):
+        for args in reversed(applied):
+            subprocess.run(args + ['--reverse'], cwd=root, check=True)
+        raise
 
 
 def main(root=None):
@@ -44,8 +62,7 @@ def main(root=None):
     directories = {(root / entry['directory']).resolve() for entry in entries}
     for entry in entries:
         directory = root / entry['directory']
-        if 'patch' in entry:
-            patch = entry['patch']
+        for patch in component_patches(entry):
             if hashlib.sha256((root / patch['file']).read_bytes()).hexdigest() != patch['sha256']:
                 raise RuntimeError(f"Component patch hash mismatch: {patch['file']}")
         excluded = tuple(Path(item) for item in entry.get('excluded_directories', []))
@@ -54,7 +71,7 @@ def main(root=None):
                 raise RuntimeError('Excluded device directory must have its own locked entry')
         if directory.exists():
             if tree_hash(directory, excluded) != entry['tree_sha256']:
-                if 'patch' in entry and not args.check:
+                if component_patches(entry) and not args.check:
                     apply_component_patch(root, directory, entry, excluded)
                 else:
                     raise RuntimeError(f"Modified or incomplete component: {directory}; preserving existing files")
@@ -106,7 +123,7 @@ def main(root=None):
                         raise RuntimeError('Unsafe archive path')
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(source.extractfile(member).read())
-        if 'patch' in entry:
+        if component_patches(entry):
             apply_component_patch(root, directory, entry, excluded)
         if tree_hash(directory, excluded) != entry['tree_sha256']:
             raise RuntimeError(f"Extracted component differs from locked source: {directory}")

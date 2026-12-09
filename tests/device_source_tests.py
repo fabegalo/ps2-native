@@ -98,6 +98,30 @@ with tempfile.TemporaryDirectory() as temporary:
     except RuntimeError as error:
         assert 'base mismatch' in str(error)
     assert prepared.read_bytes() == b'local change\n'
+    # An ordered patch list starts at the step whose base matches the tree, so a tree prepared with an
+    # earlier lock resumes; a wrong result rolls every applied step back.
+    second = root / 'second.patch'
+    second.write_bytes(b'--- a/source.cpp\n+++ b/source.cpp\n@@ -1 +1 @@\n-patched\n+patched twice\n')
+    first_result = entry['tree_sha256']
+    (reference / 'source.cpp').write_bytes(b'patched twice\n')
+    entry['tree_sha256'] = sources.tree_hash(reference)
+    entry['patches'] = [entry.pop('patch'), dict(file=second.name, base_tree_sha256=first_result,
+                                                 sha256=hashlib.sha256(second.read_bytes()).hexdigest())]
+    for start in (b'original\n', b'patched\n'):
+        prepared.write_bytes(start)
+        prepare_patch()
+        assert prepared.read_bytes() == b'patched twice\n'
+    prepare_patch(check=True)
+    final_hash = entry['tree_sha256']
+    entry['tree_sha256'] = '0' * 64
+    prepared.write_bytes(b'original\n')
+    try:
+        prepare_patch()
+        raise AssertionError('Wrong patch list result was accepted')
+    except RuntimeError as error:
+        assert 'restored base' in str(error)
+    assert prepared.read_bytes() == b'original\n'
+    entry['tree_sha256'] = final_hash
     prepared.unlink()
     prepared.parent.rmdir()
     archive.write_bytes(b'wrong archive')
