@@ -172,6 +172,9 @@ function(ps2n_add_game id generated)
     add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL ${_sources} "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp")
     target_include_directories(ps2n-game-${id} PRIVATE "${generated}")
+    # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
+    target_precompile_headers(ps2n-game-${id} PRIVATE <stdexcept> [["ps2_runtime_macros.h"]] [["ps2_runtime.h"]]
+        [["ps2_syscalls.h"]] [["ps2_stubs.h"]] [["ps2_cg.h"]])
     target_link_libraries(ps2n-game-${id} PRIVATE ps2_runtime ps2n_pcsx2_audio ps2n_sdl_pad ps2n_pcsx2_microvu ps2n_gs_host_link)
     # Link the content archive without exporting its flags/includes to generated EE code.
     target_link_libraries(ps2n-game-${id} PRIVATE "$<TARGET_FILE:ps2n_content>")
@@ -204,6 +207,11 @@ function(ps2n_add_game id generated)
     target_sources(ps2n-game-${id} PRIVATE "${_console_source}")
     ps2n_add_ee_modules(ps2n-game-${id} "${_game_directory}")
     ps2n_add_vu1_blocks(ps2n-game-${id} "${_game_directory}")
+    # The precompiled header is forced into each source it covers: keep host and registration sources out.
+    get_target_property(_host_sources ps2n-game-${id} SOURCES)
+    list(REMOVE_ITEM _host_sources ${_sources})
+    list(FILTER _host_sources EXCLUDE REGEX "^[$]<")
+    set_source_files_properties(${_host_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     ps2x_group_ee_aot_sources(ps2n-game-${id} 1024 ${_sources})
     # The host reads the runtime's SIF RPC history (an SDK-internal header) for its opt-in trace.
     set_source_files_properties("${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
