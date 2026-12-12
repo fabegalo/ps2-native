@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/ps2-native-banner.webp" alt="ps2-native — banner de recompilação nativa do PlayStation 2" width="100%" />
+<img src="docs/assets/ps2-native-banner.png" alt="ps2-native — banner de recompilação nativa do PlayStation 2" width="100%" />
 
 # ps2-native
 
