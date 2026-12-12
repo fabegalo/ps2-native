@@ -32,6 +32,10 @@
 #if defined(PS2N_HAVE_MICROVU)
 #include "pcsx2_microvu.h"
 #endif
+#define PS2N_VU0_AOT_TRANSLATION
+#include "vu/ps2_vu1_upper.cpp"
+#include "vu/ps2_vu1_lower.cpp"
+#undef PS2N_VU0_AOT_TRANSLATION
 
 int device_boundary_test() {
     struct Spu final : ps2x::iop::IopSpu2Backend {
@@ -1000,7 +1004,7 @@ void cop0_count_test() {
     require(runtime.readCop0Count() == 7u, "Scheduler reset retained Count offset");
 }
 
-void vu0_call_state_test() {
+void vu0_call_state_test(bool microvu) {
     auto runtime = std::make_unique<PS2Runtime>();
     auto& memory = runtime->memory();
     require(memory.initialize() && runtime->syncCoreSubsystems(), "VU0 call fixture initialization");
@@ -1026,6 +1030,12 @@ void vu0_call_state_test() {
     R5900Context first{};
     uint64_t firstCycles = 0;
     auto oracle = std::make_unique<VU1Interpreter>(VU1Interpreter::Unit::VU0);
+    auto& vu0 = runtime->vu0();
+    vu0.registerVu0Pair<upperNop, 0x01e10004>();
+    vu0.registerVu0Pair<0x01e108a8, lowerNop>();
+    vu0.registerVu0Pair<upperNop, 0x03e01005>();
+    vu0.registerVu0Pair<upperNop | 0x40000000, lowerNop>();
+    vu0.registerVu0Pair<upperNop, lowerNop>();
     const int rounding = std::fegetround();
     for (unsigned repeat = 0; repeat < 8; ++repeat) {
         pair(0, 0x01e10004); // LQ.xyzw vf1, 4(vi0).
@@ -1100,6 +1110,25 @@ void vu0_call_state_test() {
             runtime->executeVU0Microprogram(memory.getRDRAM(), &context, context.vu0_tpc);
             require(context.vi[2] == 9, "VU0 did not resume after a D/T-bit stop");
         }
+    }
+    if (!microvu) {
+        require(vu0.vu0NativePairs >= 40, "Prepared VU0 pairs were not dispatched");
+        vu0.registerVu0Pair<0x41e208eb, lowerNop>();
+        auto runExtreme = [&](uint32_t upper, uint32_t expected) {
+            pair(0, lowerNop, upper);
+            pair(8, lowerNop);
+            auto context = seed;
+            context.vu0_vf[1] = _mm_castsi128_ps(_mm_set1_epi32(0x7fc00001));
+            context.vu0_vf[2] = _mm_set1_ps(1.f);
+            runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
+            require(uint32_t(_mm_cvtsi128_si32(_mm_castps_si128(context.vu0_vf[3]))) == expected,
+                    "VU0 extreme lost raw bits or ran stale microcode");
+        };
+        const auto misses = vu0.vu0ReferencePairs;
+        runExtreme(0x41e208eb, 0x7fc00001);
+        require(vu0.vu0ReferencePairs == misses, "Prepared MAX used the reference operation");
+        runExtreme(0x41e208ef, 0x3f800000);
+        require(vu0.vu0ReferencePairs == misses + 1, "Changed VU0 pair retained a stale native binding");
     }
     require(std::fegetround() == rounding && !std::memcmp(memory.getVU1Data(), vu1.data(), vu1.size()),
             "VU0 execution changed host rounding or VU1 memory");
@@ -1657,7 +1686,7 @@ int main(int argc, char** argv) {
         spr_interleave_test();
         transfer_lifetime_test();
         cop0_count_test();
-        vu0_call_state_test();
+        vu0_call_state_test(argc > 1);
 #if defined(PS2N_HAVE_MICROVU)
         if (argc > 1) vu0_shared_register_test();
 #endif

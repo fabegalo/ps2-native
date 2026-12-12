@@ -1,0 +1,69 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+@@ -13,6 +13,11 @@
+ #include "MTVU.h"
+ #include "pcsx2_vu1_aot.h"
+ 
++#ifdef USE_SSE2NEON
++#include "sse2neon.h"
++#else
++#include <immintrin.h>
++#endif
+ #include <cfenv>
+ #include <cmath>
+ #include <float.h>
+@@ -148,6 +153,35 @@
+         return result;
+     }
+ 
++    // AOT knows the lanes and registers. Use the same integer comparisons on
++    // ARM64 (sse2neon) and x64, preserving flags and all masked destination lanes.
++    template<u32 Word, auto Execute>
++    inline void execUpper(VURegs *vu)
++    {
++        constexpr u32 op = Word & 63u, fd = (Word >> 6) & 31u;
++        if constexpr (op == 0x2bu || op == 0x2fu || (op >= 0x10u && op <= 0x17u) || op == 0x1du || op == 0x1fu)
++        {
++            if constexpr (fd == 0) return;
++            constexpr u32 fs = (Word >> 11) & 31u, ft = (Word >> 16) & 31u;
++            constexpr bool maximum = op == 0x2bu || op == 0x1du || (op >= 0x10u && op <= 0x13u);
++            const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(vu->VF[fs].UL));
++            __m128i b;
++            if constexpr (op == 0x1du || op == 0x1fu) b = _mm_set1_epi32(vu->VI[REG_I].UL);
++            else if constexpr (op <= 0x17u) b = _mm_set1_epi32(vu->VF[ft].UL[op & 3u]);
++            else b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(vu->VF[ft].UL));
++            const auto bothNegative = _mm_srai_epi32(_mm_and_si128(a, b), 31);
++            auto useA = _mm_xor_si128(_mm_cmpgt_epi32(a, b), bothNegative);
++            if constexpr (!maximum) useA = _mm_xor_si128(useA, _mm_set1_epi32(-1));
++            const auto result = _mm_blendv_epi8(b, a, useA);
++            constexpr u32 lanes = (Word >> 21) & 15u;
++            const auto mask = _mm_set_epi32(-(int)(lanes & 1), -(int)((lanes >> 1) & 1),
++                                            -(int)((lanes >> 2) & 1), -(int)((lanes >> 3) & 1));
++            auto *dst = reinterpret_cast<__m128i *>(vu->VF[fd].UL);
++            _mm_storeu_si128(dst, _mm_blendv_epi8(_mm_loadu_si128(dst), result, mask));
++        }
++        else Execute();
++    }
++
+     template <u32 Upper, u32 Lower>
+     inline void step(VURegs *VU)
+     {
+@@ -194,7 +228,7 @@
+                 VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
+ 
+             VU1.code = Upper;
+-            upperOp();
++            execUpper<Upper, upperOp>(VU);
+ 
+             VU->VI[REG_I].UL = Lower;
+             memset(&lregs, 0, sizeof(lregs));
+@@ -243,7 +277,7 @@
+             }
+ 
+             VU1.code = Upper;
+-            upperOp();
++            execUpper<Upper, upperOp>(VU);
+ 
+             if (discard == 0)
+             {

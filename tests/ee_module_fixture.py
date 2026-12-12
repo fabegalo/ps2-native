@@ -9,6 +9,10 @@ tool, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 # moved: a relocatable module (jal to its own function, lui/addiu of its address) that runs wherever
 # the test places it; live.txt lists the words a loader rewrites.
 for name, words, live in (
+    # PMULTH, VMAX / VMINI (vector, x broadcast, I), and Q reads before/after VWAITQ and at issue 6/7.
+    ('vector', (0x70221f09, 0x4be208eb, 0x4be2092f, 0x4be20950, 0x4be20994, 0x4be009dd,
+                0x4be00a1f, 0x4a0a4bbc, 0x4b0002e0, 0x4a0003bf, 0x4b000320,
+                0x4a0f4bbc, 0, 0, 0, 0, 0, 0x4b000360, 0x4b0003a0, 0x03e00008, 0), None),
     ('branch', (0x10000003, 0, 0xffffffff, 0x0fffffff, 0x2402002a, 0x03e00008, 0), None),
     ('likely', (0x50850003, 0x24020063, 0x03e00008, 0, 0x2402002a, 0x03e00008, 0), None),
     ('nested', (0x10800007, 0x14a0000a, 0x24420001, 0x24630001, 0x03e00008, 0, 0, 0,

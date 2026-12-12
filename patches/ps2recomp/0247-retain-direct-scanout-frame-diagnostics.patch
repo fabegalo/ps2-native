@@ -1,0 +1,37 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -481,7 +481,7 @@
+         s_lastPresentationTick = currentTick;
+         s_hasLatchedInitialFrame = true;
+     }
+-    if (s_direct)
++    if (s_direct && (!s_perfLog || !needsLatch))
+     {
+         outWidth = outHeight = 0;
+         return;
+@@ -506,6 +506,11 @@
+                                                    &sourceFbp,
+                                                    &usedPreferredDisplaySource))
+     {
++        if (s_direct)
++        {
++            outWidth = outHeight = 0;
++            return;
++        }
+         Image blank = GenImageColor(tex.width, tex.height, MAGENTA);
+         UpdateTexture(tex, blank.data);
+         UnloadImage(blank);
+@@ -558,6 +563,12 @@
+             s_lastBlackDisplayFbp = displayFbp;
+             s_lastBlackSourceFbp = sourceFbp;
+         }
++    }
++
++    if (s_direct)
++    {
++        outWidth = outHeight = 0;
++        return;
+     }
+ 
+     PS2_IF_AGRESSIVE_LOGS({

@@ -94,6 +94,23 @@ int main() {
                 }
                 const bool running = core.executeInstruction(cpu);
                 const auto emitted = registry.execute(actual, native);
+                // Independent byte model for forwarded unaligned loads. The core
+                // and emitter can agree with each other on a wrong merge mask.
+                const auto instruction = reference.read32(initial.pc);
+                const auto op = instruction >> 26;
+                if ((op == 34 || op == 38) && ((instruction >> 16) & 31) == 2) {
+                    const uint32_t ea = initial.gpr[1] + int16_t(instruction);
+                    const unsigned lane = ea & 3;
+                    uint32_t merged = initial.pendingLoad ? initial.pendingLoadValue : initial.gpr[2];
+                    for (unsigned byte = 0; byte < 4; ++byte) {
+                        if (op == 34 ? byte > lane : byte < lane) continue;
+                        const unsigned shift = 8 * (op == 34 ? byte + 3 - lane : byte - lane);
+                        const uint32_t value = reference.read8((ea & ~3u) + byte);
+                        merged = (merged & ~(255u << shift)) | (value << shift);
+                    }
+                    require(actual.pendingLoad && actual.pendingLoadReg == 2 && actual.pendingLoadValue == merged,
+                            "Unaligned IOP load diverged from byte reference");
+                }
                 if (!emitted || *emitted != running || !equal(cpu, actual)) {
                     std::cerr << "Mismatch index=" << index << " seed=" << seed << " word=0x" << std::hex
                               << reference.read32(nativeModule.base + index * 4) << '\n';

@@ -32,6 +32,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
+#include <unordered_set>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -41,6 +43,7 @@
 void ps2n_register_iop_modules();
 void ps2n_register_ee_modules(EeScheduler& scheduler);
 void ps2n_register_vu1_blocks();
+void ps2n_register_vu0_pairs(VU1Interpreter&);
 #include "vu_pcsx2/pcsx2_vu1_aot.h"
 #ifdef PS2N_HAVE_MICROVU
 #include "pcsx2_microvu.h"
@@ -458,6 +461,30 @@ int run_game(int argc, char** argv) {
         std::unique_ptr<ps2native::PersistentNvm> persistentNvm;
         PCSX2Audio audio;
         PS2Runtime runtime;
+#ifdef USE_SSE2NEON
+        const char* vu0Mode = std::getenv("PS2N_VU0_AOT");
+        if (!vu0Mode || std::strcmp(vu0Mode, "0")) {
+            ps2n_register_vu0_pairs(runtime.vu0());
+            if (elf.parent_path().filename() == "cd") {
+                const auto dir = elf.parent_path().parent_path() / "vu0";
+                ps2native::create_directories(dir);
+                const auto log = dir / "recorded.txt";
+                if (std::filesystem::exists(log) && std::filesystem::file_size(log) > 1024 * 1024)
+                    throw std::runtime_error("VU0 recording exceeds limit");
+                std::unordered_set<uint64_t> known;
+                std::ifstream input(log);
+                for (uint64_t pair; input >> std::hex >> pair;) known.insert(pair);
+                runtime.vu0().recordVu0Miss = [log, known = std::move(known)](uint64_t pair) mutable {
+                    if (known.size() >= 8192 || !known.insert(pair).second) return;
+                    char text[20];
+                    std::snprintf(text, sizeof text, "%016llx\n", static_cast<unsigned long long>(pair));
+                    if (!std::ofstream(log, std::ios::app | std::ios::binary).write(text, 17).flush())
+                        throw std::runtime_error("Cannot append VU0 pair");
+                    if (known.size() == 8192) std::cerr << "[vu0-aot] recording limit reached\n";
+                };
+            }
+        }
+#endif
         PS2HostDevices devices{&audio};
         if (sourceFirmware) {
             const auto& nvm = sourceFirmware->nvm;
@@ -599,6 +626,9 @@ int run_game(int argc, char** argv) {
         bool initializeSystem = true;
         for (;;) try {
             runtime.run(initializeSystem);
+            if (runtime.vu0().vu0NativePairs || runtime.vu0().vu0ReferencePairs)
+                std::cerr << "[vu0-aot] native=" << runtime.vu0().vu0NativePairs
+                          << " reference=" << runtime.vu0().vu0ReferencePairs << '\n';
             break;
         } catch (const ps2native::host::ConsoleResetRequest&) {
             if (!console) throw;

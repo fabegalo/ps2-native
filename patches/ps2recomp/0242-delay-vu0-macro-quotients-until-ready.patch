@@ -1,0 +1,149 @@
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -128,6 +128,7 @@
+ 
+     void ControlFlowEmitter::emitDelaySlot(std::string_view indent, uint32_t continuationPc)
+     {
++        m_ss << indent << "ctx->advanceVu0Q(1u);\n";
+         if (!hasRealDelaySlot())
+         {
+             return;
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -397,6 +397,14 @@
+         // Module code is checked against its image once, at the function entry: code replaced between calls
+         // (overlays, unloaded modules) stops there without paying a RAM compare per instruction.
+         bool entryGuarded = false;
++        // Count guest issue slots in straight-line runs. Flush before a COP2
++        // operation or branch, and on the fall-through edge of an internal label.
++        unsigned qElapsed = 0;
++        auto advanceQ = [&]() {
++            if (qElapsed)
++                out(ChunkKind::Instruction, "    ctx->advanceVu0Q(" + std::to_string(qElapsed) + "u);\n");
++            qElapsed = 0;
++        };
+ 
+         for (size_t i = 0; i < instructions.size(); ++i)
+         {
+@@ -405,6 +413,7 @@
+ 
+             if (internalTargets.contains(inst.address))
+             {
++                advanceQ();
+                 constantRegisters.clear();
+                 out(ChunkKind::Label, "label_" + hex(inst.address) + ":\n");
+             }
+@@ -428,6 +437,9 @@
+                         ss << "    " << guard;
+                         entryGuarded = true;
+                     }
++                ++qElapsed;
++                if (inst.hasDelaySlot || inst.opcode == OPCODE_COP2 || i + 1 == instructions.size())
++                    advanceQ();
+                 if (inst.hasDelaySlot)
+                 {
+                     const bool hasDecodedDelaySlot =
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -75,14 +75,14 @@
+         uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+ 
+-        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fdiv(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->issueVu0Q(ps2_fdiv(fs, ft), 7u); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VSQRT(const Instruction &inst)
+     {
+         uint8_t ftf = inst.vectorInfo.ftf;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_fsqrt(ft); }}", ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->issueVu0Q(ps2_fsqrt(ft), 7u); }}", ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VRSQRT(const Instruction &inst)
+@@ -92,7 +92,7 @@
+         uint8_t ftf = inst.vectorInfo.ftf;
+         uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_frsqrt(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->issueVu0Q(ps2_frsqrt(fs, ft), 13u); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
+diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_translator.cpp
+--- a/ps2xRecomp/src/lib/vu_translator.cpp
++++ b/ps2xRecomp/src/lib/vu_translator.cpp
+@@ -91,7 +91,7 @@
+             case VU0_CR_I:
+                 return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_i, &tmp, sizeof(tmp)); }}", rt);
+             case VU0_CR_Q:
+-                return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_q, &tmp, sizeof(tmp)); }}", rt);
++                return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); ctx->vu0_q_remaining = 0; std::memcpy(&ctx->vu0_q, &tmp, sizeof(tmp)); }}", rt);
+             case VU0_CR_CMSAR0:
+                 return fmt::format("ctx->vu0_cmsar0 = GPR_U32(ctx, {});", rt);
+             case VU0_CR_FBRST:
+@@ -215,7 +215,7 @@
+                 case VU0_S2_VRSQRT:
+                     return m_codeGenerator.translateVU_VRSQRT(inst);
+                 case VU0_S2_VWAITQ:
+-                    return fmt::format("// VWAITQ (Q already resolved in this runtime)");
++                    return fmt::format("ctx->advanceVu0Q(UINT32_MAX);");
+                 case VU0_S2_VMTIR:
+                     return m_codeGenerator.translateVU_VMTIR(inst);
+                 case VU0_S2_VMFIR:
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -144,6 +144,29 @@
+     float f_acc;    // FPU accumulator
+     uint32_t fcr31; // Control/status register
+ 
++    // FDIV is independent of the integer and vector consumers of Q. Keep this
++    // state in the saved EE context, including across translated block exits.
++    float vu0_next_q;
++    uint32_t vu0_q_remaining;
++
++    void advanceVu0Q(uint32_t elapsed)
++    {
++        if (!vu0_q_remaining) return;
++        if (elapsed < vu0_q_remaining) vu0_q_remaining -= elapsed;
++        else
++        {
++            vu0_q = vu0_next_q;
++            vu0_q_remaining = 0;
++        }
++    }
++
++    void issueVu0Q(float result, uint32_t latency)
++    {
++        advanceVu0Q(UINT32_MAX); // another divide waits for the previous FDIV
++        vu0_next_q = result;
++        vu0_q_remaining = latency;
++    }
++
+     R5900Context()
+     {
+         std::memset(this, 0, sizeof(*this));
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -236,6 +236,7 @@
+         ctx->vu0_clip_flags2 = 0;
+         ctx->vu0_mac_flags = 0;
+         ctx->vu0_status = 0;
++        ctx->vu0_q_remaining = 0;
+         ctx->vu0_q = 1.0f;
+         ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
+         ctx->vu0_vpu_stat = 0;
+@@ -1702,6 +1703,7 @@
+     ps2vif1worker::sync(m_memory);
+     // The native runner only uses architectural state, which the import fully initializes.
+     if (!pcsx2vu0::hasRunner()) m_vu0.reset();
++    ctx->advanceVu0Q(UINT32_MAX);
+     copyVu0ContextToState(ctx, m_vu0.state());
+     if (!pcsx2vu0::run(vu0Code, vu0Data, startPC, m_vu0.state(), m_memory.getVU0CodeGeneration(), 4096))
+         m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,

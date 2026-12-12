@@ -160,6 +160,8 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
                      'cmake/PS2NativeGame.cmake', 'cmake/PreparedContent.cmake',
                      'external/ps2recomp/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp',
                      'external/ps2recomp/ps2xRuntime/src/lib/vu_pcsx2/VUflags.cpp',
+                     'external/ps2recomp/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp',
+                     'external/ps2recomp/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp',
                      'external/ps2recomp/ps2xRuntime/cmake/PS2EEAot.cmake',
                      'external/ps2recomp/ps2xRuntime/cmake/ReleaseMode.cmake',
                      'external/ps2recomp/ps2xIOP/cmake/PS2IOPAot.cmake',

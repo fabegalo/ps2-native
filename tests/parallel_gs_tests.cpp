@@ -2,6 +2,7 @@
 #include "gs_interface.hpp"
 #include "gs_dump_parser.hpp"
 #include "context.hpp"
+#include "thread_id.hpp"
 #include "memory_allocator.hpp"
 #include "runtime/gs/ps2_gs_memory.h"
 #include "runtime/gs/gs_frontend.h"
@@ -25,6 +26,9 @@
 #include <thread>
 #include <chrono>
 #include <cstdlib>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -97,6 +101,7 @@ public:
     unsigned packetFpcr = 0;
 #endif
     void submitGsPacket(const uint8_t* data, uint32_t size) override {
+        Util::register_thread_index(0);
         if (failPacket) throw std::runtime_error("injected packet failure");
         packetRounding = std::fegetround();
 #if defined(_M_X64) || defined(__SSE__)
@@ -106,6 +111,7 @@ public:
         gpu.gif_transfer(0, data, size);
     }
     void writeGsRegister(uint8_t address, uint64_t value) override {
+        Util::register_thread_index(0);
         ++registers;
         gpu.write_register(static_cast<ParallelGS::RegisterAddr>(address), value);
     }
@@ -130,6 +136,151 @@ public:
     void SnapshotVram(std::vector<uint8_t>& out) const override { cpu.SnapshotVram(out); }
     GSTransferSnapshot GetTransferSnapshot() const override { return cpu.GetTransferSnapshot(); }
 };
+
+static void gsOption(const char* key, const char* value) {
+#ifdef _WIN32
+    _putenv_s(key, value ? value : "");
+#else
+    if (value) setenv(key, value, 1);
+    else unsetenv(key);
+#endif
+}
+
+static void enhancedScene(const std::filesystem::path& cache) {
+    using namespace ParallelGS;
+    const auto pack = cache.parent_path() /
+        ("ps2n-tex-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    require(std::filesystem::create_directory(pack), "Cannot create HD fixture directory");
+    const auto png = pack / "502dd70c79954762-00000cc0.png";
+    struct Cleanup {
+        std::filesystem::path file;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove(file, ec);
+            std::filesystem::remove(file.parent_path(), ec);
+        }
+    } cleanup{png};
+    // 16x16 opaque RGB (255,153,51) for the 8x8 0x80aabbcc PSMCT32 texture.
+    static constexpr unsigned char image[] = {
+        0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,
+        0x48,0x44,0x52,0x00,0x00,0x00,0x10,0x00,0x00,0x00,0x10,0x08,0x02,
+        0x00,0x00,0x00,0x90,0x91,0x68,0x36,0x00,0x00,0x00,0x16,0x49,0x44,
+        0x41,0x54,0x78,0x9c,0x63,0xf8,0x3f,0xd3,0x98,0x24,0xc4,0x30,0xaa,
+        0x61,0x54,0xc3,0xf0,0xd5,0x00,0x00,0xd0,0x41,0xcb,0x10,0x2a,0x9a,
+        0x91,0xf5,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,0x42,0x60,
+        0x82
+    };
+    std::ofstream(png, std::ios::binary).write(reinterpret_cast<const char*>(image), sizeof image);
+    std::vector<uint8_t> reference;
+    auto render = [&](const char* option) {
+        GSRegisters regs{};
+        Reg64<SMODE1Bits> smode{};
+        smode.desc.CMOD = SMODE1Bits::CMOD_NTSC;
+        smode.desc.LC = SMODE1Bits::LC_ANALOG;
+        regs.smode1 = smode.bits;
+        gsOption("PS2N_GS_SSAA", "1");
+        const bool hd = option && !std::strcmp(option, "PS2N_GS_TEXTURES");
+        if (option) gsOption(option, hd ? pack.string().c_str() : "1");
+        auto backend = ps2n_parallel_gs(regs, true, cache);
+        gsOption("PS2N_GS_SSAA", nullptr);
+        if (option) gsOption(option, nullptr);
+        std::vector<uint8_t> vram(4194304);
+        for (unsigned x=0; x<8; ++x) for (unsigned y=0; y<8; ++y)
+            GSMem::WriteCT32(vram.data(), 256, 1, x, y, 0x80aabbcc);
+        backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+        auto& commands = dynamic_cast<GSCommandBackend&>(*backend);
+        auto write = [&](RegisterAddr address, auto bits) {
+            commands.writeGsRegister(static_cast<uint8_t>(address), Reg64<decltype(bits)>(bits).bits);
+        };
+        FRAMEBits frame{};
+        frame.FBW = 1;
+        write(RegisterAddr::FRAME_1, frame);
+        ZBUFBits depth{};
+        depth.ZBP = 4;
+        write(RegisterAddr::ZBUF_1, depth);
+        SCISSORBits scissor{};
+        scissor.SCAX1 = scissor.SCAY1 = 63;
+        write(RegisterAddr::SCISSOR_1, scissor);
+        PRMODECONTBits control{};
+        control.AC = 1;
+        write(RegisterAddr::PRMODECONT, control);
+        TESTBits test{};
+        test.ZTE = 1;
+        test.ZTST = 2;
+        write(RegisterAddr::TEST_1, test);
+        PRIMBits prim{};
+        prim.PRIM = uint32_t(PRIMType::TriangleList);
+        write(RegisterAddr::PRIM, prim);
+        auto color = [&](unsigned value) {
+            RGBAQBits rgba{};
+            rgba.R = rgba.G = rgba.B = value;
+            rgba.A = 128;
+            rgba.Q = 1;
+            write(RegisterAddr::RGBAQ, rgba);
+        };
+        auto vertex = [&](unsigned x, unsigned y, unsigned z) {
+            XYZBits p{};
+            p.X = x*16; p.Y = y*16; p.Z = z;
+            write(RegisterAddr::XYZ2, p);
+        };
+        color(64);
+        vertex(0,0,100000); vertex(128,0,100000); vertex(0,128,100000);
+        color(192);
+        vertex(4,4,103000); vertex(60,4,103000); vertex(4,39,103000);
+        // Untextured HUD sprite without a Z test. Effects must leave it alone.
+        test.ZTST = 1;
+        write(RegisterAddr::TEST_1, test);
+        depth.ZMSK = 1;
+        write(RegisterAddr::ZBUF_1, depth);
+        prim.PRIM = uint32_t(PRIMType::Sprite);
+        write(RegisterAddr::PRIM, prim);
+        color(125);
+        vertex(16,8,0); vertex(32,24,0);
+        TEX0Bits tex{};
+        tex.TBP0 = 256; tex.TBW = 1; tex.TW = tex.TH = 3;
+        tex.TCC = 1; tex.TFX = 1;
+        write(RegisterAddr::TEX0_1, tex);
+        prim.TME = prim.FST = 1;
+        write(RegisterAddr::PRIM, prim);
+        UVBits uv{};
+        write(RegisterAddr::UV, uv);
+        vertex(40,40,0);
+        uv.U = uv.V = 8*16;
+        write(RegisterAddr::UV, uv);
+        vertex(48,48,0);
+        GSPresentationRequest request{};
+        request.pmode = 1 | (1ull << 5) | (255ull << 8);
+        request.dispfb1 = 1ull << 9;
+        request.display1 = 636ull | (25ull << 12) | (3ull << 23) | (255ull << 32) | (63ull << 44);
+        backend->Flush();
+        auto result = backend->Present(request);
+        require(!result.pixels.empty(), "Enhanced scene was not scanned out");
+        std::vector<uint8_t> snapshot;
+        backend->SnapshotVram(snapshot);
+        if (!option) reference = snapshot;
+        require(snapshot.size() == 4194304 && snapshot == reference, "Enhanced effect wrote back to GS memory");
+        return result.pixels;
+    };
+    auto original = render(nullptr);
+    for (auto option : {"PS2N_GS_SHARPEN", "PS2N_GS_SMAA", "PS2N_GS_AO", "PS2N_GS_TEXTURES"}) {
+        auto output = render(option);
+        require(output.size() == original.size(), "Enhanced effect resized scanout");
+        unsigned changed = 0, hud = 0;
+        for (size_t i=0; i<output.size(); i+=4) {
+            if (original[i] == 125) {
+                require(!std::memcmp(&output[i], &original[i], 4), "Enhanced effect contaminated HUD");
+                ++hud;
+            }
+            changed += original[i] != output[i];
+            if (!std::strcmp(option, "PS2N_GS_TEXTURES") && original[i] != output[i])
+                require(original[i] == 0xcc && output[i] == 255 && output[i+1] == 153 && output[i+2] == 51,
+                        "HD texture changed unrelated pixels");
+        }
+        std::cout << option << " changed=" << changed << " HUD=" << hud << std::endl;
+        require(hud == 256 && changed > 0, "Missing scene effect or HUD fixture");
+        if (!std::strcmp(option, "PS2N_GS_TEXTURES")) require(changed == 64, "HD sprite coverage mismatch");
+    }
+}
 
 static void frontendCommands(Vulkan::Device& device) {
     ParallelGS::GSInterface gpu;
@@ -266,6 +417,17 @@ static void frontendCommands(Vulkan::Device& device) {
     std::ofstream(pipelineCache, std::ios::binary) << "not a pipeline cache, long enough to pass the size check";
     const auto corruptSize = std::filesystem::file_size(pipelineCache);
     for (bool enhanced : {false, true}) {
+#ifdef _WIN32
+        struct HiddenParent {
+            HWND hwnd = nullptr;
+            ~HiddenParent() { if (hwnd) DestroyWindow(hwnd); }
+        } window;
+        if (const auto* direct = std::getenv("PS2N_GS_DIRECT"); direct && !std::strcmp(direct, "1")) {
+            window.hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 480, nullptr,
+                                          nullptr, GetModuleHandleW(nullptr), nullptr);
+            require(window.hwnd != nullptr, "Hidden test window unavailable");
+        }
+#endif
         const auto capture = std::filesystem::temp_directory_path() /
             (std::filesystem::path(u8"ps2n-\u6355\u83b7-\u00e1-").native() +
              std::filesystem::path(std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gs").native());
@@ -321,6 +483,22 @@ static void frontendCommands(Vulkan::Device& device) {
             require(pixels.size() == size_t(width) * height * 4, "scanout byte count mismatch");
             require(width == expected.width && height == expected.height && pixels == expected.pixels,
                     "window upload changed GPU scanout rows");
+#ifdef _WIN32
+            if (window.hwnd) {
+                const unsigned w = frame < 3 ? 640 : 512;
+                require(host.latchHostPresentationFrame(window.hwnd, w, 480), "GS window missed direct scanout");
+                std::vector<uint8_t> readback;
+                uint32_t rw = 0, rh = 0;
+                require(!host.copyLatchedHostPresentationFrame(readback, rw, rh),
+                        "Direct scanout leaked stale host pixels");
+                _putenv_s("PS2N_GS_COMPARE", "1");
+                const bool direct = host.latchHostPresentationFrame(window.hwnd, w, 480);
+                _putenv_s("PS2N_GS_COMPARE", "");
+                require(direct && host.copyLatchedHostPresentationFrame(readback, rw, rh) &&
+                        rw == width && rh == height && readback == pixels,
+                        "Direct scanout changed capture pixels");
+            }
+#endif
             size_t lit = 0;
             for (size_t i = 0; i < pixels.size(); i += 4) {
                 require(pixels[i + 3] == 255, "GS framebuffer alpha leaked into window transparency");
@@ -469,6 +647,7 @@ static void frontendCommands(Vulkan::Device& device) {
                   << ", VRAM, FIFO, recycled contexts, enhanced=" << enhanced << std::endl;
     }
     require(std::filesystem::file_size(pipelineCache) > corruptSize, "paraLLEl-GS pipeline cache was not saved");
+    enhancedScene(pipelineCache);
     std::filesystem::remove(pipelineCache);
     device.wait_idle();
     std::cout << "PASS original GIF/packed command boundary, full CPU/GPU VRAM, rejection and queued errors" << std::endl;
@@ -659,6 +838,7 @@ static void signedQTexture(Vulkan::Device& device) {
 }
 
 int main() try {
+    Util::register_thread_index(0);
     GSMem::InitLookupTables();
     {
         // PATH2 header: A+D x4, then an IMAGE tag whose 4 qwords come in the next packet.

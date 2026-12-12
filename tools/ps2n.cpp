@@ -723,6 +723,36 @@ std::vector<ExecModule> xff_modules(const Game& game) {
     return modules;
 }
 
+// A VU0 pair is independent of its address. Compile only pairs reached in this revision.
+void generate_vu0_pairs(const Game& game) {
+    const auto directory = game.dir / "vu0";
+    const auto input = directory / "recorded.txt";
+    if (!fs::exists(input)) return;
+    if (fs::file_size(input) > 1024 * 1024) throw std::runtime_error("VU0 record limit exceeded");
+    std::istringstream records(read_text(input));
+    std::set<uint64_t> seen;
+    std::vector<uint64_t> words;
+    for (std::string line; std::getline(records, line);) {
+        if (line.size() != 16 || line.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            throw std::runtime_error("Invalid VU0 pair record");
+        const uint64_t word = std::stoull(line, nullptr, 16);
+        if (seen.insert(word).second) words.push_back(word);
+        if (words.size() > 8192) throw std::runtime_error("Too many recorded VU0 pairs");
+    }
+    for (size_t first = 0; first < words.size(); first += 128) {
+        const auto name = "pairs_" + std::to_string(first / 128);
+        std::ostringstream code;
+        code << "#define PS2N_VU0_AOT_TRANSLATION\n#include \"vu/ps2_vu1_upper.cpp\"\n"
+                "#include \"vu/ps2_vu1_lower.cpp\"\nvoid ps2n_vu0_" << name << "(VU1Interpreter& vu) {\n" << std::hex;
+        for (size_t i = first; i < std::min(words.size(), first + 128); ++i)
+            code << "    vu.registerVu0Pair<0x" << uint32_t(words[i] >> 32) << "u, 0x"
+                 << uint32_t(words[i]) << "u>();\n";
+        code << "}\n";
+        const auto path = directory / (name + ".cpp");
+        if (!fs::exists(path) || read_text(path) != code.str()) write_text(path, code.str());
+    }
+}
+
 // Translates the VU1 blocks a game session recorded (vu1/recorded.txt, "pc word0 word1 ..." in hex) into
 // vu1/blocks_<n>.cpp: each pair runs PCSX2's VU1 interpreter step with its words as constants. Keys match
 // pcsx2vu1::aot::blockKey; first-recorded order keeps earlier files unchanged when blocks are added.
@@ -864,6 +894,7 @@ void ensure_prepared(Game& game, bool configure = false) {
     run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");
     if (!generation_current(game)) recompile(game);
+    generate_vu0_pairs(game);
     generate_vu1_blocks(game);
     build(game, configure);
 }

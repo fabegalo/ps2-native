@@ -1,0 +1,243 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -2,6 +2,8 @@
+ #define PS2_VU1_H
+ 
+ #include <array>
++#include <functional>
++#include <unordered_map>
+ #include <cstdint>
+ 
+ class GS;
+@@ -48,6 +50,17 @@
+ 
+     void reset();
+ 
++    // A VU0 pair is reusable at any PC. Both instruction words are part of the
++    // key. The scheduler still owns conflicts, branch delays, flags and timing.
++    template<uint32_t Upper, uint32_t Lower>
++    void registerVu0Pair()
++    {
++        m_vu0Pairs.emplace((uint64_t(Upper) << 32) | Lower,
++            NativePair{&VU1Interpreter::upperAot<Upper>, &VU1Interpreter::lowerAot<Lower>});
++    }
++    std::function<void(uint64_t)> recordVu0Miss;
++    uint64_t vu0NativePairs = 0, vu0ReferencePairs = 0;
++
+     void execute(uint8_t *vuCode, uint32_t codeSize,
+                  uint8_t *vuData, uint32_t dataSize,
+                  GS &gs, PS2Memory *memory = nullptr,
+@@ -253,6 +266,14 @@
+     DecodedInstructionPair getDecodedInstructionPairForPc(const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory, uint32_t pc);
+     void rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t codeSize, const PS2Memory *memory, uint64_t generation);
+ 
++    struct NativePair
++    {
++        void (VU1Interpreter::*upper)();
++        void (VU1Interpreter::*lower)(uint8_t *, uint32_t, GS &, PS2Memory *, uint32_t);
++    };
++    std::unordered_map<uint64_t, NativePair> m_vu0Pairs;
++    template<uint32_t Word> void upperAot();
++    template<uint32_t Word> void lowerAot(uint8_t *, uint32_t, GS &, PS2Memory *, uint32_t);
+     void execUpper(uint32_t instr);
+     void execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr);
+ 
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1691,9 +1691,32 @@
+         if (decoded.upperUsage.accWrite != 0u)
+             std::memcpy(oldAcc, m_state.acc, sizeof(oldAcc));
+ 
++        const NativePair *native = nullptr;
++        if (m_unit == Unit::VU0)
++        {
++            const uint64_t key = (uint64_t(decoded.upper) << 32) | decoded.lower;
++            if (const auto it = m_vu0Pairs.find(key); it != m_vu0Pairs.end())
++            {
++                native = &it->second;
++                ++vu0NativePairs;
++            }
++            else
++            {
++                if (recordVu0Miss) recordVu0Miss(key);
++                ++vu0ReferencePairs;
++            }
++        }
++        const auto runUpper = [&] {
++            if (native) (this->*native->upper)();
++            else execUpper(decoded.upper);
++        };
++        const auto runLower = [&] {
++            if (native) (this->*native->lower)(vuData, dataSize, gs, memory, decoded.upper);
++            else execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
++        };
+         if (decoded.iBit)
+         {
+-            execUpper(decoded.upper);
++            runUpper();
+             float immediate = 0.0f;
+             std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
+             m_state.i = normalizeOperand(immediate);
+@@ -1705,22 +1728,22 @@
+             std::memcpy(oldVf,
+                         m_state.vf[decoded.upperVfShadowReg],
+                         sizeof(oldVf));
+-            execUpper(decoded.upper);
++            runUpper();
+             std::memcpy(upperVf,
+                         m_state.vf[decoded.upperVfShadowReg],
+                         sizeof(upperVf));
+             std::memcpy(m_state.vf[decoded.upperVfShadowReg],
+                         oldVf,
+                         sizeof(oldVf));
+-            execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
++            runLower();
+             std::memcpy(m_state.vf[decoded.upperVfShadowReg],
+                         upperVf,
+                         sizeof(upperVf));
+         }
+         else
+         {
+-            execUpper(decoded.upper);
+-            execLower(decoded.lower, vuData, dataSize, gs, memory, decoded.upper);
++            runUpper();
++            runLower();
+         }
+ 
+         m_viBranchBackupValid = false;
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp
+@@ -69,7 +69,12 @@
+ // ============================================================================
+ // Lower instructions
+ // ============================================================================
++#ifdef PS2N_VU0_AOT_TRANSLATION
++template<uint32_t instr>
++void VU1Interpreter::lowerAot(uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr)
++#else
+ void VU1Interpreter::execLower(uint32_t instr, uint8_t *vuData, uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t upperInstr)
++#endif
+ {
+     (void)upperInstr;
+     if (instr == 0x00000000 || instr == 0x8000033C) // NOP
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ps2_vu1.h"
+ #include "ps2_vu1_detail.h"
++#include "ps2_runtime_macros.h"
+ 
+ #include <cmath>
+ #include <cstring>
+@@ -21,7 +22,12 @@
+ // ============================================================================
+ // Upper instructions (FMAC pipeline)
+ // ============================================================================
++#ifdef PS2N_VU0_AOT_TRANSLATION
++template<uint32_t instr>
++void VU1Interpreter::upperAot()
++#else
+ void VU1Interpreter::execUpper(uint32_t instr)
++#endif
+ {
+     m_currentUpperInstruction = instr;
+     uint8_t dest = DEST(instr);
+@@ -31,6 +37,18 @@
+     uint8_t op = instr & 0x3F;
+ 
+     float *vd = m_state.vf[fd];
++    if ((op >= 0x10 && op <= 0x17) || op == 0x1d || op == 0x1f || op == 0x2b || op == 0x2f)
++    {
++        if (!fd) return;
++        const auto a = _mm_loadu_ps(m_state.vf[fs]);
++        const auto b = op <= 0x17 ? _mm_set1_ps(m_state.vf[ft][op & 3])
++                     : op <= 0x1f ? _mm_set1_ps(m_state.i) : _mm_loadu_ps(m_state.vf[ft]);
++        float selected[4];
++        _mm_storeu_ps(selected, (op <= 0x13 || op == 0x1d || op == 0x2b)
++            ? ps2_vu_extreme<true>(a, b) : ps2_vu_extreme<false>(a, b));
++        applyDest(vd, selected, dest);
++        return;
++    }
+     float normalizedVs[4];
+     float normalizedVt[4];
+     float normalizedAcc[4];
+@@ -94,28 +112,6 @@
+         applyFmacDest(vd, result, dest);
+         return;
+     }
+-    case 0x10:
+-    case 0x11:
+-    case 0x12:
+-    case 0x13: // MAXbc
+-    {
+-        float bc = broadcast(vt, op & 3);
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] > bc) ? vs[c] : bc;
+-        applyDest(vd, result, dest);
+-        return;
+-    }
+-    case 0x14:
+-    case 0x15:
+-    case 0x16:
+-    case 0x17: // MINIbc
+-    {
+-        float bc = broadcast(vt, op & 3);
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] < bc) ? vs[c] : bc;
+-        applyDest(vd, result, dest);
+-        return;
+-    }
+     case 0x18:
+     case 0x19:
+     case 0x1A:
+@@ -132,21 +128,11 @@
+             result[c] = vs[c] * q;
+         applyFmacDest(vd, result, dest);
+         return;
+-    case 0x1D: // MAXi
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] > i) ? vs[c] : i;
+-        applyDest(vd, result, dest);
+-        return;
+     case 0x1E: // MULi
+         for (int c = 0; c < 4; c++)
+             result[c] = vs[c] * i;
+         applyFmacDest(vd, result, dest);
+         return;
+-    case 0x1F: // MINIi
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] < i) ? vs[c] : i;
+-        applyDest(vd, result, dest);
+-        return;
+     case 0x20: // ADDq
+         for (int c = 0; c < 4; c++)
+             result[c] = vs[c] + q;
+@@ -201,11 +187,6 @@
+         for (int c = 0; c < 4; c++)
+             result[c] = vs[c] * vt[c];
+         applyFmacDest(vd, result, dest);
+-        return;
+-    case 0x2B: // MAX
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] > vt[c]) ? vs[c] : vt[c];
+-        applyDest(vd, result, dest);
+         return;
+     case 0x2C: // SUB
+         for (int c = 0; c < 4; c++)
+@@ -224,12 +205,6 @@
+         result[3] = 0.0f;
+         applyFmacDest(vd, result, dest);
+         return;
+-    case 0x2F: // MINI
+-        for (int c = 0; c < 4; c++)
+-            result[c] = (vs[c] < vt[c]) ? vs[c] : vt[c];
+-        applyDest(vd, result, dest);
+-        return;
+-
+     // Upper special group (low op 0x3C..0x3F).
+     // Like lower1 special, the real selector is not just bits 5:0.  Dobie decodes:
+     //   op = (instr & 0x3) | ((instr >> 4) & 0x7C)

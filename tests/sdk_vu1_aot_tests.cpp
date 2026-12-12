@@ -120,6 +120,12 @@ int main() {
                 VU1.VF[1].UL[lane] = edges[(i + lane) % std::size(edges)];
                 VU1.VF[2].UL[lane] = edges[(i / std::size(edges) + lane) % std::size(edges)];
             }
+            compare<0x01e208ebu>(); // MAX
+            compare<0x01e208efu>(); // MINI
+            compare<0x014208d1u>(); // MAXy, masked write
+            compare<0x00a208d7u>(); // MINIw, complementary mask
+            compare<0x01e008ddu>(); // MAXi
+            compare<0x01e008dfu>(); // MINIi
             compare<0x01e208e8u>(); // ADD vf3, vf1, vf2
             compare<0x01e310eau>(); // MUL vf3, vf2, vf3: RAW dependency
             compare<0x01e208e8u, 0x81e3133cu>(); // Lower write to the same VF is discarded.

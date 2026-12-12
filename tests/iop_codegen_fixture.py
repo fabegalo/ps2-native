@@ -22,6 +22,9 @@ words += [(op << 26) | (1 << 21) | (2 << 16) | imm for op in
           (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
            32, 33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 46)
           for imm in (0, 1, 3, 0xffff)]
+# Cross a word boundary in either direction with each merge opcode.
+words += [(op << 26) | (1 << 21) | (2 << 16) | imm
+          for op in (34, 38) for imm in (2, 4, 0xfffd, 0xfffe)]
 words += [0x08000008, 0x0c000008, 0x40026000, 0x40826000, 0x42000010,
           0xffffffff, (1 << 21) | 9, (31 << 21) | (16 << 16) | (1 << 26)]
 relocations = [(len(words) * 4, 5), ((len(words) + 1) * 4, 6), ((len(words) + 2) * 4, 4)]
@@ -65,6 +68,7 @@ else:
     raise AssertionError('Fixup accepted mismatched original instruction bytes')
 emitter.FIRMWARE_FIXUPS[identity] = patches
 emitter.generate(fixture, root)
+assert (root / 'module.cpp').read_text() == descriptor, 'Fixups lost during regeneration'
 header = '#pragma once\n#include <array>\n#include <cstdint>\n#include "ps2x/iop/iop_aot.h"\n'
 header += f'void register_iop_{result["identity"]}();\n'
 header += f'inline void registerFixture() {{ register_iop_{result["identity"]}(); }}\n'

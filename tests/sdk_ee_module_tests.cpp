@@ -3,6 +3,7 @@
 #include "moved/fixture.h"
 #include "nested/fixture.h"
 #include "quad/fixture.h"
+#include "vector/fixture.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
@@ -365,6 +366,56 @@ int main() {
                 require(getRegU32(&context, 3) == (inner ? 4 : first),
                         "Nested branch selected the wrong taken or untaken continuation");
             }
+        }
+        scheduler.registerAotModule(vector_module());
+        constexpr uint32_t bits[] = {0, 0x80000000, 0x3f800000, 0xbf800000, 0x7fc00001, 0xffffffff,
+                                     1, 0x80000001, 0x7f800000, 0xff800000};
+        for (uint32_t left : bits) for (uint32_t right : bits) {
+            reset(vector_module());
+            const int16_t a[] = {-32768, -1, 3, 32767, 9, -8, int16_t(left), int16_t(right)};
+            const int16_t b[] = {32767, 1, -4, -32768, -5, 7, int16_t(right), int16_t(left)};
+            std::memcpy(&context.r[1], a, sizeof a);
+            std::memcpy(&context.r[2], b, sizeof b);
+            context.vu0_vf[1] = _mm_castsi128_ps(_mm_set1_epi32(int32_t(left)));
+            context.vu0_vf[2] = _mm_castsi128_ps(_mm_set1_epi32(int32_t(right)));
+            std::memcpy(&context.vu0_i, &right, 4);
+            context.vu0_q = 5.f;
+            context.vu0_vf[9] = _mm_set1_ps(12.f);
+            context.vu0_vf[10] = _mm_set1_ps(3.f);
+            context.vu0_vf[15] = _mm_set1_ps(2.f);
+            execute(vector_module(), *runtime);
+            uint32_t p[8], rd[4];
+            std::memcpy(rd, &context.r[3], sizeof rd);
+            for (int k = 0; k < 8; ++k) p[k] = uint32_t(int32_t(a[k]) * b[k]);
+            for (int k = 0; k < 4; ++k) require(rd[k] == p[2*k], "PMULTH destination lane");
+            auto pair = [&](int k) { return p[k] | (uint64_t(p[k+1]) << 32); };
+            require(context.lo == pair(0) && context.hi == pair(2) &&
+                    context.lo1 == pair(4) && context.hi1 == pair(6), "PMULTH accumulator lanes");
+            const bool less = (left & right & 0x80000000) ? left > right : int32_t(left) < int32_t(right);
+            for (unsigned vf = 3; vf <= 8; ++vf) {
+                uint32_t lanes[4];
+                std::memcpy(lanes, &context.vu0_vf[vf], sizeof lanes);
+                for (auto lane : lanes)
+                    require(lane == (less == bool(vf & 1) ? right : left), "VU0 MAX/MINI changed operand bits");
+            }
+            require(_mm_cvtss_f32(context.vu0_vf[11]) == 5.f && _mm_cvtss_f32(context.vu0_vf[12]) == 4.f &&
+                    _mm_cvtss_f32(context.vu0_vf[13]) == 4.f && _mm_cvtss_f32(context.vu0_vf[14]) == 6.f,
+                    "VU0 Q visibility at issue, VWAITQ or divide latency boundary");
+        }
+        {
+            R5900Context pending{};
+            pending.vu0_q = 1.f;
+            pending.issueVu0Q(2.f, 13);
+            pending.advanceVu0Q(12);
+            require(pending.vu0_q == 1.f, "VRSQRT became visible a slot early");
+            auto resumed = pending;
+            resumed.advanceVu0Q(1);
+            require(resumed.vu0_q == 2.f && pending.vu0_q == 1.f, "Q lost at an EE context switch");
+            pending.issueVu0Q(3.f, 7);
+            require(pending.vu0_q == 2.f && pending.vu0_q_remaining == 7,
+                    "Back-to-back divides overwrote the pending result");
+            pending.advanceVu0Q(UINT32_MAX);
+            require(pending.vu0_q == 3.f && !pending.vu0_q_remaining, "VWAITQ left a pending divide");
         }
         scheduler.registerAotModule(quad_module());
         reset(quad_module());

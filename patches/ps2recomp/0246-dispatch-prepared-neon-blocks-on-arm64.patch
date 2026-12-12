@@ -1,0 +1,22 @@
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+@@ -321,9 +321,15 @@
+         while ((vpuStat & 0x100u) != 0u && vu.cycle < budgetEnd)
+         {
+             const uint32_t pc = vu.VI[REG_TPC].UL;
+-            // Translated blocks still model the pipeline per pair and measured slower than the interpreter
+-            // (GoW menu, 2026-11-14), so dispatch is opt-in (PS2N_VU1_AOT=1) until stalls are resolved statically.
+-            static const bool dispatch = [] { const char *v = std::getenv("PS2N_VU1_AOT"); return v && v[0] == '1'; }();
++            // ARM64 uses prepared NEON blocks. Keep the x64 interpreter control opt-in.
++            static const bool dispatch = [] {
++                if (const auto *value = std::getenv("PS2N_VU1_AOT")) return value[0] == '1';
++#ifdef USE_SSE2NEON
++                return true;
++#else
++                return false;
++#endif
++            }();
+             uint32_t pairs = 1;
+             const aot::Block *block = pc + 8u <= aot::kMicroBytes ? aot::lookup(microMem, pc, codeGeneration, pairs) : nullptr;
+             if (!dispatch && !aot::verifyEnabled())

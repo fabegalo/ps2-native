@@ -1,0 +1,115 @@
+diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+--- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+@@ -130,7 +130,7 @@
+     bool isDebugHistoryPaused() const;
+     void setDebugHistoryPaused(bool paused);
+     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
+-    void latchHostPresentationFrame();
++    bool latchHostPresentationFrame(void *window = nullptr, uint32_t width = 0, uint32_t height = 0);
+     bool copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+                                           uint32_t &outWidth,
+                                           uint32_t &outHeight,
+diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
+--- a/ps2xRuntime/include/runtime/gs/gs_types.h
++++ b/ps2xRuntime/include/runtime/gs/gs_types.h
+@@ -288,6 +288,9 @@
+     GSFrameReg preferredSource{};
+     uint32_t preferredDestFbp = 0;
+     bool hasPreferredSource = false;
++    // Borrowed only during the synchronous host scanout on the window thread.
++    void *window = nullptr;
++    uint32_t windowWidth = 0, windowHeight = 0;
+ };
+ 
+ struct PresentationFrame
+@@ -298,6 +301,7 @@
+     uint32_t displayFbp = 0;
+     uint32_t sourceFbp = 0;
+     bool usedPreferred = false;
++    bool presentedDirectly = false;
+ 
+     explicit operator bool() const
+     {
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -541,7 +541,7 @@
+     return request;
+ }
+ 
+-void GS::latchHostPresentationFrame()
++bool GS::latchHostPresentationFrame(void *window, uint32_t windowWidth, uint32_t windowHeight)
+ {
+     GSPresentationRequest request{};
+     PresentationFrame frame{};
+@@ -555,9 +555,12 @@
+             m_hostPresentationFrame.clear();
+             m_hasHostPresentationFrame = false;
+             m_hostPresentationWidth = m_hostPresentationHeight = 0u;
+-            return;
++            return false;
+         }
+         request = buildPresentationRequestUnlocked();
++        request.window = window;
++        request.windowWidth = windowWidth;
++        request.windowHeight = windowHeight;
+         std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
+         if (m_backend)
+         {
+@@ -584,11 +587,12 @@
+         m_hasHostPresentationFrame = hasFrame;
+     }
+ 
+-    if (hasFrame)
++    if (hasFrame || (frame.presentedDirectly && width && height))
+     {
+         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+         recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
+     }
++    return frame.presentedDirectly;
+ }
+ 
+ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -408,6 +408,7 @@
+ {
+     static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
+     static bool s_hasLatchedInitialFrame = false;
++    static bool s_direct = false;
+     static uint32_t s_lastDisplayFbp = std::numeric_limits<uint32_t>::max();
+     static uint32_t s_lastSourceFbp = std::numeric_limits<uint32_t>::max();
+     static bool s_lastPreferred = false;
+@@ -474,11 +475,18 @@
+     const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
+     if (needsLatch)
+     {
+-        rt->gs().latchHostPresentationFrame();
++        s_direct = rt->gs().latchHostPresentationFrame(GetWindowHandle(),
++            static_cast<uint32_t>(std::max(0, GetRenderWidth())),
++            static_cast<uint32_t>(std::max(0, GetRenderHeight())));
+         s_lastPresentationTick = currentTick;
+         s_hasLatchedInitialFrame = true;
+     }
+-    else if (s_hasUploadedFrame)
++    if (s_direct)
++    {
++        outWidth = outHeight = 0;
++        return;
++    }
++    if (!needsLatch && s_hasUploadedFrame)
+     {
+         outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
+         outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
+@@ -2919,7 +2927,8 @@
+             (screenHeight - dstHeight) * 0.5f,
+             dstWidth,
+             dstHeight};
+-        DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
++        if (presentWidth && presentHeight)
++            DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+         if (m_debugUiInitialized && m_debugUiDrawCallback)
+         {
+             m_debugUiDrawCallback(*this, m_debugUiUserData);

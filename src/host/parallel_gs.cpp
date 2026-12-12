@@ -17,7 +17,10 @@
 #include "gs_dump_generator.hpp"
 #include "context.hpp"
 #include "fence.hpp"
+#include "gs_direct.h"
+#include "gs_enhanced.h"
 #include "thread_id.hpp"
+#include <chrono>
 #include <mutex>
 #include <iostream>
 
@@ -36,6 +39,15 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     mutable std::recursive_mutex mutex_;
     Vulkan::Context context_;
     Vulkan::Device device_;
+    std::unique_ptr<GsDirect> direct_;
+    std::unique_ptr<GsEnhanced> effects_;
+    bool highResolution_ = false;
+    using Clock = std::chrono::steady_clock;
+    const bool profile_ = std::getenv("PS2N_GS_HITCH_LOG") != nullptr;
+    unsigned reports_ = 0;
+    Clock::time_point previous_{};
+    mutable Clock::duration reads_{}, uploads_{}, waits_{};
+    mutable unsigned readCount_ = 0, uploadCount_ = 0;
     ParallelGS::GSInterface gpu_;
     GSCpuBackend memory_;
     uint8_t* vram_ = nullptr;
@@ -165,24 +177,39 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     }
 
     void readMemory() const {
+        auto start = profile_ ? Clock::now() : Clock::time_point{};
         std::memcpy(vram_, const_cast<ParallelGS::GSInterface&>(gpu_).map_vram_read(0, vramSize), vramSize);
+        if (profile_) { reads_ += Clock::now() - start; ++readCount_; }
     }
     void writeMemory() {
+        auto start = profile_ ? Clock::now() : Clock::time_point{};
         std::memcpy(gpu_.map_vram_write(0, vramSize), vram_, vramSize);
         gpu_.end_vram_write(0, vramSize);
+        if (profile_) { uploads_ += Clock::now() - start; ++uploadCount_; }
     }
 public:
     ParallelBackend(const GSRegisters& registers, bool enhanced, std::filesystem::path pipelineCache)
         : registers_(registers), enhanced_(enhanced), pipelineCache_(std::move(pipelineCache)) {
         if (!Vulkan::Context::init_loader(nullptr)) throw std::runtime_error("Vulkan loader unavailable");
         context_.set_num_thread_indices(1);
-        if (!context_.init_instance_and_device(nullptr, 0, nullptr, 0,
+        const auto* mode = std::getenv("PS2N_GS_DIRECT");
+        if (mode && std::strcmp(mode, "1") && std::strcmp(mode, "0"))
+            throw std::runtime_error("PS2N_GS_DIRECT must be 0 or 1");
+        const bool direct = mode && *mode == '1';
+        const char* instanceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, direct ? GsSurface::extension() : nullptr};
+        const char* swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        if (!context_.init_instance_and_device(direct ? instanceExtensions : nullptr, direct ? 2 : 0,
+            direct ? &swapchain : nullptr, direct ? 1 : 0,
             Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
             throw std::runtime_error("paraLLEl-GS Vulkan device initialization failed");
         device_.set_context(context_);
         device_.init_frame_contexts(2);
+        if (direct) {
+            direct_ = std::make_unique<GsDirect>(context_, device_);
+            std::cerr << "[ps2n-gpu] direct presentation via " << instanceExtensions[1] << '\n';
+        }
         // gpu_.init precompiles thousands of ubershader variants; reuse the previous session's pipelines.
         // Granite rejects a cache from another GPU/driver (UUID) or a corrupt one (hash) and starts fresh.
         std::vector<uint8_t> cache;
@@ -191,7 +218,7 @@ public:
         if (!device_.init_pipeline_cache(cache.data(), cache.size()))
             throw std::runtime_error("paraLLEl-GS pipeline cache creation failed");
         ParallelGS::GSOptions options{};
-        options.super_sampling = enhanced ? ParallelGS::SuperSampling::X4 : ParallelGS::SuperSampling::X1;
+        options.super_sampling = enhanced ? GsEnhanced::sampling() : ParallelGS::SuperSampling::X1;
         // Precompiling every variant saturated eight CPU cores throughout the GoW menu, even with a saved cache.
         // Compile used pipelines on demand; the upstream override still enables bulk precompilation with "0".
         if (!std::getenv("PGS_SKIP_COMPILATION_TASKS")) {
@@ -202,8 +229,17 @@ public:
 #endif
         }
         if (!gpu_.init(&device_, options)) throw std::runtime_error("paraLLEl-GS requirements unavailable");
+        if (options.super_sampling > gpu_.max_sampling())
+            throw std::runtime_error("Requested GS SSAA exceeds the device limit");
+        highResolution_ = options.super_sampling >= ParallelGS::SuperSampling::X4;
+        if (enhanced) {
+            effects_ = std::make_unique<GsEnhanced>();
+            if (effects_->active()) gpu_.set_draw_observer(effects_.get());
+            else effects_.reset();
+        }
         std::cout << "[ps2n-gpu] paraLLEl-GS Vulkan " << device_.get_gpu_properties().deviceName
-                  << " mode=" << (enhanced ? "Enhanced" : "Fidelity") << '\n';
+                  << " mode=" << (enhanced ? "Enhanced" : "Fidelity")
+                  << " ssaa=" << unsigned(options.super_sampling) << " effects=" << bool(effects_) << '\n';
     }
     ~ParallelBackend() override {
         stopCapture("session ended before two frames completed");
@@ -237,6 +273,7 @@ public:
         device_.wait_idle();
         readMemory();
         gpu_.reset_context_state();
+        if (effects_) effects_->reset();
         memory_.Reset();
         directHwreg_ = false;
         localTransfer_ = false;
@@ -354,10 +391,17 @@ public:
     void Sync(GSSyncReason reason) override {
         DeviceLock lock(mutex_);
         gpu_.flush();
-        if (reason == GSSyncReason::Finish || reason == GSSyncReason::Reset) device_.wait_idle();
+        if (reason == GSSyncReason::Finish || reason == GSSyncReason::Reset) {
+            const auto start = profile_ ? Clock::now() : Clock::time_point{};
+            device_.wait_idle();
+            if (profile_) waits_ += Clock::now() - start;
+        }
     }
     PresentationFrame Present(const GSPresentationRequest& request) override {
+        auto now = [&] { return profile_ ? Clock::now() : Clock::time_point{}; };
+        const auto begin = now();
         DeviceLock lock(mutex_);
+        const auto locked = now();
         if (std::getenv("PS2N_GS_COMPARE") && (request.vsyncTick == 127 || request.vsyncTick == 239)) {
             readMemory();
             std::vector<uint8_t> snapshot;
@@ -378,20 +422,33 @@ public:
         // CSR may already describe a later field after the GS queue drains.
         info.phase = static_cast<uint32_t>(request.vsyncTick & 1u);
         info.dst_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        info.dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
+        info.dst_stage = direct_ ? VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT : VK_PIPELINE_STAGE_2_COPY_BIT;
         info.dst_access = VK_ACCESS_2_TRANSFER_READ_BIT;
-        info.high_resolution_scanout = enhanced_;
+        info.high_resolution_scanout = highResolution_;
         // A frame-mode interlaced game (INT=1, FFMD=0) draws every line each frame; scanning out half of
         // them per field combs on motion, and two circuits blended over one buffer are field-blur filters.
         info.force_progressive = true;
         info.anti_blur = true;
         auto scanout = gpu_.vsync(info);
+        if (effects_) {
+            effects_->process(device_, gpu_, scanout);
+            effects_->reset();
+        }
         captureBoundary(request);
+        const auto rendered = now();
         PresentationFrame frame;
         if (scanout.image) {
             frame.width = scanout.image->get_width();
             frame.height = scanout.image->get_height();
             frame.displayFbp = frame.sourceFbp = (request.pmode & 1 ? request.dispfb1 : request.dispfb2) & 0x1ff;
+        }
+        if (direct_ && request.window) {
+            direct_->present(request.window, request.windowWidth, request.windowHeight, scanout.image.get());
+            frame.presentedDirectly = true;
+        }
+        const auto presented = now();
+        if (scanout.image && (!frame.presentedDirectly || std::getenv("PS2N_GS_SHOT") ||
+                              std::getenv("PS2N_GS_COMPARE") || std::getenv("PS2X_PERF_LOG"))) {
             frame.pixels.resize(size_t(frame.width) * frame.height * 4);
             if (!readback_ || readback_->get_create_info().size != frame.pixels.size()) {
                 Vulkan::BufferCreateInfo buffer{};
@@ -409,7 +466,9 @@ public:
             Vulkan::Fence completion;
             device_.submit(cmd, &completion);
             if (!completion) throw std::runtime_error("GS scanout submission fence missing");
+            const auto submitted = now();
             completion->wait();
+            if (profile_) waits_ += now() - submitted;
             const void* pixels = device_.map_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
             if (!pixels) throw std::runtime_error("GS scanout mapping failed");
             std::memcpy(frame.pixels.data(), pixels, frame.pixels.size());
@@ -420,6 +479,22 @@ public:
         }
         scanout.image.reset();
         device_.next_frame_context();
+        if (profile_) {
+            const auto end = now();
+            const auto interval = end - (previous_ == Clock::time_point{} ? begin : previous_);
+            auto ms = [](Clock::duration value) { return std::chrono::duration<double, std::milli>(value).count(); };
+            if (reports_ < 256 && (!reports_ || ms(interval) >= 25.0)) {
+                std::fprintf(stderr, "[ps2n-hitch] tick=%llu interval=%.3f lock=%.3f scanout=%.3f present=%.3f "
+                    "readback_and_retire=%.3f gpu_wait=%.3f vram_reads=%u/%.3f vram_uploads=%u/%.3f ms\n",
+                    static_cast<unsigned long long>(request.vsyncTick), ms(interval), ms(locked-begin),
+                    ms(rendered-locked), ms(presented-rendered), ms(end-presented), ms(waits_),
+                    readCount_, ms(reads_), uploadCount_, ms(uploads_));
+                if (++reports_ == 256) std::fputs("[ps2n-hitch] report limit reached\n", stderr);
+            }
+            previous_ = end;
+            waits_ = reads_ = uploads_ = {};
+            readCount_ = uploadCount_ = 0;
+        }
         ps2n_trace_scanout(frame, request);
         if (traceGif_ && (lastTraceTick_ == ~uint64_t(0) || request.vsyncTick >= lastTraceTick_ + 60)) {
             lastTraceTick_ = request.vsyncTick;

@@ -1,0 +1,115 @@
+#version 450
+// Build with glslc -O -I external/parallel-gs/gs/shaders src/host/gs_enhance.comp -mfmt=c -o src/host/gs_enhance.inc
+// The PS2 address helpers in the compiled shader are from paraLLEl-GS, LGPL-3.0+.
+// SPDX-FileCopyrightText: 2024 Arntzen Software AS
+// SPDX-FileContributor: Hans-Kristian Arntzen, Runar Heyer
+#extension GL_EXT_shader_16bit_storage : require
+#include "swizzle_utils.h"
+
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D scanout;
+layout(set=0,binding=1,rgba8) writeonly uniform image2D destination;
+layout(set=0,binding=2,std430) readonly buffer Memory { uint vram[]; };
+layout(set=0,binding=3,std430) readonly buffer Frame { uint tiles[2048]; uint hd[]; };
+layout(push_constant) uniform Parameters {
+    ivec2 offset, extent, base;
+    int scale;
+    uint stride, zbp, zpsm;
+    float sharpen, ao;
+    int radius, smaa, hasPack;
+} cfg;
+
+ivec2 nativePixel(ivec2 pixel) { return cfg.base + pixel / cfg.scale - cfg.offset; }
+bool eligible(ivec2 p) {
+    if (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,textureSize(scanout,0)))) return false;
+    ivec2 pos = nativePixel(p);
+    if (any(lessThan(pos,cfg.base)) || any(greaterThanEqual(pos,cfg.base+cfg.extent)) ||
+        any(greaterThanEqual(pos,ivec2(2048)))) return false;
+    int tile = (pos.y >> 3) * 256 + (pos.x >> 3);
+    return (tiles[tile >> 5] & (1u << (tile & 31))) != 0u;
+}
+vec3 color(ivec2 p) { return texelFetch(scanout,p,0).rgb; }
+float depth(ivec2 p) {
+    uvec2 uv = uvec2(nativePixel(p));
+    uint addr = swizzle_PS2(uv.x, uv.y, cfg.zbp * 32u, cfg.stride, cfg.zpsm, 4194303u);
+    uint raw = vram[addr];
+    return float(cfg.zpsm == PSMZ24 ? raw & 0xffffffu : raw);
+}
+
+// Symmetric samples cancel a planar Z gradient. Reject silhouettes and untracked tiles.
+float occlusion(ivec2 p) {
+    float z = depth(p);
+    if (z == 0.) return 0.;
+    const ivec2 dirs[] = ivec2[](ivec2(1,0),ivec2(0,1),ivec2(1,1),ivec2(1,-1));
+    float sum = 0.;
+    for (int i=0;i<4;++i) for (int r=1;r<=cfg.radius;r*=2) {
+        ivec2 d = dirs[i]*cfg.scale*r;
+        if (!eligible(p+d) || !eligible(p-d)) continue;
+        vec2 dz = vec2(depth(p+d), depth(p-d)) - z;
+        float slope = max(abs(dz.x),abs(dz.y));
+        if (slope > 1. && slope < z * .08)
+            sum += clamp((dz.x+dz.y-1.) / (2.*slope),0.,1.) / float(r);
+    }
+    return sum / 8.;
+}
+
+float luma(vec3 rgb) { return dot(rgb,vec3(.2126,.7152,.0722)); }
+float contrast(ivec2 p,ivec2 n) {
+    if (!eligible(p) || !eligible(p+n)) return 0.;
+    return abs(luma(color(p))-luma(color(p+n)));
+}
+
+// SMAA 1x, orthogonal patterns. Compute coverage analytically instead of sampling an area LUT.
+float edgeWeight(ivec2 p, ivec2 n, float localMax) {
+    float edge = contrast(p,n);
+    if (edge < max(.05,.5*localMax)) return 0.;
+    ivec2 t = n.yx;
+    vec2 distanceToEnd = vec2(0.), crossing = vec2(0.);
+    for (int i=0;i<2;++i) {
+        ivec2 stepDir = i==0 ? t : -t;
+        for (int j=0;j<16;++j) {
+            ivec2 q = p + stepDir*j;
+            if (contrast(q+stepDir,n) >= .5*edge) continue;
+            distanceToEnd[i] = float(j)+.5;
+            float nearEdge = contrast(q,stepDir);
+            float farEdge = contrast(q+n,stepDir);
+            crossing[i] = nearEdge > .5*edge ? 1. : farEdge > .5*edge ? -1. : 0.;
+            break;
+        }
+    }
+    if (all(equal(crossing,vec2(0.)))) return 0.;
+    vec2 d = mix(distanceToEnd,vec2(16.5),equal(distanceToEnd,vec2(0.)));
+    float coverage = dot(d.yx,crossing) / (d.x+d.y);
+    return clamp(coverage * .5,0.,.5);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p,textureSize(scanout,0)))) return;
+    vec4 original = texelFetch(scanout,p,0);
+    vec3 rgb = original.rgb;
+    if (cfg.hasPack != 0) {
+        uint replacement = hd[p.y*textureSize(scanout,0).x+p.x];
+        if (replacement != 0u) {
+            imageStore(destination,p,vec4(unpackUnorm4x8(replacement).rgb,original.a));
+            return;
+        }
+    }
+    const ivec2 x=ivec2(1,0), y=ivec2(0,1);
+    if (eligible(p) && eligible(p-x) && eligible(p+x) && eligible(p-y) && eligible(p+y)) {
+        vec3 a=color(p-x), b=color(p+x), c=color(p-y), d=color(p+y);
+        if (cfg.smaa != 0) {
+            float peak = max(max(contrast(p,x),contrast(p,-x)),max(contrast(p,y),contrast(p,-y)));
+            vec4 w = vec4(edgeWeight(p,-x,peak),edgeWeight(p,x,peak),edgeWeight(p,-y,peak),edgeWeight(p,y,peak));
+            if (max(w.x,w.y) >= max(w.z,w.w)) w.zw = vec2(0.); else w.xy = vec2(0.);
+            rgb += w.x*(a-rgb)+w.y*(b-rgb)+w.z*(c-rgb)+w.w*(d-rgb);
+        }
+        if (cfg.sharpen > 0.) {
+            vec3 lo=min(min(a,b),min(c,d)), hi=max(max(a,b),max(c,d));
+            vec3 gain = sqrt(clamp(min(lo,1.-hi)/max(hi,vec3(.001)),0.,1.));
+            rgb = clamp(rgb + cfg.sharpen*gain*(rgb-.25*(a+b+c+d)),0.,1.);
+        }
+        if (cfg.ao>0.) rgb *= 1. - cfg.ao*occlusion(p);
+    }
+    imageStore(destination,p,vec4(rgb,original.a));
+}

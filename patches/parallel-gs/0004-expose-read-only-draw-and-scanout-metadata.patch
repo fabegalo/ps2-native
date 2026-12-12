@@ -1,0 +1,105 @@
+diff --git a/gs/gs_interface.cpp b/gs/gs_interface.cpp
+--- a/gs/gs_interface.cpp
++++ b/gs/gs_interface.cpp
+@@ -2795,6 +2795,20 @@
+ 		bb.z = std::min<int>(bb.z, render_pass.scissor_hi_x_fb);
+ 	}
+ 
++	if (draw_observer)
++	{
++		const bool depth = num_vertices == 3 && ctx.test.desc.ZTE && ctx.test.desc.has_z_test();
++		const TEX0Bits *sprite = nullptr;
++		if (quad && prim.desc.FST && prim.desc.TME && !prim.desc.ABE && !prim.desc.FGE &&
++		    !ctx.test.desc.ATE && !ctx.test.desc.DATE && !ctx.frame.desc.FBMSK && !is_z_sensitive &&
++		    !ctx.tex0.desc.PSM && ctx.tex0.desc.TW <= 10 && ctx.tex0.desc.TH <= 10 &&
++		    attr[1].uv.x == 0 && attr[1].uv.y == 0 &&
++		    attr[0].uv.x == (16u << ctx.tex0.desc.TW) && attr[0].uv.y == (16u << ctx.tex0.desc.TH) &&
++		    pos[1].pos.x < pos[0].pos.x && pos[1].pos.y < pos[0].pos.y)
++			sprite = &ctx.tex0.desc;
++		draw_observer->observe(ctx.frame.desc, ctx.zbuf.desc, bb, depth, sprite);
++	}
++
+ 	assert(bb.z < int(std::max<int>(1, fb_instance.frame.desc.FBW) * PGS_BUFFER_WIDTH_SCALE));
+ 	assert(bb.z < int(std::max<int>(1, ctx.frame.desc.FBW) * PGS_BUFFER_WIDTH_SCALE));
+ 
+diff --git a/gs/gs_interface.hpp b/gs/gs_interface.hpp
+--- a/gs/gs_interface.hpp
++++ b/gs/gs_interface.hpp
+@@ -252,6 +252,16 @@
+ {
+ public:
+ 	GSInterface();
++	SuperSampling max_sampling() const { return renderer.get_max_supported_super_sampling(); }
++	const Vulkan::Buffer &get_vram_buffer() const { return renderer.get_vram_buffer(); }
++
++	// Optional scanout metadata. Observe surviving primitives without splitting render passes.
++	struct DrawObserver
++	{
++		virtual void observe(const FRAMEBits &frame, const ZBUFBits &z, const ivec4 &bb,
++		                     bool depth, const TEX0Bits *sprite) = 0;
++	};
++	void set_draw_observer(DrawObserver *observer) { draw_observer = observer; }
+ 	bool init(Vulkan::Device *device, const GSOptions &options);
+ 	void reset_context_state();
+ 
+@@ -304,6 +314,7 @@
+ 	void read_transfer_fifo(void *data, uint32_t num_128b_words);
+ 
+ private:
++	DrawObserver *draw_observer = nullptr;
+ 	friend class PageTracker;
+ 	void flush(PageTrackerFlushFlags flags, FlushReason reason);
+ 	void sync_host_vram_page(uint32_t page_index, uint32_t block_mask);
+diff --git a/gs/gs_renderer.cpp b/gs/gs_renderer.cpp
+--- a/gs/gs_renderer.cpp
++++ b/gs/gs_renderer.cpp
+@@ -4798,6 +4798,20 @@
+ 	}
+ 
+ 	ScanoutResult result = {};
++	if (!is_interlaced && !force_deinterlace && !field_aware_rendering &&
++	    !promoted1 && !promoted2 && (bool(circuit1) != bool(circuit2)))
++	{
++		const unsigned idx = circuit1 ? 0 : 1;
++		const auto &src = circuit1 ? circuit1 : circuit2;
++		const auto rect = crtc_rects[idx];
++		if ((src->get_width() >> int(high_resolution_scanout)) == rect.extent.width &&
++		    (src->get_height() >> int(high_resolution_scanout)) == rect.extent.height &&
++		    (idx == 0 || SLBG == PMODEBits::SLBG_ALPHA_BLEND_CIRCUIT2))
++		{
++			result.source_circuit = idx + 1;
++			result.source_rect = rect;
++		}
++	}
+ 	result.mode_width = mode_width;
+ 	result.mode_height = mode_height;
+ 	result.high_resolution_scanout = high_resolution_scanout;
+@@ -4837,6 +4851,7 @@
+ 			                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+ 			                  info.dst_stage, info.dst_access);
+ 
++			result.source_rect.offset = {};
+ 			result.internal_width = result.image->get_width() >> int(high_resolution_scanout);
+ 			result.internal_height = result.image->get_height() >> int(high_resolution_scanout);
+ 			result.double_strike = double_strike;
+diff --git a/gs/gs_renderer.hpp b/gs/gs_renderer.hpp
+--- a/gs/gs_renderer.hpp
++++ b/gs/gs_renderer.hpp
+@@ -22,6 +22,9 @@
+ {
+ struct ScanoutResult
+ {
++	// Mapping in native pixels. Only valid for a single unscaled progressive circuit.
++	VkRect2D source_rect;
++	unsigned source_circuit;
+ 	Vulkan::ImageHandle image;
+ 	// Always reported in the single-sampled domain.
+ 	uint32_t internal_width;
+@@ -245,6 +248,7 @@
+ {
+ public:
+ 	explicit GSRenderer(PageTracker &tracker);
++	const Vulkan::Buffer &get_vram_buffer() const { return *buffers.gpu; }
+ 	bool init(Vulkan::Device *device, const GSOptions &options);
+ 	~GSRenderer();
+ 
