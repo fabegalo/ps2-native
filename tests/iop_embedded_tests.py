@@ -11,7 +11,6 @@ spec = importlib.util.spec_from_file_location('iop_aot', sys.argv[1])
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 fixture = Path(sys.argv[2])
-cache = fixture.parent
 image = fixture.read_bytes()
 identity = hashlib.sha256(image).hexdigest()
 
@@ -45,8 +44,13 @@ with tempfile.TemporaryDirectory(prefix='iop-view-', dir=scratch) as temporary:
     found = sdk.embedded_modules(source)
     assert found == [{'identity': identity, 'offset': 0x120, 'size': len(image)}]
     assert sdk.elf_extent(source.read_bytes(), 0x120) == len(image)
+    # The compiled fixture uses test-only firmware fixups. Compare standalone
+    # and embedded views with identical generator settings in a private cache.
+    cache = root / 'cache'
+    assert sdk.generate(fixture, cache)['identity'] == identity
     stamps = {p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
               for p in cache.glob('*.cpp')}
+    assert stamps
     # Same native module, reached through a container rather than a standalone file.
     assert sdk.generate(source, cache, 0x120, len(image), identity)['identity'] == identity
     assert all(p.stat().st_mtime_ns == stamp and hashlib.sha256(p.read_bytes()).digest() == digest

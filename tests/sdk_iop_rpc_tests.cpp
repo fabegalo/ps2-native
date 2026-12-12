@@ -9,6 +9,7 @@
 #include "emulator/imports/iop_imports.h"
 #include "emulator/imports/iop_loadcore.h"
 #include "emulator/imports/iop_vblank.h"
+#include "emulator/imports/iop_intrman.h"
 #include "emulator/iop_emulator_const.h"
 #include <cstdlib>
 
@@ -297,6 +298,120 @@ template <uint32_t... Words>
 static void boot_code(Irx& image, IopAotModule& module, uint32_t offset) {
     image.words(offset, {Words...});
     ((module.entries.push_back({offset, boot_instruction<Words>, Words}), offset += 4), ...);
+}
+
+static void user_command_test() {
+    using namespace ps2x::iop::detail;
+    std::array<uint8_t,116> image{};
+    std::memcpy(image.data(), "RESET", 5);
+    std::memcpy(image.data()+16, "ROMDIR", 6);
+    image[28]=64;
+    std::memcpy(image.data()+32, "SIFCMD", 6);
+    image[44]=52;
+    std::memcpy(image.data()+64, "\x7f" "ELF", 4);
+    require(sifReplacements(image)->command.data()==image.data()+64, "Wrong SIFCMD image offset");
+    std::memcpy(image.data()+32, "SIFMAN", 6);
+    require(sifReplacements(image)->manager.size() == 52 && sifReplacements(image)->command.empty(),
+            "A partial firmware image must retain ROM services");
+    image[44]=53;
+    bool rejected = false;
+    try { (void)sifReplacements(image); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Truncated SIFCMD image was accepted");
+    struct Client : Host {
+        std::vector<uint32_t> received;
+        bool ready = false;
+        uint32_t allocateGuest(uint32_t size, uint32_t alignment) override {
+            return size == 128 && alignment == 64 ? 0x800 : 0;
+        }
+        bool sendSifCommand(uint32_t cid, const void* packet, size_t bytes) override {
+            if (!ready) return false;
+            require(cid == 0 && bytes == 20, "SIF0 framing");
+            uint32_t value;
+            std::memcpy(&value, static_cast<const uint8_t*>(packet)+16, 4);
+            received.push_back(value);
+            return true;
+        }
+    } host;
+    IopMemory memory;
+    IopKernel kernel(memory);
+    kernel.reset();
+    IopRpcBridge rpc(host, memory, kernel);
+    rpc.reset();
+    IopIntrman intrman(memory);
+    require(memory.zeroRam(0x1200,0x500), "Reserve IOP command and DMA buffers");
+    struct Interrupt : IopGuestExecutor {
+        IopMemory& memory;
+        IopRpcBridge& rpc;
+        uint32_t destination = 0;
+        Interrupt(IopMemory& m, IopRpcBridge& r) : memory(m), rpc(r) {}
+        uint32_t executeGuestFunction(uint32_t address, uint32_t arg, uint32_t, uint32_t, uint32_t, uint32_t gp) override {
+            require(!memory.interruptControl() && address == 0x8000 && arg == 0x1200 && gp == 0x7000,
+                    "SIF1 interrupt context");
+            require(!(memory.read32(0x1f801538) & 0x1000000), "SIF1 remained armed in interrupt");
+            memory.write32(0x1f801538, 0x41000300);
+            if (memory.read32(arg+8) == 0x80000002u) {
+                destination = memory.read32(arg+16);
+                return 1;
+            }
+            require(destination == 0x800 && memory.read32(arg+8) == 0, "SIF1 route");
+            const uint32_t reply[] = {20,0,0,0,memory.read32(arg+16) + 1};
+            const uint32_t desc[] = {0x1410,1,0x10000001,0x600, 0x80001400,5,0x90000002,destination};
+            require(memory.writeRam(0x1400,reply,sizeof(reply)) && memory.writeRam(0x150c,desc,sizeof(desc)),
+                    "SIF0 fixture");
+            memory.write32(0x1f80152c,0x150c);
+            memory.write32(0x1f801528,0x01000701);
+            const auto event = memory.takeDmaStart();
+            require(event && event->irq == 0x2a && event->delayCycles && rpc.completeSif0() &&
+                    !rpc.completeSif0(), "SIF0 completion must run once per DMA");
+            return 1;
+        }
+    } executor(memory,rpc);
+    IopCpuState cpu{};
+    rpc.beginCommandClient();
+    require(memory.read32(0xbd000020) & 0x10000, "EE handshake did not reach SIFMAN");
+    memory.write32(0xbd000010,0x1200);
+    memory.write32(0x1f801538,0x41000300);
+    require(rpc.readSifRegister(2)==0x1200, "SIF1 endpoint");
+    cpu.gpr[4]=0x2b; cpu.gpr[6]=0x8000; cpu.gpr[7]=0x1200; cpu.gpr[28]=0x7000;
+    require(intrman.dispatchImport(4,cpu,executor), "SIF1 interrupt registration");
+    rpc.initializeCommandClient();
+    const auto send = [&](uint32_t value, uint32_t bytes) {
+        const uint32_t packet[] = {bytes,0x1600,0,0,value};
+        require(memory.writeRam(0x1200,packet,sizeof(packet)), "SIF1 transfer");
+        rpc.onSifTransfer({SifTransferKind::SetDma,SifTransferPhase::AfterCopy,0x400,0x1200,sizeof(packet)});
+    };
+    send(41,20); send(42,20 | (4 << 8)); send(43,21);
+    memory.setInterruptControl(1);
+    rpc.serviceCommandInterrupt(intrman,executor);
+    require(!executor.destination, "Disabled SIF1 interrupt was delivered");
+    cpu.gpr[4]=0x22b;
+    require(intrman.dispatchImport(6,cpu,executor), "Enable SIF1 DMA interrupt");
+    memory.setInterruptControl(0);
+    rpc.serviceCommandInterrupt(intrman,executor);
+    require(!executor.destination, "Suspended SIF1 interrupt was delivered");
+    memory.setInterruptControl(1);
+    for (int n=0;n<4;++n) rpc.serviceCommandInterrupt(intrman,executor);
+    uint32_t payload = 0, last = 0;
+    require(host.readGuest(0x600, &payload, 4) && host.readGuest(0x810, &last, 4) &&
+            payload == 43 && last == payload && memory.read32(0x1f80152c) == 0x152c,
+            "SIF0 chain did not deliver data and command to EE RAM");
+    rpc.flushSifCommands();
+    require(host.received.empty() && !rpc.quiescent(), "SIF0 lost a pending response");
+    host.ready = true;
+    rpc.flushSifCommands();
+    require(host.received == std::vector<uint32_t>{42,43} && rpc.quiescent(), "SIF command round trip");
+    memory.write32(0x150c, 0x80001400);
+    memory.write32(0x1510, 8); // Two quadwords of input, destination tag allows one.
+    memory.write32(0x1f80152c, 0x150c);
+    memory.write32(0x1f801528, 0x01000701);
+    rejected = false;
+    try { (void)rpc.completeSif0(); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && (memory.read32(0x1f801528) & 0x1000000), "Invalid SIF0 tag completed");
+    memory.write32(0x1f801528, 0);
+    send(44,20);
+    rpc.reset();
+    rpc.serviceCommandInterrupt(intrman,executor);
+    require(rpc.quiescent() && !rpc.firmwareEndpoint(), "SIF reset retained a stale request");
 }
 
 static void post_boot_test() {
@@ -629,6 +744,7 @@ int main() {
         vblank_callback_test();
         duplicate_library_test();
         duplicate_rpc_test();
+        user_command_test();
         resident_loadfile_test();
         post_boot_test();
         boot_primitives_test();

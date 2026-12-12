@@ -3357,6 +3357,61 @@
         "files": {
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "6266ad9e6d3d5e0a03c8ce57f0e8212b17b785547f4f3c98fdd210c3f77a167d"
         }
+      },
+      {
+        "file": "patches/ps2recomp/0248-deliver-sif-commands-through-original-iop-service.patch",
+        "sha256": "dee06f2be560ba2c1f92a4e359313f4aec931c3d274d5a32ee10c6ffc9718513",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp": "d3529db3389ccc2533aead9a64b92336e9a7ea424b60670a1b6358a74e6f05d4",
+          "ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp": "6f94bd2337b5277ec1a80ced765dc96cc160d4aed6a1d56c83ccf8ffc3123353",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "e1acb86fbb56b248f84301340c9dd958b06e85b10e6cae9211d36d9b11f15c27",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "672f66add857fad04ad58e90071f2d768b1677765bfbc929af33fb6641b45a91",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "6d0d2eac8e0ddf83a6ef3525887676eeaafd6c3d3acd1f8cf726e9433572275c",
+          "ps2xIOP/src/emulator/imports/iop_intrman.cpp": "c65c1fc6e09d046e50720bf820b1e77493f8ac2621d064137acef70033cc3dab",
+          "ps2xIOP/include/ps2x/iop/iop_subsystem.h": "0c0a6ae6923eb71f4ce7c6e6087e4e2ae7a355a233d6e877001069277eb48145",
+          "ps2xIOP/src/iop_subsystem.cpp": "3d0ad146677f8a3ff6a66730f5f6dc46d6961c9fed13a86fe424d5ba8f3fe9f6",
+          "ps2xIOP/src/emulator/iop_emulator.h": "f12e63d7ceb6c670e2461705b7df041c68ce167f2d239156d6c1f3968b067480",
+          "ps2xRuntime/src/lib/ps2_iop_transport.h": "883971a42ad14caa690bf6b3b77541f52c5b871068446ac4013fdc0a55684626",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "dd5764356b3cffe7d1baa35b27a165112a2aece1d2ae8f8333160baadbea5ea0",
+          "ps2xIOP/src/emulator/core/iop_memory.h": "919ced5f693a3da1d6dcd0ac7d2836e64231bce5db4c86e6733c07ed22ccbff4"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp": "40979014b4a7e486c0bf7c8a4dd72ba7c7da954999051030abe7cc3bab6e6bf8",
+          "ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp": "456734db1d5105241c010a6d7ad3a879bd478f77e9c81b0553758c734485df57",
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "774c3b7653da684343ba56aec0598bdeca65437e33e788196c3e638668f6c7d8",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "f08b435394048fa72334d2128b30011fe5290f689baa6f0155478c9ac2545852",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "1ad254231429b92665a6879a3e0d7d6983a027b723f716ee1aacd6ecafc6c469",
+          "ps2xIOP/src/emulator/imports/iop_intrman.cpp": "619cf8040c1136ece33e7de836aab454baef5442a701e53168d1124b57e2fc29",
+          "ps2xIOP/include/ps2x/iop/iop_subsystem.h": "fcbfffef76f3a98f209775fde01bffb9e364c09ad14808f94415cf2a6ae1d77f",
+          "ps2xIOP/src/iop_subsystem.cpp": "edf25f06bee273b5f17e19a0ca53347390e38852dd23108fcfe00ee7c3ec1283",
+          "ps2xIOP/src/emulator/iop_emulator.h": "75fbd54a60d248f87d4a60fe1aab5647f778d8c9cb18b2cda5d37b08ea30841d",
+          "ps2xRuntime/src/lib/ps2_iop_transport.h": "82298acada90c1491c2df158a7d84be006d85016871b78d2092ec4086f125fad",
+          "ps2xIOP/src/emulator/core/iop_memory.cpp": "dd430da2eab8deeafc999c0c32af3e6fd013225d423fdcd00ed9a4dc6fdf0c12",
+          "ps2xIOP/src/emulator/core/iop_memory.h": "21f0168b5fb45dcf2fecfe290f718a02537e4d6ddb21d960c07a5763407df81e"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0249-resume-ipu-input-dma.patch",
+        "sha256": "6fdf269d8e206ead52049fa0aac1ce868ed2bfc86b427c9bc5b381312f1c796d",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "8a4f8b59354a59253f674597c46e8d4327f82643e1e70e27d2e363c8ccc7761c"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c4866778f116883ecec5fdbcc6a571b22638760c85462c417d1472e48d7ae5fb"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0250-merge-keyboard-with-host-pad.patch",
+        "sha256": "189d72242b0fa0f9e30f626218a2699767a797ea884e8e6f377034fc8b1b1a2b",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "97486b75459a31744c0bb71f5fd563a4d9c2cc726cb7aaf3b39e9401c99e87cc"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_pad.cpp": "22639c9a8c6a34604d5347910e0fc139862b5223dabb55750ca7e5e7090c81c3"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

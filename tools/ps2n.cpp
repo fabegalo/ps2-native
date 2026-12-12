@@ -10,6 +10,7 @@
 #include "ps2native/sha256.hpp"
 #include "ps2native/bios.hpp"
 #include "ps2native/xff.hpp"
+#include "ps2x/iop/iop_subsystem.h"
 #include "ps2n_build_environment.hpp"
 
 #include <algorithm>
@@ -233,15 +234,32 @@ std::string firmware_metadata(const Game& game) {
         "\nnvm_sha256=" + game.nvm_sha256 + "\n";
 }
 
-void append_resident_iop_modules(std::string& metadata, const BiosImage& bios) {
+void append_resident_iop_modules(std::string& metadata, const BiosImage& bios, const fs::path& cd) {
     // Direct game startup still depends on these original ROM services when its EE libraries bind them.
-    for (const auto* name : {"FILEIO", "LOADFILE", "CDVDFSV"}) {
+    for (const auto* name : {"FILEIO", "LOADFILE", "CDVDFSV", "SIFMAN", "SIFCMD"}) {
         const auto* module = bios.find(name);
         if (!module) continue;
         const auto image = std::span(bios.rom0).subspan(module->offset, module->size);
         const auto view = "iop_rom_module=" + std::to_string(module->offset) + ":" +
             std::to_string(module->size) + ":" + sha256_hex(image) + "\n";
         if (metadata.find(view) == std::string::npos) metadata += view;
+    }
+    // Preparation records candidates. Only the image requested at IOP reboot is mounted.
+    for (const auto& file : fs::recursive_directory_iterator(cd)) {
+        if (file.is_symlink() || !file.is_regular_file()) continue;
+        auto extension = file.path().extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), std::towupper);
+        if (extension != L".IMG" || file.file_size() > 64u * 1024u * 1024u) continue;
+        const auto data = read_text(file.path());
+        const auto* begin = reinterpret_cast<const uint8_t*>(data.data());
+        const auto modules = ps2x::iop::sifReplacements({begin, data.size()});
+        if (!modules) continue;
+        for (const auto module : {modules->manager, modules->command}) {
+            if (module.empty()) continue;
+            metadata += "iop_disc_module=" + std::to_string(module.data() - begin) + ":" +
+                std::to_string(module.size()) + ":" + sha256_hex(module) + ":" +
+                path_utf8(file.path().lexically_relative(cd)) + "\n";
+        }
     }
 }
 
@@ -278,6 +296,7 @@ bool attach_console_firmware(Game& game) {
         const auto key = line.substr(0,line.find('='));
         if (key == "rom0" || key == "rom0_sha256" || key == "console_profile" ||
             key == "nvm" || key == "nvm_sha256" || key.starts_with("secrman_")) continue;
+        if (key == "iop_disc_module") continue;
         if (key == "iop_rom_module") {
             if (sameFirmware) romModules += line + "\n";
             continue;
@@ -287,7 +306,7 @@ bool attach_console_firmware(Game& game) {
     after += firmware_metadata(game) + "secrman_offset=" + std::to_string(module->offset) +
         "\nsecrman_size=" + std::to_string(module->size) + "\nsecrman_sha256=" + sha256_hex(image) + "\n";
     after += romModules;
-    append_resident_iop_modules(after, firmware.bios);
+    append_resident_iop_modules(after, firmware.bios, game.dir / "cd");
     if (before == after) return false;
     write_text(game.dir / "game.txt",after);
     return true;

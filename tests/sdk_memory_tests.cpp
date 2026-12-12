@@ -452,6 +452,50 @@ void ipu_dma_progress_test() {
             memory.m_ioRegisters.at(channel + 0x20) == 0, "IPU DMA completion registers differ");
     memory.advanceEeTimers(1000);
     require(memory.m_ioRegisters.at(channel + 0x10) == target + 16, "Inactive IPU DMA transferred more data");
+
+}
+
+void ipu_suspended_input_test() {
+    // A decoder can request its next word before the producer arms DMA under D_ENABLEW.
+    PS2Memory memory;
+    require(memory.initialize(), "IPU input DMA initialization");
+    constexpr uint32_t toIpu = 0x1000b400, enable = 0x1000f590, target = 0x4000;
+    const uint8_t sequence[] = {0, 0, 1, 0xb3};
+    std::memcpy(memory.getRDRAM()+target, sequence, sizeof(sequence));
+    memory.writeIORegister(Ps2Ipu::kRegCmd, 0x40000000); // FDEC
+    memory.writeIORegister(enable, 0x10000);
+    memory.writeIORegister(toIpu+0x10, target);
+    memory.writeIORegister(toIpu+0x20, 1);
+    memory.writeIORegister(toIpu, 0x101);
+    require(memory.ipu().busy() && memory.readIORegister(toIpu+0x20)==1,
+            "Suspended IPU DMA consumed input");
+    memory.writeIORegister(enable, 0);
+    memory.advanceEeTimers(1024);
+    require(!memory.ipu().busy() && memory.readIORegister(Ps2Ipu::kRegCmd)==0x1b3 &&
+            !memory.readIORegister(toIpu+0x20), "Resuming DMAC stranded a waiting IPU command");
+}
+
+void ipu_chain_resume_test() {
+    constexpr uint32_t ch = 0x1000b400, enable = 0x1000f590, tags = 0x5000;
+    for (const auto [control, stop] : {std::pair{0x105u, true}, {0x70000105u, true},
+                                      {0x30000105u, false}, {0xb0000185u, true}, {0xb0000105u, false}}) {
+        PS2Memory memory;
+        require(memory.initialize(), "IPU resume initialization");
+        const uint32_t next[] = {1, 0x6000, 0, 0};
+        std::memcpy(memory.getRDRAM() + tags, next, sizeof(next));
+        memory.writeIORegister(Ps2Ipu::kRegCmd, 0x40000000);
+        memory.writeIORegister(enable, 0x10000);
+        memory.writeIORegister(ch + 0x10, 0x4000);
+        memory.writeIORegister(ch + 0x20, 1);
+        memory.writeIORegister(ch + 0x30, tags);
+        memory.writeIORegister(ch, control);
+        memory.writeIORegister(enable, 0);
+        memory.advanceEeTimers(1024);
+        require(!(memory.readIORegister(ch) & 0x100) &&
+                memory.readIORegister(ch + 0x10) == (stop ? 0x4010 : 0x6010) &&
+                memory.readIORegister(ch + 0x30) == (stop ? tags : tags + 16),
+                "IPU resumed chain ignored the saved tag");
+    }
 }
 
 void gif_fifo_progress_test() {
@@ -1579,6 +1623,27 @@ static void native_sif_command_test() {
     const auto mailbox = call(ps2_stubs::sceSifGetReg, 2);
     require(mailbox && runtime->isIopMemoryRange(mailbox, 128), "Ready SIF endpoint has no physical IOP buffer");
     require(call(ps2_stubs::sceSifGetReg, 2) == mailbox, "Repeated SIF query allocated a second endpoint");
+    const auto target = runtime->allocateIopMemory(16);
+    require(target != 0, "SIF payload allocation");
+    const uint32_t command[] = {0,0,0,0x55,0x44332211};
+    std::memcpy(ram + 0x8100,command,sizeof(command));
+    SET_GPR_U32(&context,6,sizeof(command));
+    SET_GPR_U32(&context,7,0x8110);
+    SET_GPR_U32(&context,8,target);
+    SET_GPR_U32(&context,9,4);
+    require(call(ps2_syscalls::sceSifSendCmd,3,0x8100) != 0, "SIF command DMA failed");
+    std::array<uint32_t,5> delivered{};
+    uint32_t payload = 0;
+    require(runtime->readIopMemory(mailbox,delivered.data(),sizeof(delivered)) &&
+            delivered == std::array<uint32_t,5>{0x414,target,3,0x55,0x44332211} &&
+            runtime->readIopMemory(target,&payload,4) && payload == command[4],
+            "SIF command or EE register arguments lost in transit");
+    SET_GPR_U32(&context,6,113);
+    require(call(ps2_stubs::sceSifSendCmd,4,0x8100) == 0, "Oversized SIF command reported success");
+    SET_GPR_U32(&context,6,sizeof(command));
+    SET_GPR_U32(&context,8,0x1fffff);
+    require(call(ps2_syscalls::sceSifSendCmd,4,0x8100) == 0, "Invalid SIF payload reported success");
+    require(runtime->freeIopMemory(target), "SIF payload release");
     call(ps2_stubs::sceSifSetReg, 0x80000001, sifCommandData);
     require(call(ps2_stubs::sceSifGetReg, 0x80000001) == sifCommandData, "SIF register lost its console value");
     require(PS2IopTransport::readSifRegister(other.get(), 0x80000001) == 0, "SIF register leaked across consoles");
@@ -1668,6 +1733,8 @@ int main(int argc, char** argv) {
         pad_mode_negotiation_test();
         ee_timer_clock_test();
         ipu_dma_progress_test();
+        ipu_suspended_input_test();
+        ipu_chain_resume_test();
         gif_fifo_progress_test();
         vif_cycle_address_test();
         vif_unmasked_equivalence_test();

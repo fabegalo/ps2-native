@@ -52,7 +52,7 @@ foreach(_var IN ITEMS INCLUDE LIB LIBPATH PATH)
 endforeach()
 configure_file(cmake/templates/build_environment.hpp.in generated/ps2n_build_environment.hpp @ONLY)
 add_executable(ps2n tools/ps2n.cpp)
-target_include_directories(ps2n PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(ps2n PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${PS2N_PS2RECOMP_DIR}/ps2xIOP/include")
 target_link_libraries(ps2n PRIVATE ps2n_content)
 add_dependencies(ps2n ps2recomp_tools)
 target_compile_definitions(ps2n PRIVATE
