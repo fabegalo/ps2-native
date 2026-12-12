@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
-project(ps2-native VERSION 0.1.0 LANGUAGES C CXX)
-set(PS2N_VERSION_LABEL "${PROJECT_VERSION}-alpha.2")
+# VERSION is the single release version (SemVer, e.g. 0.1.0-alpha.2).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PS2N_VERSION_LABEL LIMIT_COUNT 1)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" PS2N_VERSION_CORE "${PS2N_VERSION_LABEL}")
+project(ps2-native VERSION ${PS2N_VERSION_CORE} LANGUAGES C CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 if(APPLE)
     enable_language(OBJC)  # GLFW (raylib) and SDL3 CoreAudio, before any subdirectory
 endif()
