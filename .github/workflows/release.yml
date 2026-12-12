@@ -39,9 +39,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Read the release version
+          fetch-depth: 0
+      - name: Compute the version from Conventional Commits, as the packages did
         id: version
-        run: echo "value=$(tr -d '\r\n' < VERSION)" >> "$GITHUB_OUTPUT"
+        run: |
+          computed="$(python3 scripts/compute-version.py)"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            [[ "$version" == "$computed" || "$version" == "$computed"-* ]] || { echo "Tag $GITHUB_REF_NAME differs from the computed version $computed"; exit 1; }
+          else
+            version="$computed-ci.$GITHUB_RUN_NUMBER"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
       - name: Require the complete native matrix
         env:
           MATRIX_RESULT: ${{ needs.packages.result }}
@@ -78,10 +87,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require the tag to be VERSION, on main, with its notes and title
+      - name: Require the tag to be the computed version, on main, with its notes and title
         run: |
           test -n "$PS2N_VERSION"
           test "$GITHUB_REF_NAME" = "v$PS2N_VERSION"
+          computed="$(python3 scripts/compute-version.py)"
+          [[ "$PS2N_VERSION" == "$computed" || "$PS2N_VERSION" == "$computed"-* ]]
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           case "$PS2N_VERSION" in

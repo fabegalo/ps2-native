@@ -531,7 +531,8 @@ def main():
     source_archive(output / 'sources.zip', build)
     if host_os == 'macos':
         run(['codesign', '--force', '--deep', '--sign', '-', output / 'ps2-native.app'])
-    manifest = {'format': 1, 'version': (ROOT / 'VERSION').read_text(encoding='utf-8').strip(), 'platform': target_platform,
+    version = run([sys.executable, ROOT / 'scripts/compute-version.py', '--current'], cwd=ROOT).strip()  # CI wrote VERSION
+    manifest = {'format': 1, 'version': version, 'platform': target_platform,
                 'source_commit': run(['git', 'rev-parse', 'HEAD'], cwd=ROOT).strip(),
                 'published': False,
                 'files': {p.relative_to(output).as_posix(): sha(p) for p in sorted(output.rglob('*')) if p.is_file() and not p.is_symlink()},

@@ -1,9 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
-# VERSION is the single release version (SemVer, e.g. 0.1.0-alpha.2).
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PS2N_VERSION_LABEL LIMIT_COUNT 1)
+project(ps2-native LANGUAGES C CXX)
+# The version comes from Conventional Commits (scripts/compute-version.py): CI writes VERSION; a
+# development tree computes it at configure time and marks it -dev.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compute-version.py" --current
+    OUTPUT_VARIABLE PS2N_VERSION_LABEL OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" PS2N_VERSION_CORE "${PS2N_VERSION_LABEL}")
-project(ps2-native VERSION ${PS2N_VERSION_CORE} LANGUAGES C CXX)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+endif()
 if(APPLE)
     enable_language(OBJC)  # GLFW (raylib) and SDL3 CoreAudio, before any subdirectory
 endif()

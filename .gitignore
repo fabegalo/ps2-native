@@ -55,3 +55,4 @@ vu1_*.entries
 /dev-local/
 ps2n-dev/
 __pycache__/
+/VERSION

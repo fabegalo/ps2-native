@@ -45,6 +45,22 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          fetch-depth: 0
+
+      - name: Compute the version from Conventional Commits
+        shell: bash
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          computed="$($py scripts/compute-version.py)"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            [[ "$version" == "$computed" || "$version" == "$computed"-* ]] || { echo "Tag $GITHUB_REF_NAME differs from the computed version $computed"; exit 1; }
+          else
+            version="$computed-ci.$GITHUB_RUN_NUMBER"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|ci)\.[0-9]+)?$ ]]
+          printf '%s\n' "$version" > VERSION
+          echo "PS2N_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Apply locked PS2Recomp patches
         shell: pwsh
@@ -198,8 +214,7 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP "Alpha portátil $platform"
           $data = Join-Path $env:RUNNER_TEMP "alpha-sdk-data"
           $extension = if ($IsLinux) { "tar.gz" } else { "zip" }
-          $version = (Get-Content VERSION -Raw).Trim()
-          "PS2N_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $version = $env:PS2N_VERSION
           $archive = Join-Path $env:RUNNER_TEMP "ps2-native-$version-$platform.$extension"
           & $python scripts/package-desktop.py --build out/build --output "$package" --platform $platform --archive "$archive"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

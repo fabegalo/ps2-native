@@ -17,6 +17,78 @@ package = importlib.util.module_from_spec(package_spec)
 package_spec.loader.exec_module(package)
 
 
+compute_spec = importlib.util.spec_from_file_location('compute_version', Path(__file__).parents[1] / 'scripts/compute-version.py')
+compute_version = importlib.util.module_from_spec(compute_spec)
+compute_spec.loader.exec_module(compute_version)
+
+
+class ComputedVersion(unittest.TestCase):
+    """x360-native's compute-version rules, the baseline that continues the published numbering,
+    and the version a checkout or CI builds."""
+
+    def test_synthetic_history_baseline_and_refusals(self):
+        def expect_error(function, text):
+            with self.assertRaises(ValueError) as caught:
+                function()
+            self.assertIn(text, str(caught.exception))
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                                       '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(message, expected, baseline=None):
+                git('commit', '-q', '--allow-empty', '-m', message)
+                version = compute_version.compute(repo, baseline=baseline)
+                assert version == expected, f'after {message.splitlines()[0]!r}: expected {expected}, got {version}'
+
+            git('init', '-q')
+            for message, expected in [
+                    ('chore: initial layout', '0.0.0'), ('feat(core): first feature', '0.1.0'), ('fix: repair', '0.1.1'),
+                    ('perf(launch): faster', '0.1.2'), ('docs: notes', '0.1.2'), ('Update readme', '0.1.2'),
+                    ('fix:missing space is not conventional', '0.1.2'), ('Feat: wrong case is not conventional', '0.1.2'),
+                    ('feat: second feature', '0.2.0'), ('fix(ui): after feature', '0.2.1'),
+                    ('feat(api)!: breaking while major is zero', '0.3.0'),
+                    ('refactor: footer breaking\n\nBREAKING CHANGE: changed contract', '0.4.0'),
+                    ('chore: stabilize\n\nRelease-As: 1.0.0', '1.0.0'), ('fix: after stable', '1.0.1'),
+                    ('feat!: breaking after stable', '2.0.0'), ('test: footer mention\n\nmentions BREAKING CHANGE: inline only', '2.0.0')]:
+                commit(message, expected)
+            git('checkout', '-q', '-b', 'side')
+            commit('feat: on side branch', '2.1.0')
+            git('checkout', '-q', '-')
+            commit('fix: on main', '2.0.1')
+            git('merge', '-q', '--no-ff', 'side', '-m', "Merge branch 'side'")
+            assert compute_version.compute(repo, baseline=None) in ('2.1.1', '2.1.0'), 'a merge replays both parents once'
+            # A release published before the computation is the baseline: its commit keeps that version.
+            baseline = (git('rev-parse', 'HEAD'), (0, 1, 0))
+            assert compute_version.compute(repo, baseline=baseline) == '0.1.0'
+            commit('fix: after the published release', '0.1.1', baseline)
+            commit('feat: next feature', '0.2.0', baseline)
+            expect_error(lambda: compute_version.compute(repo, 'HEAD~3', baseline), 'does not descend from the baseline')
+            git('commit', '-q', '--allow-empty', '-m', 'chore: go back\n\nRelease-As: 0.1.5')
+            expect_error(lambda: compute_version.compute(repo, baseline=baseline), 'does not advance')
+            # A checkout builds the computed version marked -dev (0.0.0-dev without this project's history,
+            # as x360-native does); CI and packages build the VERSION they wrote.
+            assert compute_version.current(repo) == '0.0.0-dev'
+            (repo / 'VERSION').write_text('9.9.9-ci.1\n', encoding='utf-8')
+            assert compute_version.current(repo) == '9.9.9-ci.1'
+
+    def test_published_releases_are_the_baseline(self):
+        root = Path(__file__).parents[1]
+        published, version = compute_version.BASELINE
+        tag = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', '-q', 'v0.1.0-alpha.2^{commit}'],
+                             capture_output=True, text=True)
+        self.assertEqual((tag.stdout.strip(), version), (published, (0, 1, 0)), 'the baseline must be the published v0.1.0-alpha.2')
+        self.assertEqual(compute_version.compute(root, published), '0.1.0')
+        self.assertRegex(compute_version.compute(root), r'^0\.[1-9][0-9]*\.[0-9]+$')
+        # Every consumer computes the version or reads the VERSION that CI wrote; none keeps a number.
+        tracked = subprocess.run(['git', '-C', str(root), 'ls-files', 'VERSION'], capture_output=True, text=True, check=True)
+        self.assertEqual(tracked.stdout, '', 'VERSION is written by CI, never tracked')
+        self.assertIn('scripts/compute-version.py" --current', (root / 'CMakeLists.txt').read_text(encoding='utf-8'))
+        self.assertIn("'scripts/compute-version.py', '--current'", (root / 'scripts/package-desktop.py').read_text(encoding='utf-8'))
+
+
 class PackageIntegrity(unittest.TestCase):
     def test_dependency_deployment_copies_transitive_imports_only(self):
         from unittest.mock import patch
