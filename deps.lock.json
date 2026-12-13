@@ -3603,6 +3603,19 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "a396f9fba97036f8addc3e0c845fee649f798d0606d5c1b48208b5d2a08ed721"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0260-end-heap-at-thread-stack.patch",
+        "sha256": "7269c149bbf0a26e19509bbfb8e3bf23261a388b6b1acf0f71a7f8f13aadf66f",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp": "e1b5467179b97846e3918d81b9bb925a4cb48128462e7a3d4451a49ecb1370e0",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "b8f7ea6f51c5848f386beb94b84dd8cfde70ab803e8562a9d4398c056aae7c5d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp": "9cacc74604fd18471e02147f4fccd2d133417370a49067a78417e79d389b1b97",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "7698a5f9aeac4b5ad372ef57e3c7cd8b4996658f132084b350257bca91f37f89"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -1,0 +1,55 @@
+SetupHeap with a negative size ends the heap at the calling thread's stack, as the EE kernel does,
+so EndOfHeap reports the memory a game really has; async callback stacks stay above the heap.
+
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 4a41e71..09188cd 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+@@ -569,7 +569,17 @@ namespace ps2_syscalls
+         static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
+         uint32_t heapLimit = kDefaultGuestHeapEnd;
+ 
+-        if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
++        if (static_cast<int32_t>(heapSize) < 0)
++        {
++            // The kernel ends a "rest of RAM" heap at the calling thread's stack. Games size their
++            // memory pools from EndOfHeap, so a lower end shrinks them.
++            const GuestThread *thread = runtime ? runtime->eeScheduler().currentThread() : nullptr;
++            if (thread && thread->stack > heapBase && thread->stack <= PS2_RAM_SIZE)
++            {
++                heapLimit = thread->stack;
++            }
++        }
++        else if (heapSize != 0u)
+         {
+             const uint64_t candidate = static_cast<uint64_t>(heapBase) + static_cast<uint64_t>(heapSize);
+             heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, kDefaultGuestHeapEnd));
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 251bc9a..70fe96b 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1928,10 +1928,9 @@ uint32_t PS2Runtime::clampGuestHeapBase(uint32_t guestBase) const
+ 
+ uint32_t PS2Runtime::clampGuestHeapLimit(uint32_t guestLimit) const
+ {
+-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+-    if (guestLimit == 0u || guestLimit > hardLimit)
++    if (guestLimit == 0u || guestLimit > PS2_RAM_SIZE)
+     {
+-        return hardLimit;
++        return std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+     }
+     return guestLimit;
+ }
+@@ -2114,6 +2113,11 @@ void PS2Runtime::configureGuestHeap(uint32_t guestBase, uint32_t guestLimit)
+     }
+     m_guestHeapSuggestedBase = normalizedBase;
+     resetGuestHeapLocked(normalizedBase, guestLimit);
++
++    // A heap that reaches into the top of RAM (SetupHeap up to the main stack) leaves async
++    // callback stacks only the space above it.
++    std::lock_guard<std::mutex> stackLock(m_asyncCallbackStackMutex);
++    m_asyncCallbackStackFloor = std::max(m_asyncCallbackStackFloor, m_guestHeapLimit);
+ }
+ 
+ uint32_t PS2Runtime::guestMalloc(uint32_t size, uint32_t alignment)
