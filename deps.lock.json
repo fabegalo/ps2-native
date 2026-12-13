@@ -3401,17 +3401,6 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "c4866778f116883ecec5fdbcc6a571b22638760c85462c417d1472e48d7ae5fb"
         },
         "hash_format": "utf8-lf"
-      },
-      {
-        "file": "patches/ps2recomp/0250-merge-keyboard-with-host-pad.patch",
-        "sha256": "189d72242b0fa0f9e30f626218a2699767a797ea884e8e6f377034fc8b1b1a2b",
-        "base_files": {
-          "ps2xRuntime/src/lib/ps2_pad.cpp": "97486b75459a31744c0bb71f5fd563a4d9c2cc726cb7aaf3b39e9401c99e87cc"
-        },
-        "files": {
-          "ps2xRuntime/src/lib/ps2_pad.cpp": "22639c9a8c6a34604d5347910e0fc139862b5223dabb55750ca7e5e7090c81c3"
-        },
-        "hash_format": "utf8-lf"
       }
     ]
   },
