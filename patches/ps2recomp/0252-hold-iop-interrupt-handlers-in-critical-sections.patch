@@ -1,0 +1,55 @@
+Hold timer, guest-callback and DMA interrupt handlers while an IOP thread is inside CpuSuspendIntr.
+
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index da188aa..c607a7b 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -946,8 +946,10 @@ namespace ps2x::iop::detail
+                     ++it;
+                     continue;
+                 }
+-                if ((it->first == 0x2a && (!memory.interruptControl() || rpc.sif0Blocked())) || ((it->first == 17 || it->first == 2) &&
+-                    (memory.interruptControl() == 0 || !(memory.interruptMask() & (1u << it->first))))) {
++                // A thread inside CpuSuspendIntr holds off every interrupt handler, DMA completions included.
++                if ((it->first != IopMemory::CdvdReadEvent && !memory.interruptControl()) ||
++                    (it->first == 0x2a && rpc.sif0Blocked()) ||
++                    ((it->first == 17 || it->first == 2) && !(memory.interruptMask() & (1u << it->first)))) {
+                     earliestDmaInterrupt = std::min(earliestDmaInterrupt, it->second); // still due once unmasked
+                     ++it;
+                     continue;
+@@ -977,7 +979,10 @@ namespace ps2x::iop::detail
+ 
+         void servicePendingGuestCallbacks()
+         {
+-            if (servicingGuestCallbacks || pendingGuestCallbacks.empty())
++            // CDVD and SIF DMA completion callbacks run as interrupt handlers: a thread inside
++            // CpuSuspendIntr holds them off, and they run with interrupts disabled.
++            const uint32_t control = memory.interruptControl();
++            if (servicingGuestCallbacks || pendingGuestCallbacks.empty() || !control)
+                 return;
+ 
+             std::vector<ScheduledGuestCallback> callbacks;
+@@ -992,6 +997,8 @@ namespace ps2x::iop::detail
+                 return;
+ 
+             servicingGuestCallbacks = true;
++            memory.setInterruptControl(0u);
++            struct Resume { IopMemory &memory; uint32_t control; ~Resume() { memory.setInterruptControl(control); } } resume{memory, control};
+             try
+             {
+                 for (const ScheduledGuestCallback &callback : callbacks)
+@@ -1039,7 +1046,13 @@ namespace ps2x::iop::detail
+                     else advanceSpu2();
+                     servicePendingDmaInterrupts();
+                     servicePendingGuestCallbacks();
+-                    timrman.serviceDue(totalCycles, *this);
++                    // Timer callbacks are interrupt handlers: a thread inside CpuSuspendIntr holds them off,
++                    // and they run with interrupts disabled.
++                    if (const uint32_t control = memory.interruptControl()) {
++                        memory.setInterruptControl(0u);
++                        struct Resume { IopMemory &memory; uint32_t control; ~Resume() { memory.setInterruptControl(control); } } resume{memory, control};
++                        timrman.serviceDue(totalCycles, *this);
++                    }
+                     vblank.serviceDue(totalCycles, *this);
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)

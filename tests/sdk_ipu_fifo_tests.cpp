@@ -34,7 +34,26 @@ static void command(Ps2Ipu& ipu, const std::vector<uint8_t>& data, unsigned bloc
     check(ipu.outputBytes() == 0, "IPU latency shortened");
     ipu.advance(1);
 }
+// VDEC stays BUSY until TOP can show the 32 bits after the decoded symbol.
+static void vdecWaitsForTop() {
+    Ps2Ipu ipu;
+    const std::vector<uint8_t> ones(16, 0xff);
+    ipu.writeRegister(Ps2Ipu::kRegCtrl, 1u << 24u);
+    ipu.feedDmaInput(ones.data(), ones.size());
+    ipu.writeRegister(Ps2Ipu::kRegCmd, 0x3400003fu);
+    ipu.advance(Ps2Ipu::kEeCyclesPerMacroblock);
+    check(!(ipu.readRegister(Ps2Ipu::kRegCtrl) & 0x80000000u), "VDEC with TOP data stayed busy");
+    ipu.writeRegister(Ps2Ipu::kRegCmd, 0x34000028u);
+    ipu.advance(Ps2Ipu::kEeCyclesPerMacroblock);
+    check(ipu.readRegister(Ps2Ipu::kRegCtrl) & 0x80000000u, "VDEC finished before TOP had 32 bits");
+    ipu.feedDmaInput(ones.data(), ones.size());
+    ipu.advance(Ps2Ipu::kEeCyclesPerMacroblock);
+    check(!(ipu.readRegister(Ps2Ipu::kRegCtrl) & 0x80000000u), "VDEC did not resume with TOP data");
+    check(ipu.readRegister(Ps2Ipu::kRegCmd) == 0x10001u, "VDEC macroblock_type changed");
+    check(ipu.readRegister(Ps2Ipu::kRegTop) == 0xffffffffu, "TOP after VDEC changed");
+}
 int main() try {
+    vdecWaitsForTop();
     const auto data = input(16);
     Ps2Ipu reference;
     command(reference, data, 16);

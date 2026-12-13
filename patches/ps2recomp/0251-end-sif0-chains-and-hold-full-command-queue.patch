@@ -1,0 +1,67 @@
+End SIF0 chains on either IOP tag flag and hold DMA while EE commands are pending.
+
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index c14e7af..da188aa 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -946,7 +946,7 @@ namespace ps2x::iop::detail
+                     ++it;
+                     continue;
+                 }
+-                if ((it->first == 0x2a && !memory.interruptControl()) || ((it->first == 17 || it->first == 2) &&
++                if ((it->first == 0x2a && (!memory.interruptControl() || rpc.sif0Blocked())) || ((it->first == 17 || it->first == 2) &&
+                     (memory.interruptControl() == 0 || !(memory.interruptMask() & (1u << it->first))))) {
+                     earliestDmaInterrupt = std::min(earliestDmaInterrupt, it->second); // still due once unmasked
+                     ++it;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index b1a9d63..8852e99 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -857,15 +857,19 @@ namespace ps2x::iop::detail
+             const auto destination = tag[3] & 0x1fffffffu;
+             if ((tag[2] & 0x70000000u) != 0x10000000u ||
+                 (tag[2] & 0xffffu) != (length + 15u) / 16u ||
+-                length > IopMemory::RamSize || !m_memory.ownsRamRange(source, length))
+-                throw std::runtime_error("Invalid SIF0 DMA tag");
++                length > IopMemory::RamSize || !m_memory.ownsRamRange(source, length)) {
++                std::ostringstream message;
++                message << "Invalid SIF0 DMA tag at 0x" << std::hex << cursor << " [" << tag[0] << ',' << tag[1]
++                        << ',' << tag[2] << ',' << tag[3] << ']';
++                throw std::runtime_error(message.str());
++            }
+             std::vector<uint8_t> data(length);
+             if (length && !m_memory.readRam(source, data.data(), length))
+                 throw std::runtime_error("Invalid SIF0 data source");
+             const bool packet = m_eeCommandBuffer && destination == m_eeCommandBuffer;
+-            if (packet && (length < 16 || length > 128 || data[0] < 16 || data[0] > 112 || data[0] > length ||
+-                           m_pendingCommands.size() >= 64))
+-                throw std::runtime_error("Invalid SIF0 command transfer or full queue");
++            // A full EE command queue holds the DMA (sif0Blocked) instead of completing it.
++            if (packet && (length < 16 || length > 128 || data[0] < 16 || data[0] > 112 || data[0] > length))
++                throw std::runtime_error("Invalid SIF0 command transfer");
+             // The original EE receive path waits for the DMA channel to be
+             // armed. The direct client owns a private receive buffer.
+             if (length && (!packet || destination == m_clientBuffer) &&
+@@ -875,7 +879,8 @@ namespace ps2x::iop::detail
+             cursor += 16u;
+             m_memory.write32(channel, source + length);
+             m_memory.write32(channel + 12, cursor);
+-            if ((tag[0] & 0x80000000u) || ((tag[0] & 0x40000000u) && (control & 0x80u))) {
++            // IOP tags end the chain with their IRQ (bit 31) or end-of-transfer (bit 30) flag (PCSX2 Sif0.cpp).
++            if (tag[0] & 0xc0000000u) {
+                 m_memory.write32(channel + 8, control & ~start);
+                 return true;
+             }
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 05f7673..b8ed7d4 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -68,6 +68,8 @@ namespace ps2x::iop::detail
+         uint32_t readIopRegister(uint32_t reg) const;
+         void writeIopRegister(uint32_t reg, uint32_t value);
+         bool completeSif0();
++        // The EE has not drained earlier command packets: the next SIF0 chain waits, as the FIFO stalls.
++        bool sif0Blocked() const { return m_pendingCommands.size() >= 48u; }
+         void serviceCommandInterrupt(class IopIntrman &intrman, IopGuestExecutor &executor);
+         // No queued command, RPC request or finished native call: polling cannot change state.
+         bool quiescent() const

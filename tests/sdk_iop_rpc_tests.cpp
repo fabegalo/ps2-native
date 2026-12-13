@@ -400,6 +400,26 @@ static void user_command_test() {
     host.ready = true;
     rpc.flushSifCommands();
     require(host.received == std::vector<uint32_t>{42,43} && rpc.quiescent(), "SIF command round trip");
+    // SIFMAN may end a chain with the IOP tag's end-of-transfer bit alone; nothing after it is read.
+    const auto startSif0 = [&](uint32_t tag) {
+        const uint32_t chain[] = {tag,5,0x90000002,0x800, 0,0,0,0};
+        require(memory.writeRam(0x1540,chain,sizeof(chain)), "SIF0 chain fixture");
+        memory.write32(0x1f80152c,0x1540);
+        memory.write32(0x1f801528,0x01000701);
+        (void)memory.takeDmaStart();
+    };
+    startSif0(0x40001400);
+    require(rpc.completeSif0() && memory.read32(0x1f80152c) == 0x1550 &&
+            !(memory.read32(0x1f801528) & 0x1000000), "SIF0 end-of-transfer tag did not end the chain");
+    rpc.flushSifCommands();
+    // An EE that has not drained its commands holds further SIF0 chains instead of losing them.
+    host.ready = false;
+    int queued = 0;
+    while (!rpc.sif0Blocked() && queued < 100) { startSif0(0x80001400); require(rpc.completeSif0(), "SIF0 backlog"); ++queued; }
+    require(queued == 48, "SIF0 backlog limit");
+    host.ready = true;
+    rpc.flushSifCommands();
+    require(!rpc.sif0Blocked() && rpc.quiescent() && host.received.size() == 51, "SIF0 backlog was not delivered");
     memory.write32(0x150c, 0x80001400);
     memory.write32(0x1510, 8); // Two quadwords of input, destination tag allows one.
     memory.write32(0x1f80152c, 0x150c);

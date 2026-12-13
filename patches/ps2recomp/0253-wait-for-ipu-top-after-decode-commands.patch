@@ -1,0 +1,18 @@
+Keep IPU IDEC, BDEC and VDEC busy until TOP can show the next 32 bits, as libmpeg reads TOP once BUSY clears.
+
+diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
+index 4be96f1..9a756e8 100644
+--- a/ps2xRuntime/src/lib/ps2_ipu.cpp
++++ b/ps2xRuntime/src/lib/ps2_ipu.cpp
+@@ -456,6 +456,11 @@ void Ps2Ipu::runCommand()
+     try
+     {
+         executeCommand();
++        // Decode commands finish only once TOP can show the next 32 bits; libmpeg reads TOP as soon
++        // as BUSY clears and trusts it, so finishing early hands it zeros (PCSX2 IPUWorker).
++        const uint32_t op = m_cmd >> 28;
++        if (op == kCmdIdec || op == kCmdBdec || op == kCmdVdec)
++            peekBits(32);
+         m_pending = false;
+         m_busy = false;
+         discardConsumed();

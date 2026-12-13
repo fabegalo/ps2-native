@@ -3401,6 +3401,43 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "07d49c62389e91ba85d0d5c046aef1ce5f81f18580353fb22d704b5c9dcfb208"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0251-end-sif0-chains-and-hold-full-command-queue.patch",
+        "sha256": "28292a8087128cd293059a07a33843b25fe5860659d7369462853eb376ca35e9",
+        "base_files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "774c3b7653da684343ba56aec0598bdeca65437e33e788196c3e638668f6c7d8",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "1ad254231429b92665a6879a3e0d7d6983a027b723f716ee1aacd6ecafc6c469",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "f08b435394048fa72334d2128b30011fe5290f689baa6f0155478c9ac2545852"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "d9860a320b4d6ae67b8e4acabd686c7a198c519c065f460310aa11640f73ddbe",
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "f09a12c7d90527d7ddadd0dc5cc64b16322c472aeb4a5aeab6345ef94501e3aa",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "003d9fb3548e5785d006f887b913aa92ac16062ece5b875585766b44e82b51ff"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0252-hold-iop-interrupt-handlers-in-critical-sections.patch",
+        "sha256": "a96cd6972eaeadc75c2e76261874f7f83d3c4ef19dfc266fe425d626c1e7c012",
+        "base_files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "d9860a320b4d6ae67b8e4acabd686c7a198c519c065f460310aa11640f73ddbe"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "51cee26e43a46bb6b955ab6807f2aea4963c711509389b3764ea08657aa623d6"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0253-wait-for-ipu-top-after-decode-commands.patch",
+        "sha256": "fe65ba44a287a88989b6ff7fdfbad9b7178047d6d972b2ad1bcb85f80a5f255f",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_ipu.cpp": "b66689b8137b18551fec2c07c83a36697555d2a0a3ffebb990288e869747646e"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_ipu.cpp": "178fba9d02e3003e7e5ee57e8510e1d3ec5903bd680273618b1bdf1182a2e943"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
