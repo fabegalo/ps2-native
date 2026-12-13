@@ -3464,6 +3464,19 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "24e87955594466c0c97b5b97cedfd9a7d6dedeab15d3d45c9725342fbd533956"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0256-report-held-path3-data-in-gif-fqc.patch",
+        "sha256": "b7a735f2fb864ad54122dd374088fe14252e1c195bf8bae39c99f226eca67d64",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "0b8ef0fb17044dfd5338d469f76583bc766a7066a71c50bd061a5641be69c266",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "24e87955594466c0c97b5b97cedfd9a7d6dedeab15d3d45c9725342fbd533956"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "67249e49161d8ffc12da401aa275cecd343800844ded8b78777a73c29352c2bc",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "011e1cb64c92bd043496c48c72bac0cc8667f592c5e1afb0da705a4d284a047c"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -716,6 +716,9 @@ void path3_mask_packet_test() {
     vif({0x06008000});
     send(3);
     require(received.empty(), "Masked PATH3 packets reached the GS");
+    auto fqc = [&] { return (memory.readIORegister(0x10003020u) >> 24) & 0x1Fu; };
+    memory.advanceEeTimers(1); // the checkpoint that drops the transient FQC of a kick
+    require(fqc() == 3, "GIF_STAT FQC hid the PATH3 packets held by the mask");
     vif({0x06000000, 0x06008000});
     require(received.size() == 1 && received[0] == 0x0400000000008000ull,
             "An unmask released more or less than one PATH3 packet");
@@ -723,6 +726,7 @@ void path3_mask_packet_test() {
     require(received.size() == 2 && received[1] == 0x0400000000018000ull, "PATH3 packets left their order");
     vif({0x06000000});
     require(received.size() == 3, "A transfer left unmasked kept PATH3 packets waiting");
+    require(fqc() == 0, "GIF_STAT FQC counted released PATH3 packets");
 }
 
 void gif_native_continuation_test() {

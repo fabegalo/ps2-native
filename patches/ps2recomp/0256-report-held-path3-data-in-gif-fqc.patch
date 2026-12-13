@@ -1,0 +1,77 @@
+Report the PATH3 data held by the VIF mask in GIF_STAT FQC. The transient FQC of a kick is
+cleared at the next checkpoint, and Black spins on FQC != 0 after a masked GIF kick before it
+starts VIF1, so it hung when that checkpoint came first.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index a45f729..e908064 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -3115,6 +3115,14 @@ namespace
+     }
+ 
+     // Splits whole GIF tags into packets that end at an EOP tag (the last one may lack it).
++    void countHeldPath3Qwc(const std::vector<std::vector<uint8_t>> &packets, PS2Memory::TransferState &state)
++    {
++        size_t bytes = 0;
++        for (const auto &packet : packets)
++            bytes += packet.size();
++        state.path3HeldQwc.value.store(static_cast<uint32_t>(bytes / 16u), std::memory_order_release);
++    }
++
+     void splitGifPackets(const uint8_t *data, uint32_t sizeBytes, std::vector<std::vector<uint8_t>> &packets)
+     {
+         uint32_t start = 0, offset = 0;
+@@ -3162,6 +3170,7 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+             emit(packet.data(), static_cast<uint32_t>(packet.size()));
+     }
+     m_path3MaskedFifo.erase(m_path3MaskedFifo.begin(), m_path3MaskedFifo.begin() + static_cast<std::ptrdiff_t>(count));
++    countHeldPath3Qwc(m_path3MaskedFifo, *transferState());
+ 
+     if (m_gifArbiter && drainImmediately)
+         m_gifArbiter->drain();
+@@ -3197,6 +3206,7 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+         if (m_path3Masked)
+         {
+             splitGifPackets(data, sizeBytes, m_path3MaskedFifo);
++            countHeldPath3Qwc(m_path3MaskedFifo, *transferState());
+             return;
+         }
+         flushMaskedPath3Packets(false);
+@@ -3682,6 +3692,10 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+                (m_path3Masked ? 0x2u : 0u) |
+                (mode & 0x4u) |
+                (ctrl & 0x8u);
++        // PATH3 data held by the mask stays in the GIF FIFO.
++        const uint32_t held = transferState()->path3HeldQwc.value.load(std::memory_order_acquire);
++        if ((stat & 0x1F000000u) == 0u && held != 0u)
++            stat |= std::min(16u, held) << 24u;
+         return stat;
+     }
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index be99583..a60f3d5 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "runtime/ps2_memory.h"
++#include <atomic>
+ #include "ps2x/iop/iop_types.h"
+ 
+ namespace ps2x::iop { class IopSubsystem; }
+@@ -19,6 +20,14 @@ struct PS2Memory::TransferState
+     // PATH3 between packets (after EOP), so a game that unmasks per batch draws each batch before
+     // the next one reuses its texture and CLUT pages (Black streams its textures this way).
+     bool releaseOnePath3Packet = false;
++    // Quadwords held in the masked PATH3 FIFO, written by the VIF1/VU1 thread. GIF_STAT FQC reports
++    // them: Black kicks GIF DMA under the mask and spins until FQC is nonzero before it starts VIF1.
++    struct HeldQwc
++    {
++        std::atomic<uint32_t> value{0u};
++        HeldQwc() = default;
++        HeldQwc &operator=(const HeldQwc &other) noexcept { value.store(other.value.load()); return *this; }
++    } path3HeldQwc;
+     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
+     GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
+     struct PendingApiRpc {
