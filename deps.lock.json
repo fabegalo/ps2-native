@@ -3596,14 +3596,14 @@
   "host_libraries": [
     {
       "name": "sdl3",
-      "url": "https://codeload.github.com/libsdl-org/SDL/tar.gz/8bf3b7215ad9fc3deb583c6a3a37c6c67f2e24e4",
-      "sha256": "bb4f83f5d6041c3a22186cdac4e15ed71e4127a1a8532dbb382f4b730a334b61",
-      "archive_bytes": 15977394,
-      "source_bytes": 50842712,
-      "files": 2200,
+      "url": "https://codeload.github.com/libsdl-org/SDL/tar.gz/4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+      "sha256": "712c9ca459f1becf42fd141c5544f0ddb88050187430716049ea0c5d2cfb375e",
+      "archive_bytes": 15885944,
+      "source_bytes": 49919370,
+      "files": 2194,
       "directory": "external/sdl3",
       "archive": "out/dependencies/sdl3.tar.gz",
-      "tree_sha256": "8a404094c286265502a2042c3ac1e05ef94e811f350fa91fdc02b9828a9cfbd7"
+      "tree_sha256": "4779c77159a4db74026ce45962aaf1d48868ca31e614b374cd1c7db1de1d406d"
     },
     {
       "name": "sse2neon",

@@ -44,7 +44,7 @@ target_link_libraries(kzspu2_test PRIVATE kzspu2)
 target_compile_features(kzspu2_test PRIVATE cxx_std_20)
 target_compile_definitions(kzspu2_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
 
-# Host audio output and DualShock 2 input: SDL3 (Zlib), the same commit as ReXGlue, audio and gamepad subsystems.
+# Host audio output and DualShock 2 input: SDL3 (Zlib) at its latest stable release (3.4.22), audio and gamepad subsystems.
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/fetch-pcsx2-components.py"
     --group host_libraries --check RESULT_VARIABLE _host_check)
 if(NOT _host_check EQUAL 0)
