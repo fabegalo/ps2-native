@@ -287,6 +287,18 @@ void vif_reverse_dma_test() {
             "Reverse VIF DMA did not resume when more GS data became available");
 }
 
+// IOP command buffers stay out of the game heap: Black's own malloc starts where the runtime heap
+// does, and SIF commands written there overwrote its main object's vtable.
+void iop_host_buffer_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    PS2IopHostAdapter host(*runtime);
+    const uint32_t buffer = host.allocateGuest(128, 64);
+    require(buffer >= 0x20000u && buffer + 128u <= 0x40000u && !(buffer & 63u),
+            "IOP command buffer was placed in game RAM");
+    host.freeGuest(buffer);
+    require(host.allocateGuest(128, 64) == buffer, "IOP command buffer was not released");
+}
+
 void native_pad_override_test() {
     auto runtime = std::make_unique<PS2Runtime>();
     PS2IopHostAdapter host(*runtime);
@@ -1729,6 +1741,7 @@ int main(int argc, char** argv) {
         vif_reverse_dma_test();
         vif_scheduler_interrupt_test();
         pad_test_input_test();
+        iop_host_buffer_test();
         native_pad_override_test();
         pad_mode_negotiation_test();
         ee_timer_clock_test();

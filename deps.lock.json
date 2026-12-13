@@ -3438,6 +3438,17 @@
           "ps2xRuntime/src/lib/ps2_ipu.cpp": "178fba9d02e3003e7e5ee57e8510e1d3ec5903bd680273618b1bdf1182a2e943"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0254-keep-iop-command-buffers-out-of-game-ram.patch",
+        "sha256": "f9036f8d7679c44e81ec54152a2a106f2ea32eac11bdd41d74686e7d8a65c7e2",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_iop_host.cpp": "b06b9d0d2edebd49a0f77539b4aa500115face2c5f405db4af0477bc22e9bccd"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_iop_host.cpp": "ce1ee0adf4dce2063ca71b48a176e7ed3da590ad64eb5f9688d66bb3fcebf6f5"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

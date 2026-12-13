@@ -1,0 +1,24 @@
+Allocate the IOP host's EE command buffer from kernel RAM, since games with their own malloc
+never see the runtime heap and the IOP overwrote Black's main game object there.
+
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index d375319..ed70c1a 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -266,12 +266,14 @@ uint32_t PS2IopHostAdapter::allocateIopHandle(ps2x::iop::IopHandleKind kind)
+ 
+ uint32_t PS2IopHostAdapter::allocateGuest(uint32_t size, uint32_t alignment)
+ {
+-    return m_runtime.guestMalloc(size, alignment);
++    // Kernel RAM: games that run their own malloc from the end of the ELF never see the
++    // runtime heap, so a buffer there lands inside game objects and the IOP overwrites them.
++    return m_runtime.kernelMalloc(size, alignment);
+ }
+ 
+ void PS2IopHostAdapter::freeGuest(uint32_t address)
+ {
+-    m_runtime.guestFree(address);
++    m_runtime.kernelFree(address);
+ }
+ 
+ void PS2IopHostAdapter::audioCommand(uint32_t sid,
