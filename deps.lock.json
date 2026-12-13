@@ -3449,6 +3449,21 @@
           "ps2xRuntime/src/lib/ps2_iop_host.cpp": "ce1ee0adf4dce2063ca71b48a176e7ed3da590ad64eb5f9688d66bb3fcebf6f5"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0255-release-masked-path3-one-packet-per-unmask.patch",
+        "sha256": "3658a7eb6b01b60a2c15f815e6aa9683cf81b91824538d22482e0b3033a141f7",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "07d49c62389e91ba85d0d5c046aef1ce5f81f18580353fb22d704b5c9dcfb208",
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "7f69ec7ae8fd34dacc00643015ddf780ad5d27c2c4884a33f6e32e3a87ce11ba",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "98ffd2a928462b14893e465463485deea9434561dc852c22fee3a81545f77cee"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "0b8ef0fb17044dfd5338d469f76583bc766a7066a71c50bd061a5641be69c266",
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "f380cdf10be7703f6739570e2cffa57714d5b27a434865154042d4007a9540cd",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "24e87955594466c0c97b5b97cedfd9a7d6dedeab15d3d45c9725342fbd533956"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -690,6 +690,41 @@ void gif_fifo_write_test() {
     }
 }
 
+// The GIF masks PATH3 between packets: each MSKPATH3 1->0 lets one EOP packet through, and a VIF1
+// transfer that ends unmasked lets the rest through. Black uploads one texture batch per unmask.
+void path3_mask_packet_test() {
+    PS2Memory memory;
+    require(memory.initialize(), "PATH3 mask memory initialization");
+    std::vector<uint64_t> received;
+    GifArbiter arbiter([&](const uint8_t* data, uint32_t bytes) {
+        for (uint32_t offset = 0; offset + 16 <= bytes; offset += 16) {
+            uint64_t tag = 0;
+            std::memcpy(&tag, data + offset, sizeof tag);
+            received.push_back(tag);
+        }
+    });
+    memory.setGifArbiter(&arbiter);
+    auto vif = [&](std::initializer_list<uint32_t> commands) {
+        const std::vector<uint32_t> words(commands);
+        memory.processVIF1Data(reinterpret_cast<const uint8_t*>(words.data()), uint32_t(words.size() * 4));
+    };
+    auto send = [&](uint32_t packets) {
+        std::vector<uint64_t> chain;
+        for (uint32_t i = 0; i < packets; ++i) chain.insert(chain.end(), {0x0400000000008000ull | (i << 16), 0});
+        memory.submitGifPacket(GifPathId::Path3, reinterpret_cast<const uint8_t*>(chain.data()), uint32_t(chain.size() * 8));
+    };
+    vif({0x06008000});
+    send(3);
+    require(received.empty(), "Masked PATH3 packets reached the GS");
+    vif({0x06000000, 0x06008000});
+    require(received.size() == 1 && received[0] == 0x0400000000008000ull,
+            "An unmask released more or less than one PATH3 packet");
+    vif({0x06000000, 0x06008000});
+    require(received.size() == 2 && received[1] == 0x0400000000018000ull, "PATH3 packets left their order");
+    vif({0x06000000});
+    require(received.size() == 3, "A transfer left unmasked kept PATH3 packets waiting");
+}
+
 void gif_native_continuation_test() {
     for (bool imageChain : {false, true}) {
         const std::vector<uint64_t> payload = imageChain ? std::vector<uint64_t>{
@@ -1753,6 +1788,7 @@ int main(int argc, char** argv) {
         vif_unmasked_equivalence_test();
         vif_mask_selection_test();
         gif_fifo_write_test();
+        path3_mask_packet_test();
         gif_native_continuation_test();
         vif_image_continuation_test();
         mfifo_test(2u, false);

@@ -1,0 +1,119 @@
+Split masked PATH3 chains at EOP and let each VIF MSKPATH3 1->0 release one packet, since
+the GIF masks PATH3 between packets; Black unmasks once per texture batch and the whole
+chain overwrote CLUTs before PATH1 drew with them.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 6e9611f..a45f729 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -3113,12 +3113,36 @@ namespace
+         }
+         return offset;
+     }
++
++    // Splits whole GIF tags into packets that end at an EOP tag (the last one may lack it).
++    void splitGifPackets(const uint8_t *data, uint32_t sizeBytes, std::vector<std::vector<uint8_t>> &packets)
++    {
++        uint32_t start = 0, offset = 0;
++        while (sizeBytes - offset >= 16u)
++        {
++            uint64_t tag = 0;
++            std::memcpy(&tag, data + offset, sizeof(tag));
++            offset += 16u;
++            const uint64_t loops = tag & 0x7FFFu, format = (tag >> 58u) & 3u;
++            const uint64_t registers = ((tag >> 60u) & 15u) ? ((tag >> 60u) & 15u) : 16u;
++            offset += static_cast<uint32_t>(format == 0u ? loops * registers * 16u :
++                format == 1u ? ((loops * registers * 8u + 15u) & ~15ull) : loops * 16u);
++            if ((tag >> 15u) & 1u)
++            {
++                packets.emplace_back(data + start, data + offset);
++                start = offset;
++            }
++        }
++        if (start < sizeBytes)
++            packets.emplace_back(data + start, data + sizeBytes);
++    }
+ }
+ 
+ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+ {
+     if (g_vif1Worker)
+         ps2vif1worker::sync(*this);
++    const bool releaseOne = std::exchange(transferState()->releaseOnePath3Packet, false);
+     if (m_path3Masked || m_path3MaskedFifo.empty())
+         return;
+ 
+@@ -3130,12 +3154,14 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
+             m_gifPacketCallback(packetData, packetSize);
+     };
+ 
+-    for (const auto &packet : m_path3MaskedFifo)
++    const size_t count = releaseOne ? 1u : m_path3MaskedFifo.size();
++    for (size_t i = 0; i < count; ++i)
+     {
++        const auto &packet = m_path3MaskedFifo[i];
+         if (packet.size() >= 16u)
+             emit(packet.data(), static_cast<uint32_t>(packet.size()));
+     }
+-    m_path3MaskedFifo.clear();
++    m_path3MaskedFifo.erase(m_path3MaskedFifo.begin(), m_path3MaskedFifo.begin() + static_cast<std::ptrdiff_t>(count));
+ 
+     if (m_gifArbiter && drainImmediately)
+         m_gifArbiter->drain();
+@@ -3170,7 +3196,7 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+ 
+         if (m_path3Masked)
+         {
+-            m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
++            splitGifPackets(data, sizeBytes, m_path3MaskedFifo);
+             return;
+         }
+         flushMaskedPath3Packets(false);
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 7d214fe..be99583 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -15,6 +15,10 @@ struct PS2Memory::TransferState
+     uint32_t vifInterrupts = 0u; // delivered to the scheduler on the EE thread
+     std::vector<uint8_t> gif;
+     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
++    // Set by VIF MSKPATH3 1->0: the masked PATH3 FIFO releases its next packet only. The GIF masks
++    // PATH3 between packets (after EOP), so a game that unmasks per batch draws each batch before
++    // the next one reuses its texture and CLUT pages (Black streams its textures this way).
++    bool releaseOnePath3Packet = false;
+     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
+     GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
+     struct PendingApiRpc {
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 56323ec..9d81ffa 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -1,5 +1,6 @@
+ // Based on Blackline Interactive implementation
+ #include "runtime/ps2_memory.h"
++#include "ps2_transfer_state.h"
+ #include <algorithm>
+ #include <cstring>
+ #if defined(_M_X64) || defined(__SSE2__)
+@@ -306,6 +307,10 @@ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+ {
+     processVifStream(1u, data, sizeBytes);
++    // A transfer that leaves PATH3 unmasked lets the rest of the masked FIFO through, as the GIF
++    // keeps sending PATH3 packets until the next MSKPATH3 masks it.
++    if (!m_path3Masked && !m_path3MaskedFifo.empty())
++        flushMaskedPath3Packets();
+ }
+ 
+ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -369,7 +374,10 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             const bool wasMasked = m_path3Masked;
+             m_path3Masked = (imm & 0x8000u) != 0u;
+             if (wasMasked && !m_path3Masked)
++            {
++                transferState()->releaseOnePath3Packet = true;
+                 flushMaskedPath3Packets();
++            }
+             continue;
+         }
+         else if (opcode == VIF_MARK)
