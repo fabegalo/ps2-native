@@ -4,6 +4,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/ps2_memory.h"
 #include <cstring>
+#include <cstddef>
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include "gs_direct.h"
 #include "gs_enhanced.h"
 #include "thread_id.hpp"
+#include "ps2x/iop/state_io.h"
 #include <chrono>
 #include <mutex>
 #include <iostream>
@@ -58,6 +60,17 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     GSTransferSnapshot upload_{};
     uint64_t uploadBits_ = 0;
     uint32_t uploadBpp_ = 32;
+    // Savestate inputs: the latched transfer, the bytes an unfinished host->local transfer has received
+    // (paraLLEl-GS keeps its copy private) and the local->host FIFO taken from the CPU helper.
+    GSTransferCommand transfer_{};
+    std::vector<uint8_t> uploadData_;
+    std::vector<uint8_t> fifo_;
+    size_t fifoRead_ = 0;
+    static inline ParallelBackend* stateOwner_ = nullptr;
+    static ParallelBackend& stateOwner() {
+        if (!stateOwner_) throw std::runtime_error("paraLLEl-GS savestate without an active device");
+        return *stateOwner_;
+    }
     uint64_t lastTraceTick_ = ~uint64_t(0);
     const bool traceGif_ = std::getenv("PS2N_GS_TRACE") || std::getenv("PS2N_GIF_TRACE");
     uint64_t traceGifTags_[4]{};
@@ -187,6 +200,132 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
         gpu_.end_vram_write(0, vramSize);
         if (profile_) { uploads_ += Clock::now() - start; ++uploadCount_; }
     }
+    void takeFifo(std::vector<uint8_t>& out) {
+        out.resize(memory_.GetTransferSnapshot().localToHostPendingBytes);
+        if (!out.empty()) memory_.ConsumeLocalToHostBytes(out.data(), uint32_t(out.size()));
+    }
+
+    // Savestates (EE thread, at a safe point after the runtime drained the GS queue). Privileged registers
+    // are not stored: Present() rewrites every field paraLLEl-GS reads from GSRegisters before each vsync.
+    // Field by field where structs have padding, so equal states give equal bytes.
+    static constexpr uint32_t stateVersion = 1;
+    static constexpr size_t registerBytes = offsetof(ParallelGS::RegisterState, cached_cbp) +
+                                            sizeof(ParallelGS::RegisterState::cached_cbp);
+    template <typename Io, typename Command> static void transferFields(Io& io, Command& c) {
+        io.pod(c.bitbltbuf.sbp); io.pod(c.bitbltbuf.sbw); io.pod(c.bitbltbuf.spsm);
+        io.pod(c.bitbltbuf.dbp); io.pod(c.bitbltbuf.dbw); io.pod(c.bitbltbuf.dpsm);
+        io.pod(c.trxpos.ssax); io.pod(c.trxpos.ssay); io.pod(c.trxpos.dsax); io.pod(c.trxpos.dsay);
+        io.pod(c.trxpos.dir); io.pod(c.trxreg.rrw); io.pod(c.trxreg.rrh); io.pod(c.direction);
+    }
+    template <typename Io, typename Snapshot> static void snapshotFields(Io& io, Snapshot& s) {
+        io.pod(s.x); io.pod(s.y); io.pod(s.totalPixels); io.pod(s.copiedPixels); io.pod(s.direction);
+        io.pod(s.localToHostPendingBytes);
+    }
+    void saveState(ps2x::state::Writer& out) {
+        DeviceLock lock(mutex_);
+        if (!vram_) throw std::runtime_error("paraLLEl-GS savestate before Initialize");
+        gpu_.flush();
+        device_.wait_idle();
+        readMemory();
+        out.pod(stateVersion);
+        out.bytes(vram_, vramSize);
+        out.bytes(&gpu_.get_register_state(), registerBytes);
+        for (uint32_t path = 0; path < 4; ++path) out.pod(gpu_.get_gif_path(path));
+        transferFields(out, transfer_);
+        out.pod(directHwreg_);
+        out.pod(localTransfer_);
+        out.pod(hostUpload_);
+        snapshotFields(out, upload_);
+        out.pod(uploadBits_);
+        out.pod(uploadBpp_);
+        out.podVector(uploadData_);
+        out.podVector(fifo_);
+        out.pod(uint64_t(fifoRead_));
+    }
+    void loadState(ps2x::state::Reader& in) {
+        using ParallelGS::RegisterAddr;
+        DeviceLock lock(mutex_);
+        if (!vram_) throw std::runtime_error("paraLLEl-GS savestate before Initialize");
+        if (in.pod<uint32_t>() != stateVersion) throw std::runtime_error("paraLLEl-GS savestate version mismatch");
+        stopCapture("savestate loaded during capture");
+        in.bytes(vram_, vramSize);
+        ParallelGS::RegisterState registers;
+        in.bytes(&registers, registerBytes);
+        ParallelGS::GIFPath paths[4];
+        for (auto& path : paths) in.pod(path);
+        transferFields(in, transfer_);
+        in.pod(directHwreg_);
+        in.pod(localTransfer_);
+        in.pod(hostUpload_);
+        snapshotFields(in, upload_);
+        in.pod(uploadBits_);
+        in.pod(uploadBpp_);
+        in.podVector(uploadData_);
+        in.podVector(fifo_);
+        fifoRead_ = size_t(in.pod<uint64_t>());
+        if (fifoRead_ > fifo_.size() || uploadData_.size() % 8)
+            throw std::runtime_error("paraLLEl-GS savestate transfer data is corrupt");
+
+        gpu_.flush();
+        device_.wait_idle();
+        gpu_.write_register(RegisterAddr::TRXDIR, uint64_t(3)); // ends this session's transfer before VRAM changes
+        gpu_.reset_context_state();
+        writeMemory();
+        gpu_.write_register(RegisterAddr::TEXFLUSH, uint64_t(0));
+        auto& live = gpu_.get_register_state();
+        live = registers;
+        // The CLUT buffer is GPU-private: reload it from the restored VRAM through the last TEX0 of each context
+        // that requested a load, the active context last. Exact unless the palette's VRAM changed since then.
+        const uint32_t active = registers.prim.desc.CTXT;
+        for (uint32_t context : {active ^ 1u, active}) {
+            auto tex0 = registers.ctx[context].tex0;
+            if (!tex0.desc.CLD) continue;
+            tex0.desc.CLD = ParallelGS::TEX0Bits::CLD_LOAD;
+            gpu_.write_register(context ? RegisterAddr::TEX0_2 : RegisterAddr::TEX0_1, tex0.bits);
+        }
+        if (hostUpload_ && upload_.direction == 0) {
+            // Resume the unfinished host->local transfer: latch it again and replay the bytes it received.
+            live.bitbltbuf.desc.SBP = transfer_.bitbltbuf.sbp;
+            live.bitbltbuf.desc.SBW = transfer_.bitbltbuf.sbw;
+            live.bitbltbuf.desc.SPSM = transfer_.bitbltbuf.spsm;
+            live.bitbltbuf.desc.DBP = transfer_.bitbltbuf.dbp;
+            live.bitbltbuf.desc.DBW = transfer_.bitbltbuf.dbw;
+            live.bitbltbuf.desc.DPSM = transfer_.bitbltbuf.dpsm;
+            live.trxpos.desc.SSAX = transfer_.trxpos.ssax;
+            live.trxpos.desc.SSAY = transfer_.trxpos.ssay;
+            live.trxpos.desc.DSAX = transfer_.trxpos.dsax;
+            live.trxpos.desc.DSAY = transfer_.trxpos.dsay;
+            live.trxpos.desc.DIR = transfer_.trxpos.dir;
+            live.trxreg.desc.RRW = transfer_.trxreg.rrw;
+            live.trxreg.desc.RRH = transfer_.trxreg.rrh;
+            gpu_.write_register(RegisterAddr::TRXDIR, uint64_t(0));
+            size_t offset = 0;
+            while (uploadData_.size() - offset >= 16) {
+                const auto bytes = std::min<size_t>((uploadData_.size() - offset) & ~size_t(15), 0x7fff * 16);
+                const uint64_t tag[2] = {uint64_t(bytes / 16) | (2ull << 58), 0};
+                gpu_.gif_transfer(0, tag, sizeof tag);
+                gpu_.gif_transfer(0, uploadData_.data() + offset, bytes);
+                offset += bytes;
+            }
+            if (offset < uploadData_.size()) {
+                uint64_t word;
+                std::memcpy(&word, uploadData_.data() + offset, sizeof word);
+                gpu_.write_register(RegisterAddr::HWREG, word);
+            }
+        }
+        live = registers;
+        for (uint32_t path = 0; path < 4; ++path) gpu_.get_gif_path(path) = paths[path];
+        gpu_.clobber_register_state();
+        gpu_.flush();
+        if (effects_) effects_->reset();
+        // The CPU helper's transfer bookkeeping follows from the last command; its FIFO copy lives in fifo_.
+        memory_.Reset();
+        auto bookkeeping = transfer_;
+        if (bookkeeping.direction == 2) bookkeeping.direction = 3;
+        memory_.BeginTransfer(bookkeeping);
+        std::vector<uint8_t> replaced;
+        takeFifo(replaced);
+    }
 public:
     ParallelBackend(const GSRegisters& registers, bool enhanced, std::filesystem::path pipelineCache)
         : registers_(registers), enhanced_(enhanced), pipelineCache_(std::move(pipelineCache)) {
@@ -240,8 +379,13 @@ public:
         std::cout << "[ps2n-gpu] paraLLEl-GS Vulkan " << device_.get_gpu_properties().deviceName
                   << " mode=" << (enhanced ? "Enhanced" : "Fidelity")
                   << " ssaa=" << unsigned(options.super_sampling) << " effects=" << bool(effects_) << '\n';
+        stateOwner_ = this;
+        ps2x::state::registerHostComponent(ps2x::state::tag("GSHW"),
+            [](ps2x::state::Writer& out) { stateOwner().saveState(out); },
+            [](ps2x::state::Reader& in) { stateOwner().loadState(in); });
     }
     ~ParallelBackend() override {
+        if (stateOwner_ == this) stateOwner_ = nullptr;
         stopCapture("session ended before two frames completed");
         gpu_.flush();
         device_.wait_idle();
@@ -278,6 +422,10 @@ public:
         directHwreg_ = false;
         localTransfer_ = false;
         hostUpload_ = false;
+        transfer_ = {};
+        uploadData_.clear();
+        fifo_.clear();
+        fifoRead_ = 0;
         writeMemory();
     }
     void submitGsPacket(const uint8_t* data, uint32_t size) override {
@@ -340,6 +488,8 @@ public:
     void TextureFlush() override {}
     void BeginTransfer(const GSTransferCommand& command) override {
         DeviceLock lock(mutex_);
+        transfer_ = command;
+        uploadData_.clear();
         localTransfer_ = command.direction == 2;
         // The CPU helper only packs FIFO data and tracks transfer progress; never rasterizes.
         if (command.direction == 1) readMemory();
@@ -347,6 +497,9 @@ public:
         auto bookkeeping = command;
         if (bookkeeping.direction == 2) bookkeeping.direction = 3;
         memory_.BeginTransfer(bookkeeping);
+        fifoRead_ = 0;
+        if (command.direction == 1) takeFifo(fifo_);
+        else fifo_.clear();
         // Host-to-local data reaches VRAM through paraLLEl-GS; the CPU copy is replaced by readMemory()
         // before anything reads it, so uploads only count transferred pixels.
         hostUpload_ = command.direction == 0;
@@ -383,9 +536,13 @@ public:
         directHwreg_ = false;
         if (!hostUpload_) return memory_.UploadImage(data, size);
         if (upload_.direction != 0) return;
+        uploadData_.insert(uploadData_.end(), data, data + size);
         uploadBits_ += uint64_t(size) * 8;
         upload_.copiedPixels = uint32_t(std::min<uint64_t>(upload_.totalPixels, uploadBits_ / uploadBpp_));
-        if (upload_.copiedPixels == upload_.totalPixels) upload_ = {};
+        if (upload_.copiedPixels == upload_.totalPixels) {
+            upload_ = {};
+            uploadData_.clear();
+        }
     }
     void Flush() override { DeviceLock lock(mutex_); gpu_.flush(); }
     void Sync(GSSyncReason reason) override {
@@ -522,7 +679,11 @@ public:
     }
     uint32_t ConsumeLocalToHostBytes(uint8_t* dst, uint32_t size) override {
         DeviceLock lock(mutex_);
-        return memory_.ConsumeLocalToHostBytes(dst, size);
+        const auto count = uint32_t(std::min<size_t>(size, fifo_.size() - fifoRead_));
+        if (!dst || !count) return 0;
+        std::memcpy(dst, fifo_.data() + fifoRead_, count);
+        fifoRead_ += count;
+        return count;
     }
     uint32_t ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const override {
         DeviceLock lock(mutex_);
@@ -546,6 +707,7 @@ public:
         if (hostUpload_) return upload_;
         auto snapshot = memory_.GetTransferSnapshot();
         if (localTransfer_) snapshot.copiedPixels = snapshot.totalPixels;
+        snapshot.localToHostPendingBytes = fifo_.size() - fifoRead_;
         return snapshot;
     }
 };

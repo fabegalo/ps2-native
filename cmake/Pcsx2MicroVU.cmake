@@ -27,6 +27,7 @@ target_compile_options(ps2n_pcsx2_microvu_impl PRIVATE /Zc:preprocessor /permiss
 # PCSX2's include paths come first; only the unique bridge and runtime/ps2_vu1.h contract are used from the SDK.
 target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR}/external/ps2recomp/ps2xRuntime/src/lib")
 target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR}/external/ps2recomp/ps2xRuntime/include")
+target_include_directories(ps2n_pcsx2_microvu_impl PRIVATE "${PROJECT_SOURCE_DIR}/external/ps2recomp/ps2xIOP/include")
 target_link_libraries(ps2n_pcsx2_microvu INTERFACE ps2n_pcsx2_microvu_impl)
 # PCSX2's VMManager::EMU_THREAD_STACK_SIZE is 2 MiB: microVU compiles branches recursively.
 # std::thread on Windows inherits the executable's stack reserve.

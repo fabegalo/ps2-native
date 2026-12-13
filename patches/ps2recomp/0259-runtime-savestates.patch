@@ -1,0 +1,3363 @@
+Runtime savestates: a chunked binary writer/reader, a safe-point save/load service in the EE
+scheduler and field-wise state capture for the EE runtime, kernel HLE, memory/DMA, VU, GS and IOP.
+
+diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+index 28e6de2..e7b9c03 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
++++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
+@@ -12,6 +12,12 @@
+ #include <string_view>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop
+ {
+     // IOP replacement images have their own ROMDIR. Offsets are relative to the disc file.
+@@ -62,6 +68,10 @@ namespace ps2x::iop
+         IopSubsystem(IopSubsystem &&) noexcept;
+         IopSubsystem &operator=(IopSubsystem &&) noexcept;
+ 
++        // Savestate: all guest-visible IOP state; load rebinds AOT modules and reopens host files.
++        void saveState(ps2x::state::Writer &out) const;
++        void loadState(ps2x::state::Reader &in);
++
+         void reset();
+         bool readRebootImage(std::string_view path, std::vector<uint8_t>& image);
+         void selectRebootModules(SifModules modules);
+diff --git a/ps2xIOP/include/ps2x/iop/state_io.h b/ps2xIOP/include/ps2x/iop/state_io.h
+new file mode 100644
+index 0000000..0f56e2d
+--- /dev/null
++++ b/ps2xIOP/include/ps2x/iop/state_io.h
+@@ -0,0 +1,181 @@
++#pragma once
++
++// Binary writer/reader for savestates. Components write their guest-visible state field by field;
++// host resources (threads, handles, closures, caches) are rebuilt on load, never stored.
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <deque>
++#include <functional>
++#include <map>
++#include <optional>
++#include <stdexcept>
++#include <string>
++#include <type_traits>
++#include <unordered_map>
++#include <vector>
++
++namespace ps2x::state
++{
++    class Writer
++    {
++    public:
++        void bytes(const void *data, size_t size)
++        {
++            const auto *p = static_cast<const uint8_t *>(data);
++            m_data.insert(m_data.end(), p, p + size);
++        }
++        template <typename T> void pod(const T &value)
++        {
++            static_assert(std::is_trivially_copyable_v<T>);
++            bytes(&value, sizeof(T));
++        }
++        void str(const std::string &value)
++        {
++            pod<uint64_t>(value.size());
++            bytes(value.data(), value.size());
++        }
++        template <typename T> void podVector(const std::vector<T> &values)
++        {
++            pod<uint64_t>(values.size());
++            if (!values.empty())
++                bytes(values.data(), values.size() * sizeof(T));
++        }
++        template <typename C, typename F> void each(const C &container, F &&writeOne)
++        {
++            pod<uint64_t>(container.size());
++            for (const auto &item : container)
++                writeOne(item);
++        }
++        // Chunks let a loader check that each component read exactly what it wrote.
++        void begin(uint32_t tag)
++        {
++            pod(tag);
++            m_chunkStarts.push_back(m_data.size());
++            pod<uint64_t>(0u);
++        }
++        void end()
++        {
++            const size_t start = m_chunkStarts.back();
++            m_chunkStarts.pop_back();
++            const uint64_t size = m_data.size() - start - sizeof(uint64_t);
++            std::memcpy(m_data.data() + start, &size, sizeof(size));
++        }
++        const std::vector<uint8_t> &data() const { return m_data; }
++
++    private:
++        std::vector<uint8_t> m_data;
++        std::vector<size_t> m_chunkStarts;
++    };
++
++    class Reader
++    {
++    public:
++        Reader(const uint8_t *data, size_t size) : m_data(data), m_size(size) {}
++        void bytes(void *out, size_t size)
++        {
++            if (size > m_size - m_offset)
++                throw std::runtime_error("savestate truncated");
++            std::memcpy(out, m_data + m_offset, size);
++            m_offset += size;
++        }
++        template <typename T> T pod()
++        {
++            static_assert(std::is_trivially_copyable_v<T>);
++            T value;
++            bytes(&value, sizeof(T));
++            return value;
++        }
++        // Reads in place, so C arrays and structs with const-free members alike work.
++        template <typename T> void pod(T &value)
++        {
++            static_assert(std::is_trivially_copyable_v<T>);
++            bytes(&value, sizeof(T));
++        }
++        std::string str()
++        {
++            std::string value(count(1u), '\0');
++            bytes(value.data(), value.size());
++            return value;
++        }
++        template <typename T> void podVector(std::vector<T> &values)
++        {
++            values.resize(count(sizeof(T)));
++            if (!values.empty())
++                bytes(values.data(), values.size() * sizeof(T));
++        }
++        // Item count, bounded by the bytes left so a corrupt file cannot request a huge allocation.
++        size_t count(size_t minItemSize = 1u)
++        {
++            const uint64_t n = pod<uint64_t>();
++            if (minItemSize != 0u && n > (m_size - m_offset) / minItemSize)
++                throw std::runtime_error("savestate count out of range");
++            return static_cast<size_t>(n);
++        }
++        void begin(uint32_t tag)
++        {
++            if (pod<uint32_t>() != tag)
++                throw std::runtime_error("savestate chunk out of order");
++            const uint64_t size = pod<uint64_t>();
++            if (size > m_size - m_offset)
++                throw std::runtime_error("savestate chunk truncated");
++            m_chunkEnds.push_back(m_offset + static_cast<size_t>(size));
++        }
++        void end()
++        {
++            if (m_offset != m_chunkEnds.back())
++                throw std::runtime_error("savestate chunk size mismatch");
++            m_chunkEnds.pop_back();
++        }
++        bool atEnd() const { return m_offset == m_size; }
++
++    private:
++        const uint8_t *m_data;
++        size_t m_size;
++        size_t m_offset = 0;
++        std::vector<size_t> m_chunkEnds;
++    };
++
++    // Host-side components (microVU, SPU2, GPU GS) register here; the runtime saves them after its own
++    // state, in registration order, each inside its own chunk. Both callbacks run on the EE thread.
++    struct HostComponent
++    {
++        uint32_t tag = 0;
++        std::function<void(Writer &)> save;
++        std::function<void(Reader &)> load;
++    };
++    inline std::vector<HostComponent> &hostComponents()
++    {
++        static std::vector<HostComponent> components;
++        return components;
++    }
++    inline void registerHostComponent(uint32_t tag, std::function<void(Writer &)> save, std::function<void(Reader &)> load)
++    {
++        for (auto &component : hostComponents())
++            if (component.tag == tag)
++            {
++                component.save = std::move(save);
++                component.load = std::move(load);
++                return;
++            }
++        hostComponents().push_back({tag, std::move(save), std::move(load)});
++    }
++
++    // Host conditions a save must wait for (e.g. a VU program still running); each returns false with a reason.
++    inline std::vector<std::function<bool(std::string &)>> &hostSafePoints()
++    {
++        static std::vector<std::function<bool(std::string &)>> checks;
++        return checks;
++    }
++    inline void registerHostSafePoint(std::function<bool(std::string &)> check)
++    {
++        hostSafePoints().push_back(std::move(check));
++    }
++
++    constexpr uint32_t tag(const char (&name)[5])
++    {
++        return uint32_t(uint8_t(name[0])) | uint32_t(uint8_t(name[1])) << 8 | uint32_t(uint8_t(name[2])) << 16 |
++               uint32_t(uint8_t(name[3])) << 24;
++    }
++}
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+index ae06bb7..12ab138 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
++++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "iop_memory.h"
+ #include "../iop_emulator_const.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ 
+@@ -36,6 +37,76 @@ namespace ps2x::iop::detail
+         m_maybeDeadThreads = false;
+     }
+ 
++    void IopKernel::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IKRN"));
++        out.each(m_threads, [&](const auto &item)
++        {
++            const IopThread &t = item.second;
++            out.pod(t.id); out.pod(t.state); saveCpu(out, t.cpu); out.pod(t.entry); out.pod(t.stackBase);
++            out.pod(t.stackSize); out.pod(t.priority); out.pod(t.initialPriority); out.pod(t.option);
++            out.pod(t.attr); out.pod(t.wakeCycle); out.pod(t.waitId); out.pod(t.waitBits); out.pod(t.waitMode);
++            out.pod(t.waitResultAddress); out.pod(t.wakeupCount); out.pod(t.sliceEnded);
++            out.pod(t.sliceEndedWithInterruptsOff);
++        });
++        out.pod(m_maybeDeadThreads);
++        out.each(m_semaphores, [&](const auto &item)
++        {
++            const Semaphore &s = item.second;
++            out.pod(s.id); out.pod(s.attr); out.pod(s.option); out.pod(s.current); out.pod(s.maximum);
++        });
++        out.each(m_eventFlags, [&](const auto &item)
++        {
++            const EventFlag &e = item.second;
++            out.pod(e.id); out.pod(e.bits); out.pod(e.attr); out.pod(e.option);
++        });
++        out.pod(m_nextThreadId);
++        out.pod(m_nextSemaphoreId);
++        out.pod(m_nextEventFlagId);
++        out.pod(m_systemStatusFlag);
++        out.pod<int32_t>(m_currentThread ? m_currentThread->id : 0);
++        out.pod(m_preemptedThread);
++        out.end();
++    }
++
++    void IopKernel::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IKRN"));
++        m_threads.clear();
++        for (size_t n = in.count(1u); n; --n)
++        {
++            IopThread t;
++            in.pod(t.id); in.pod(t.state); loadCpu(in, t.cpu); in.pod(t.entry); in.pod(t.stackBase);
++            in.pod(t.stackSize); in.pod(t.priority); in.pod(t.initialPriority); in.pod(t.option);
++            in.pod(t.attr); in.pod(t.wakeCycle); in.pod(t.waitId); in.pod(t.waitBits); in.pod(t.waitMode);
++            in.pod(t.waitResultAddress); in.pod(t.wakeupCount); in.pod(t.sliceEnded);
++            in.pod(t.sliceEndedWithInterruptsOff);
++            m_threads[t.id] = t;
++        }
++        in.pod(m_maybeDeadThreads);
++        m_semaphores.clear();
++        for (size_t n = in.count(20u); n; --n)
++        {
++            Semaphore s;
++            in.pod(s.id); in.pod(s.attr); in.pod(s.option); in.pod(s.current); in.pod(s.maximum);
++            m_semaphores[s.id] = s;
++        }
++        m_eventFlags.clear();
++        for (size_t n = in.count(16u); n; --n)
++        {
++            EventFlag e;
++            in.pod(e.id); in.pod(e.bits); in.pod(e.attr); in.pod(e.option);
++            m_eventFlags[e.id] = e;
++        }
++        in.pod(m_nextThreadId);
++        in.pod(m_nextSemaphoreId);
++        in.pod(m_nextEventFlagId);
++        in.pod(m_systemStatusFlag);
++        m_currentThread = findThread(in.pod<int32_t>());
++        in.pod(m_preemptedThread);
++        in.end();
++    }
++
+     bool IopKernel::dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle)
+     {
+         const auto setV0 = [&](int32_t value)
+diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
+index 3d13f30..1d3cd3f 100644
+--- a/ps2xIOP/src/emulator/core/iop_kernel.h
++++ b/ps2xIOP/src/emulator/core/iop_kernel.h
+@@ -6,6 +6,12 @@
+ #include <cstdint>
+ #include <map>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopMemory;
+@@ -54,6 +60,8 @@ namespace ps2x::iop::detail
+         explicit IopKernel(IopMemory &memory) noexcept;
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+ 
+         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+index f321b1e..0e606ad 100644
+--- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+@@ -1,4 +1,5 @@
+ #include "iop_magicgate.h"
++#include "ps2x/iop/state_io.h"
+ #include <algorithm>
+ #include <chrono>
+ #include <stdexcept>
+@@ -57,6 +58,31 @@ MgBlock mgTripleDes(const MgKey& key,const MgBlock& block,bool decrypt) {
+     MgBlock result{};for(unsigned i=0;i<8;++i)result[7-i]=uint8_t(value>>(i*8));return result;
+ }
+ void IopMagicGate::reset() { m_cards={};m_mecha={};m_config={}; }
++namespace {
++// One field list serves both directions: Writer::pod takes const values, Reader::pod fills them.
++template<class IO,class Card> void cardFields(IO& io,Card& c) {
++    io.pod(c.identity);io.pod(c.key);io.pod(c.iv);io.pod(c.material);io.pod(c.nonce);io.pod(c.mechaNonce);
++    io.pod(c.session);io.pod(c.challenges);io.pod(c.responses);io.pod(c.phase);io.pod(c.authenticated);
++    io.pod(c.identityLoaded);
++}
++template<class IO,class Mecha,class Config> void gateFields(IO& io,Mecha& m,Config& f) {
++    io.pod(m.key);io.pod(m.iv);io.pod(m.material);io.pod(m.cardNonce);io.pod(m.nonce);io.pod(m.session);
++    io.pod(m.challenges);io.pod(m.responses);io.pod(m.port);io.pod(m.phase);io.pod(m.authenticated);
++    io.pod(f.open);io.pod(f.area);io.pod(f.blocks);io.pod(f.index);io.pod(f.writing);
++}
++}
++void IopMagicGate::saveState(state::Writer& out) const {
++    out.begin(state::tag("IMGT"));
++    for(const auto& card:m_cards) cardFields(out,card);
++    gateFields(out,m_mecha,m_config);
++    out.end();
++}
++void IopMagicGate::loadState(state::Reader& in) {
++    in.begin(state::tag("IMGT"));
++    for(auto& card:m_cards) cardFields(in,card);
++    gateFields(in,m_mecha,m_config);
++    in.end();
++}
+ IopMagicGate::Card& IopMagicGate::identity(IopHost& host,unsigned port) {
+     if(port>=m_cards.size()) throw std::runtime_error("MagicGate port is unsupported");
+     auto& c=m_cards[port];
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.h b/ps2xIOP/src/emulator/core/iop_magicgate.h
+index a688a93..98d2233 100644
+--- a/ps2xIOP/src/emulator/core/iop_magicgate.h
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
+@@ -3,6 +3,12 @@
+ #include <array>
+ #include <span>
+ #include <vector>
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail {
+ using MgBlock = std::array<uint8_t,8>;
+ using MgKey = std::array<uint8_t,16>;
+@@ -11,6 +17,8 @@ MgBlock mgTripleDes(const MgKey& key, const MgBlock& block, bool decrypt=false);
+ class IopMagicGate {
+ public:
+     void reset();
++    void saveState(state::Writer& out) const;
++    void loadState(state::Reader& in);
+     bool card(IopHost& host,unsigned port,uint8_t command,uint8_t mode,
+               std::span<const uint8_t> input,MgBlock& output);
+     bool mecha(IopHost& host,uint8_t command,std::span<const uint8_t> input,std::vector<uint8_t>& output);
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index b117b5a..8f24a5f 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -2,6 +2,7 @@
+ #include "../services/iop_rpc.h"
+ #include "../services/iop_aot_registry.h"
+ #include "../imports/iop_cdvd.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -77,6 +78,110 @@ namespace ps2x::iop::detail
+         if (m_spu2Backend) m_spu2Backend->reset(m_ram.data(), RamSize, cycle);
+     }
+ 
++    void IopMemory::saveState(state::Writer& out) const
++    {
++        out.begin(state::tag("IMEM"));
++        const uint64_t disc = m_host ? m_host->discMedia().generation : 0u;
++        out.bytes(m_ram.data(), m_ram.size());
++        // Ownership is one flag per byte: store it as bits.
++        std::vector<uint8_t> owned(RamSize / 8u, 0u);
++        for (uint32_t i = 0; i < RamSize; ++i)
++            if (m_owned[i]) owned[i >> 3] |= uint8_t(1u << (i & 7u));
++        out.bytes(owned.data(), owned.size());
++        out.bytes(m_scratch.data(), m_scratch.size());
++        saveSorted(out, m_hardware, [&](const auto& item) { out.pod(item.first); out.pod(item.second); });
++        out.each(m_allocations, [&](const Allocation& a) { out.pod(a.address); out.pod(a.size); });
++        out.pod(m_interruptStatus);
++        out.pod(m_interruptMask);
++        out.pod(m_interruptControl);
++        out.each(m_dmaStarts, [&](const DmaStart& d) { out.pod(d.irq); out.pod(d.delayCycles); });
++        // CDVD drive and MECHACON ports.
++        out.podVector(m_ncmdParams);
++        out.pod(m_ncmd);
++        out.pod(m_cdvdReady);
++        out.pod(m_cdvdIrq);
++        out.pod(m_cdvdError);
++        out.pod(m_cdvdLsn);
++        out.pod(m_cdvdRemaining);
++        out.pod(m_cdvdReadCycles);
++        saveGeneration(out, m_cdvdReadGeneration, disc);
++        out.pod(m_cdvdSectorReady);
++        out.podVector(m_scmdParams);
++        saveBytes(out, m_scmdResults);
++        out.pod(m_scmdCommand);
++        saveGeneration(out, m_cdvdGeneration, disc);
++        out.pod(m_cdvdTraySticky);
++        m_magicGate.saveState(out);
++        // SIO2 registers and the wire state of its pad and card ports.
++        for (const auto& pad : m_serialPads) { out.pod(pad.mode); out.pod(pad.config); out.pod(pad.motors); }
++        for (const auto& card : m_serialCards) { out.pod(card.address); out.pod(card.terminator); out.pod(card.validAddress); }
++        out.pod(m_sio2Commands);
++        out.podVector(m_sio2Input);
++        saveBytes(out, m_sio2Output);
++        out.pod(m_sio2Command);
++        out.pod(m_sio2Received);
++        out.pod(m_sio2BlockSize);
++        out.pod(m_sio2Status);
++        out.pod(m_sio2Interrupt);
++        // The built-in SPU2 serves only without a host SPU2, which saves itself.
++        out.pod<uint8_t>(m_spu2Backend ? 0u : 1u);
++        if (!m_spu2Backend) m_spu2.saveState(out);
++        out.end();
++    }
++
++    void IopMemory::loadState(state::Reader& in)
++    {
++        in.begin(state::tag("IMEM"));
++        const uint64_t disc = m_host ? m_host->discMedia().generation : 0u;
++        in.bytes(m_ram.data(), m_ram.size());
++        std::vector<uint8_t> owned(RamSize / 8u);
++        in.bytes(owned.data(), owned.size());
++        for (uint32_t i = 0; i < RamSize; ++i)
++            m_owned[i] = (owned[i >> 3] >> (i & 7u)) & 1u;
++        in.bytes(m_scratch.data(), m_scratch.size());
++        m_hardware.clear();
++        for (size_t n = in.count(8u); n; --n) {
++            const auto address = in.pod<uint32_t>();
++            m_hardware[address] = in.pod<uint32_t>();
++        }
++        m_allocations.resize(in.count(8u));
++        for (auto& a : m_allocations) { in.pod(a.address); in.pod(a.size); }
++        in.pod(m_interruptStatus);
++        in.pod(m_interruptMask);
++        in.pod(m_interruptControl);
++        m_dmaStarts.resize(in.count(12u));
++        for (auto& d : m_dmaStarts) { in.pod(d.irq); in.pod(d.delayCycles); }
++        in.podVector(m_ncmdParams);
++        in.pod(m_ncmd);
++        in.pod(m_cdvdReady);
++        in.pod(m_cdvdIrq);
++        in.pod(m_cdvdError);
++        in.pod(m_cdvdLsn);
++        in.pod(m_cdvdRemaining);
++        in.pod(m_cdvdReadCycles);
++        m_cdvdReadGeneration = loadGeneration(in, disc);
++        in.pod(m_cdvdSectorReady);
++        in.podVector(m_scmdParams);
++        loadBytes(in, m_scmdResults);
++        in.pod(m_scmdCommand);
++        m_cdvdGeneration = loadGeneration(in, disc);
++        in.pod(m_cdvdTraySticky);
++        m_magicGate.loadState(in);
++        for (auto& pad : m_serialPads) { in.pod(pad.mode); in.pod(pad.config); in.pod(pad.motors); }
++        for (auto& card : m_serialCards) { in.pod(card.address); in.pod(card.terminator); in.pod(card.validAddress); }
++        in.pod(m_sio2Commands);
++        in.podVector(m_sio2Input);
++        loadBytes(in, m_sio2Output);
++        in.pod(m_sio2Command);
++        in.pod(m_sio2Received);
++        in.pod(m_sio2BlockSize);
++        in.pod(m_sio2Status);
++        in.pod(m_sio2Interrupt);
++        if (in.pod<uint8_t>()) m_spu2.loadState(in);
++        else m_spu2.reset();
++        in.end();
++    }
++
+     void IopMemory::attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle)
+     {
+         if (backend == m_spu2Backend) return;
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index 7f2731e..b30e5c5 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -20,6 +20,12 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopAotRegistry;
+@@ -66,6 +72,9 @@ namespace ps2x::iop::detail
+         IopMemory();
+ 
+         void reset(uint64_t cycle = 0);
++        // Guest-visible RAM, registers and devices; attached host objects and the ROM0 cache are kept.
++        void saveState(state::Writer& out) const;
++        void loadState(state::Reader& in);
+         void attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle);
+         [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
+         void attachHost(IopHost* host) { m_host = host; }
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2.cpp b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+index 4d4feff..9e5d836 100644
+--- a/ps2xIOP/src/emulator/core/iop_spu2.cpp
++++ b/ps2xIOP/src/emulator/core/iop_spu2.cpp
+@@ -1,4 +1,5 @@
+ #include "iop_spu2.h"
++#include "ps2x/iop/state_io.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -113,6 +114,46 @@ namespace ps2x::iop::detail
+         m_events = 0u;
+     }
+ 
++    namespace
++    {
++        // One field list for both directions: Writer::pod takes const values, Reader::pod fills them.
++        template <typename IO, typename Voice> void voiceFields(IO &io, Voice &v)
++        {
++            io.pod(v.volumeLeftReg); io.pod(v.volumeRightReg); io.pod(v.volumeLeft); io.pod(v.volumeRight);
++            io.pod(v.pitch); io.pod(v.adsr1); io.pod(v.adsr2); io.pod(v.envelope); io.pod(v.envelopeCounter);
++            io.pod(v.phase); io.pod(v.startAddress); io.pod(v.loopAddress); io.pod(v.nextAddress);
++            io.pod(v.blockAddress); io.pod(v.customLoop); io.pod(v.fresh); io.pod(v.blockFlags);
++            io.pod(v.pitchCounter); io.pod(v.sampleIndex); io.pod(v.samples); io.pod(v.history.prev1);
++            io.pod(v.history.prev2); io.pod(v.previous); io.pod(v.current);
++        }
++
++        template <typename IO, typename Core> void coreFields(IO &io, Core &c)
++        {
++            for (auto &voice : c.voices) voiceFields(io, voice);
++            io.pod(c.regs); io.pod(c.irqAddress); io.pod(c.transferAddress); io.pod(c.endFlags); io.pod(c.attr);
++            io.pod(c.admas); io.pod(c.statx); io.pod(c.adma.active); io.pod(c.adma.address);
++            io.pod(c.adma.remaining); io.pod(c.inputLeft); io.pod(c.inputRight); io.pod(c.admaHalf);
++        }
++    }
++
++    void IopSpu2::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("ISP2"));
++        out.bytes(m_ram.data(), m_ram.size() * sizeof(uint16_t));
++        for (const auto &core : m_cores) coreFields(out, core);
++        out.pod(m_globals); out.pod(m_irqInfo); out.pod(m_admaFrame); out.pod(m_events);
++        out.end();
++    }
++
++    void IopSpu2::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("ISP2"));
++        in.bytes(m_ram.data(), m_ram.size() * sizeof(uint16_t));
++        for (auto &core : m_cores) coreFields(in, core);
++        in.pod(m_globals); in.pod(m_irqInfo); in.pod(m_admaFrame); in.pod(m_events);
++        in.end();
++    }
++
+     uint32_t IopSpu2::takeEvents() noexcept
+     {
+         const uint32_t events = m_events;
+diff --git a/ps2xIOP/src/emulator/core/iop_spu2.h b/ps2xIOP/src/emulator/core/iop_spu2.h
+index 7a79c9f..139bf58 100644
+--- a/ps2xIOP/src/emulator/core/iop_spu2.h
++++ b/ps2xIOP/src/emulator/core/iop_spu2.h
+@@ -6,6 +6,12 @@
+ #include <span>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct AdpcmHistory
+@@ -43,6 +49,8 @@ namespace ps2x::iop::detail
+         explicit IopSpu2(std::span<uint8_t> iopRam);
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         [[nodiscard]] static bool contains(uint32_t phys) noexcept { return phys >= kBase && phys < kEnd; }
+         [[nodiscard]] uint16_t read16(uint32_t phys);
+         void write16(uint32_t phys, uint16_t value);
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index d6a9101..43c9171 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -5,6 +5,7 @@
+ #include "../core/iop_memory.h"
+ #include "ps2x/iop/iop_host.h"
+ #include "ps2x/iop/ps2_path.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ #include <ctime>
+@@ -213,6 +214,49 @@ namespace ps2x::iop::detail
+             imageHandle = 0u;
+         }
+ 
++        void saveState(Writer &out) const
++        {
++            out.begin(state::tag("ICDV"));
++            const uint64_t disc = host.discMedia().generation;
++            out.pod(callback.address); out.pod(callback.gp);
++            out.pod<uint8_t>(completionCallback ? 1u : 0u);
++            if (completionCallback)
++            {
++                out.pod(completionCallback->address); out.pod(completionCallback->gp); out.pod(completionCallback->reason);
++            }
++            out.pod(initialized); out.pod(mediaMode); out.pod(lastTrayState);
++            saveGeneration(out, mediaGeneration, disc);
++            saveGeneration(out, reportedGeneration, disc);
++            out.pod(currentLsn); out.pod(lastError); out.pod(streamFlag); out.pod(lastReadTimeout);
++            out.pod(interruptEventFlagId); out.pod(scmdEventFlagId); out.pod(fsvReadBuffer);
++            out.end();
++        }
++
++        void loadState(Reader &in)
++        {
++            in.begin(state::tag("ICDV"));
++            const uint64_t disc = host.discMedia().generation;
++            in.pod(callback.address); in.pod(callback.gp);
++            completionCallback.reset();
++            if (in.pod<uint8_t>())
++            {
++                CompletionCallback pending;
++                in.pod(pending.address); in.pod(pending.gp); in.pod(pending.reason);
++                completionCallback = pending;
++            }
++            in.pod(initialized); in.pod(mediaMode); in.pod(lastTrayState);
++            mediaGeneration = loadGeneration(in, disc);
++            reportedGeneration = loadGeneration(in, disc);
++            in.pod(currentLsn); in.pod(lastError); in.pod(streamFlag); in.pod(lastReadTimeout);
++            in.pod(interruptEventFlagId); in.pod(scmdEventFlagId); in.pod(fsvReadBuffer);
++            in.end();
++            closeFiles();
++            nodes.clear();
++            metadataSectors.clear();
++            virtualIsoBuilt = virtualIsoValid = false;
++            volumeSectors = 0u;
++        }
++
+         void serviceReady()
+         {
+             // Native CDVDFSV clears bit 4 before waiting for the drive to become idle.
+@@ -1061,6 +1105,16 @@ namespace ps2x::iop::detail
+ 
+     IopCdvd::~IopCdvd() = default;
+ 
++    void IopCdvd::saveState(state::Writer &out) const
++    {
++        m_impl->saveState(out);
++    }
++
++    void IopCdvd::loadState(state::Reader &in)
++    {
++        m_impl->loadState(in);
++    }
++
+     void IopCdvd::reset() noexcept
+     {
+         m_impl->reset();
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index 09925bd..6612253 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -10,6 +10,12 @@ namespace ps2x::iop
+     class IopHost;
+ }
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -33,6 +39,9 @@ namespace ps2x::iop::detail
+         IopCdvd &operator=(const IopCdvd &) = delete;
+ 
+         void reset() noexcept;
++        // Host handles and the virtual ISO are caches: a load closes them and they reopen by path.
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         void serviceReady();
+         [[nodiscard]] bool readHardwareSector(uint32_t lsn, uint8_t* bytes, size_t size);
+ 
+diff --git a/ps2xIOP/src/emulator/imports/iop_imports.cpp b/ps2xIOP/src/emulator/imports/iop_imports.cpp
+index 3a27d33..11868b6 100644
+--- a/ps2xIOP/src/emulator/imports/iop_imports.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_imports.cpp
+@@ -1,6 +1,7 @@
+ #include "iop_imports.h"
+ 
+ #include "../core/iop_memory.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -46,6 +47,32 @@ namespace ps2x::iop::detail
+         m_decodedStubs.clear();
+     }
+ 
++    void IopImportRegistry::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IIMP"));
++        out.each(m_libraries, [&](const auto &item)
++        {
++            const ExportLibrary &library = item.second;
++            out.pod(item.first); out.pod(library.tableAddress); out.pod(library.version); out.str(library.name);
++            out.podVector(library.functions);
++        });
++        out.end();
++    }
++
++    void IopImportRegistry::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IIMP"));
++        m_libraries.clear();
++        m_decodedStubs.clear();
++        for (size_t n = in.count(26u); n; --n)
++        {
++            ExportLibrary &library = m_libraries[in.pod<uint32_t>()];
++            in.pod(library.tableAddress); in.pod(library.version); library.name = in.str();
++            in.podVector(library.functions);
++        }
++        in.end();
++    }
++
+     void IopImportRegistry::forgetDecodedStubs() noexcept
+     {
+         m_decodedStubs.clear();
+diff --git a/ps2xIOP/src/emulator/imports/iop_imports.h b/ps2xIOP/src/emulator/imports/iop_imports.h
+index 0c8346c..89d5a16 100644
+--- a/ps2xIOP/src/emulator/imports/iop_imports.h
++++ b/ps2xIOP/src/emulator/imports/iop_imports.h
+@@ -9,6 +9,12 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopMemory;
+@@ -26,6 +32,9 @@ namespace ps2x::iop::detail
+         explicit IopImportRegistry(IopMemory &memory) noexcept;
+ 
+         void reset();
++        // Export tables are stored; decoded import stubs are a cache and are dropped on load.
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         [[nodiscard]] std::optional<IopImportCall> decode(uint32_t pc) const;
+         [[nodiscard]] bool registerExportTable(uint32_t address);
+         [[nodiscard]] bool releaseExportTable(uint32_t address);
+diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.cpp b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+index fd9195c..3f5c837 100644
+--- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+@@ -3,6 +3,7 @@
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
+ #include "../services/iop_rpc.h"
++#include "../iop_state.h"
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -17,6 +18,35 @@ namespace ps2x::iop::detail
+         m_enabled.clear();
+     }
+ 
++    void IopIntrman::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IINT"));
++        out.each(m_handlers, [&](const auto &item)
++        {
++            out.pod(item.first); out.pod(item.second.function); out.pod(item.second.argument); out.pod(item.second.gp);
++        });
++        out.each(m_enabled, [&](const auto &item) { out.pod(item.first); out.pod(item.second); });
++        out.end();
++    }
++
++    void IopIntrman::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IINT"));
++        m_handlers.clear();
++        for (size_t n = in.count(16u); n; --n)
++        {
++            Handler &h = m_handlers[in.pod<int>()];
++            in.pod(h.function); in.pod(h.argument); in.pod(h.gp);
++        }
++        m_enabled.clear();
++        for (size_t n = in.count(5u); n; --n)
++        {
++            const int irq = in.pod<int>();
++            m_enabled[irq] = in.pod<bool>();
++        }
++        in.end();
++    }
++
+     bool IopIntrman::dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor)
+     {
+         const uint32_t a0 = ordinal == 6 && (cpu.gpr[4] & 0xffu) >= 0x20u && (cpu.gpr[4] & 0xffu) <= 0x2du
+diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.h b/ps2xIOP/src/emulator/imports/iop_intrman.h
+index 48fdb14..14b2086 100644
+--- a/ps2xIOP/src/emulator/imports/iop_intrman.h
++++ b/ps2xIOP/src/emulator/imports/iop_intrman.h
+@@ -3,6 +3,12 @@
+ #include <cstdint>
+ #include <map>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -15,6 +21,8 @@ namespace ps2x::iop::detail
+         explicit IopIntrman(IopMemory &memory) noexcept;
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor);
+         [[nodiscard]] bool dispatchInterrupt(int irq, IopGuestExecutor &executor) const;
+ 
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+index bd8665b..f22a633 100644
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+@@ -3,6 +3,7 @@
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
+ #include "../services/iop_rpc.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -21,6 +22,38 @@ namespace ps2x::iop::detail
+         m_files = 0u;
+     }
+ 
++    void IopIoman::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IIOM"));
++        out.each(m_devices, [&](const Device &d) { out.pod(d.address); out.pod(d.gp); out.str(d.name); });
++        out.pod(m_files);
++        out.each(m_calls, [&](const auto &item)
++        {
++            out.pod(item.first);
++            out.each(item.second, [&](const DriverCall &c)
++            {
++                out.pod(c.ra); out.pod(c.gp); out.pod(c.file); out.pod(c.fd); out.pod(c.kind);
++            });
++        });
++        out.end();
++    }
++
++    void IopIoman::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IIOM"));
++        m_devices.resize(in.count(16u));
++        for (Device &d : m_devices) { in.pod(d.address); in.pod(d.gp); d.name = in.str(); }
++        in.pod(m_files);
++        m_calls.clear();
++        for (size_t n = in.count(12u); n; --n)
++        {
++            auto &calls = m_calls[in.pod<int>()];
++            calls.resize(in.count(20u));
++            for (DriverCall &c : calls) { in.pod(c.ra); in.pod(c.gp); in.pod(c.file); in.pod(c.fd); in.pod(c.kind); }
++        }
++        in.end();
++    }
++
+     // As IOMAN find_iop_device: skip spaces, split "name[unit]:path" at the first colon.
+     const IopIoman::Device *IopIoman::findDevice(uint32_t path, uint32_t &unit, uint32_t &rest) const
+     {
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
+index f2cdbc5..4bbcd45 100644
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.h
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
+@@ -5,6 +5,12 @@
+ #include <vector>
+ #include <map>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -17,6 +23,8 @@ namespace ps2x::iop::detail
+         explicit IopIoman(IopMemory &memory) noexcept;
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         static constexpr uint32_t DriverReturn = 0x1fffff0cu;
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor, int thread = 0);
+         [[nodiscard]] bool completeDriverCall(IopCpuState& cpu, int thread);
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+index 6083967..6b25895 100644
+--- a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "../core/iop_cpu.h"
+ #include "../core/iop_memory.h"
++#include "../iop_state.h"
+ 
+ #include <cctype>
+ #include <cstdio>
+@@ -130,6 +131,16 @@ namespace ps2x::iop::detail
+     {
+     }
+ 
++    void IopSysclib::saveState(state::Writer &out) const
++    {
++        out.pod(m_strtokNext);
++    }
++
++    void IopSysclib::loadState(state::Reader &in)
++    {
++        in.pod(m_strtokNext);
++    }
++
+     bool IopSysclib::dispatchImport(uint16_t ordinal, IopCpuState &cpu)
+     {
+         const uint32_t a0 = cpu.gpr[4];
+diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.h b/ps2xIOP/src/emulator/imports/iop_sysclib.h
+index dfde012..a8571a3 100644
+--- a/ps2xIOP/src/emulator/imports/iop_sysclib.h
++++ b/ps2xIOP/src/emulator/imports/iop_sysclib.h
+@@ -4,6 +4,12 @@
+ #include <functional>
+ #include <string>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -18,6 +24,8 @@ namespace ps2x::iop::detail
+     {
+     public:
+         explicit IopSysclib(IopMemory &memory) noexcept;
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+ 
+diff --git a/ps2xIOP/src/emulator/imports/iop_timrman.cpp b/ps2xIOP/src/emulator/imports/iop_timrman.cpp
+index 4c4d63f..0ef4c9f 100644
+--- a/ps2xIOP/src/emulator/imports/iop_timrman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_timrman.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "../core/iop_cpu.h"
+ #include "../services/iop_rpc.h"
++#include "../iop_state.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -43,6 +44,38 @@ namespace ps2x::iop::detail
+         }
+     }
+ 
++    namespace
++    {
++        template <typename IO, typename Timer> void timerFields(IO &io, Timer &t)
++        {
++            io.pod(t.address); io.pod(t.sources); io.pod(t.width); io.pod(t.maxPrescale); io.pod(t.irq);
++            io.pod(t.users); io.pod(t.source); io.pod(t.prescale); io.pod(t.setupMode); io.pod(t.liveMode);
++            io.pod(t.counterBase); io.pod(t.compare); io.pod(t.counterBaseCycle); io.pod(t.compareCycle);
++            io.pod(t.overflowCycle); io.pod(t.configured); io.pod(t.running);
++            for (auto *callback : {&t.compareCallback, &t.overflowCallback})
++            {
++                io.pod(callback->function); io.pod(callback->common); io.pod(callback->gp);
++            }
++        }
++    }
++
++    void IopTimrman::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("ITMR"));
++        for (const Timer &timer : m_timers) timerFields(out, timer);
++        out.pod(m_holdMode);
++        out.end();
++    }
++
++    void IopTimrman::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("ITMR"));
++        for (Timer &timer : m_timers) timerFields(in, timer);
++        in.pod(m_holdMode);
++        m_servicing = false;
++        in.end();
++    }
++
+     void IopTimrman::reset() noexcept
+     {
+         for (size_t i = 0u; i < m_timers.size(); ++i)
+diff --git a/ps2xIOP/src/emulator/imports/iop_timrman.h b/ps2xIOP/src/emulator/imports/iop_timrman.h
+index 11b53b6..4f52649 100644
+--- a/ps2xIOP/src/emulator/imports/iop_timrman.h
++++ b/ps2xIOP/src/emulator/imports/iop_timrman.h
+@@ -4,6 +4,12 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -13,6 +19,8 @@ namespace ps2x::iop::detail
+     {
+     public:
+         void reset() noexcept;
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+         void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
+diff --git a/ps2xIOP/src/emulator/imports/iop_usbd.cpp b/ps2xIOP/src/emulator/imports/iop_usbd.cpp
+index bdeb0dd..dd111e1 100644
+--- a/ps2xIOP/src/emulator/imports/iop_usbd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_usbd.cpp
+@@ -1,6 +1,7 @@
+ #include "iop_usbd.h"
+ #include "emulator/core/iop_cpu.h"
+ #include "emulator/core/iop_memory.h"
++#include "emulator/iop_state.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -13,6 +14,22 @@ namespace ps2x::iop::detail
+         m_active = active;
+     }
+ 
++    void IopUsbd::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IUSB"));
++        out.pod(m_active);
++        out.podVector(m_drivers);
++        out.end();
++    }
++
++    void IopUsbd::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IUSB"));
++        in.pod(m_active);
++        in.podVector(m_drivers);
++        in.end();
++    }
++
+     bool IopUsbd::dispatchImport(uint16_t ordinal, IopCpuState &cpu)
+     {
+         if (!m_active) return false;
+diff --git a/ps2xIOP/src/emulator/imports/iop_usbd.h b/ps2xIOP/src/emulator/imports/iop_usbd.h
+index 9e5b501..7fec7ab 100644
+--- a/ps2xIOP/src/emulator/imports/iop_usbd.h
++++ b/ps2xIOP/src/emulator/imports/iop_usbd.h
+@@ -3,6 +3,12 @@
+ #include <cstdint>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopMemory;
+@@ -14,6 +20,8 @@ namespace ps2x::iop::detail
+     public:
+         explicit IopUsbd(IopMemory &memory) : m_memory(memory) {}
+         void setActive(bool active);
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+ 
+     private:
+diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
+index 2eb1010..5882458 100644
+--- a/ps2xIOP/src/emulator/imports/iop_vblank.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
+@@ -5,6 +5,7 @@
+ #include "../core/iop_kernel.h"
+ #include "../core/iop_memory.h"
+ #include "../services/iop_rpc.h"
++#include "../iop_state.h"
+ #include <algorithm>
+ 
+ namespace ps2x::iop::detail
+@@ -21,6 +22,30 @@ namespace ps2x::iop::detail
+         m_initialized = m_servicing = false;
+     }
+ 
++    void IopVblank::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IVBL"));
++        for (const auto &handlers : m_handlers)
++            out.each(handlers, [&](const Handler &h) { out.pod(h.function); out.pod(h.argument); out.pod(h.gp); out.pod(h.priority); });
++        out.pod(m_next);
++        out.pod(m_initialized);
++        out.end();
++    }
++
++    void IopVblank::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IVBL"));
++        for (auto &handlers : m_handlers)
++        {
++            handlers.resize(in.count(16u));
++            for (Handler &h : handlers) { in.pod(h.function); in.pod(h.argument); in.pod(h.gp); in.pod(h.priority); }
++        }
++        in.pod(m_next);
++        in.pod(m_initialized);
++        m_servicing = false;
++        in.end();
++    }
++
+     void IopVblank::eraseRange(uint32_t base, uint32_t size)
+     {
+         for (unsigned phase = 0; phase < 2; ++phase) {
+diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.h b/ps2xIOP/src/emulator/imports/iop_vblank.h
+index dbb72ad..b164da8 100644
+--- a/ps2xIOP/src/emulator/imports/iop_vblank.h
++++ b/ps2xIOP/src/emulator/imports/iop_vblank.h
+@@ -4,6 +4,12 @@
+ #include <array>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -17,6 +23,8 @@ namespace ps2x::iop::detail
+         explicit IopVblank(IopKernel &kernel, IopMemory &memory) noexcept;
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         void eraseRange(uint32_t base, uint32_t size);
+         void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
+         [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index c607a7b..c9360b6 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -19,6 +19,7 @@
+ #include "imports/iop_vblank.h"
+ #include "imports/iop_usbd.h"
+ #include "iop_emulator_const.h"
++#include "iop_state.h"
+ 
+ #include <algorithm>
+ #include <functional>
+@@ -191,6 +192,137 @@ namespace ps2x::iop::detail
+             return memory.read8(address);
+         }
+ 
++        void saveState(Writer &out) const
++        {
++            if (activeCpu || callDepth || kernel.inThread() || servicingDmaInterrupts || servicingGuestCallbacks)
++                throw std::logic_error("IOP savestate taken outside the scheduler safe point");
++            out.begin(state::tag("IOPE"));
++            // Code bindings first: a load resolves them before it changes any state.
++            aot.saveState(out);
++            memory.saveState(out);
++            kernel.saveState(out);
++            cdvd.saveState(out);
++            vblank.saveState(out);
++            rpc.saveState(out);
++            sysclib.saveState(out);
++            intrman.saveState(out);
++            timrman.saveState(out);
++            ioman.saveState(out);
++            usbd.saveState(out);
++            imports.saveState(out);
++            out.each(modules, [&](const auto &item)
++            {
++                const Module &m = item.second;
++                out.pod(m.id); out.str(m.path); out.str(m.name); out.pod(m.base); out.pod(m.size); out.pod(m.entry);
++                out.pod(m.gp); out.pod(m.resident); out.pod(m.reserved);
++            });
++            out.each(pendingDmaInterrupts, [&](const auto &item) { out.pod(item.first); out.pod(item.second); });
++            out.pod(earliestDmaInterrupt);
++            out.each(pendingGuestCallbacks, [&](const auto &item)
++            {
++                out.pod(item.first); out.pod(item.second.function); out.pod(item.second.gp); out.pod(item.second.argument);
++            });
++            out.pod(nextModuleId);
++            out.pod(totalCycles);
++            out.pod(spu2Cycle);
++            out.podVector(spu2Output);
++            out.pod(totalInstructions);
++            out.pod(totalNativeInstructions);
++            out.pod(totalDecodedInstructions);
++            out.pod(eeCycleCarry);
++            out.pod(idleUntil);
++            out.str(lastError);
++            out.each(bootCallbacks, [&](const BootCallback &c) { out.pod(c.function); out.pod(c.gp); out.pod(c.priority); });
++            out.pod(bootState);
++            out.pod(bootPriority);
++            out.pod<uint64_t>(bootCallbackIndex);
++            out.pod(bootCallbackArgument);
++            out.pod(asyncThread);
++            out.pod(asyncModule);
++            out.podVector(sifManagerImage);
++            out.podVector(sifCommandImage);
++            out.pod(aotOnly);
++            for (const GuestCallback *c : {&checkKelfPathCallback, &secrCardBootCallback, &secrDiskBootCallback, &setLoadfileCallbacks})
++            {
++                out.pod(c->function);
++                out.pod(c->gp);
++            }
++            out.end();
++        }
++
++        void loadState(Reader &in)
++        {
++            if (activeCpu || callDepth || kernel.inThread() || servicingDmaInterrupts || servicingGuestCallbacks)
++                throw std::logic_error("IOP savestate loaded outside the scheduler safe point");
++            in.begin(state::tag("IOPE"));
++            aot.loadState(in);
++            memory.loadState(in);
++            kernel.loadState(in);
++            cdvd.loadState(in);
++            vblank.loadState(in);
++            rpc.loadState(in);
++            sysclib.loadState(in);
++            intrman.loadState(in);
++            timrman.loadState(in);
++            ioman.loadState(in);
++            usbd.loadState(in);
++            imports.loadState(in);
++            modules.clear();
++            for (size_t n = in.count(1u); n; --n)
++            {
++                Module m;
++                in.pod(m.id); m.path = in.str(); m.name = in.str(); in.pod(m.base); in.pod(m.size); in.pod(m.entry);
++                in.pod(m.gp); in.pod(m.resident); in.pod(m.reserved);
++                modules[m.id] = std::move(m);
++            }
++            pendingDmaInterrupts.clear();
++            for (size_t n = in.count(12u); n; --n)
++            {
++                const int irq = in.pod<int>();
++                pendingDmaInterrupts[irq] = in.pod<uint64_t>();
++            }
++            in.pod(earliestDmaInterrupt);
++            pendingGuestCallbacks.clear();
++            for (size_t n = in.count(20u); n; --n)
++            {
++                const auto cycle = in.pod<uint64_t>();
++                ScheduledGuestCallback callback;
++                in.pod(callback.function); in.pod(callback.gp); in.pod(callback.argument);
++                pendingGuestCallbacks.emplace_hint(pendingGuestCallbacks.end(), cycle, callback);
++            }
++            in.pod(nextModuleId);
++            in.pod(totalCycles);
++            in.pod(spu2Cycle);
++            in.podVector(spu2Output);
++            in.pod(totalInstructions);
++            in.pod(totalNativeInstructions);
++            in.pod(totalDecodedInstructions);
++            in.pod(eeCycleCarry);
++            in.pod(idleUntil);
++            lastError = in.str();
++            bootCallbacks.resize(in.count(12u));
++            for (BootCallback &c : bootCallbacks) { in.pod(c.function); in.pod(c.gp); in.pod(c.priority); }
++            in.pod(bootState);
++            in.pod(bootPriority);
++            bootCallbackIndex = static_cast<size_t>(in.pod<uint64_t>());
++            in.pod(bootCallbackArgument);
++            in.pod(asyncThread);
++            in.pod(asyncModule);
++            in.podVector(sifManagerImage);
++            in.podVector(sifCommandImage);
++            in.pod(aotOnly);
++            for (GuestCallback *c : {&checkKelfPathCallback, &secrCardBootCallback, &secrDiskBootCallback, &setLoadfileCallbacks})
++            {
++                in.pod(c->function);
++                in.pod(c->gp);
++            }
++            in.end();
++            servicingDmaInterrupts = servicingGuestCallbacks = false;
++            // The host SPU2 restores its own state after the IOP; attaching it here keeps a fresh process's
++            // backend bound to this RAM.
++            memory.attachSpu2(host.spu2Backend(), &totalCycles);
++        }
++
+         uint16_t read16(uint32_t address) const
+         {
+             return memory.read16(address);
+@@ -1404,6 +1536,16 @@ namespace ps2x::iop::detail
+         m_impl->usbd.setActive(active);
+     }
+ 
++    void IopEmulator::saveState(state::Writer &out) const
++    {
++        m_impl->saveState(out);
++    }
++
++    void IopEmulator::loadState(state::Reader &in)
++    {
++        m_impl->loadState(in);
++    }
++
+     void IopEmulator::reset()
+     {
+         m_impl->idleUntil = 0;
+diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
+index e0dd12b..af52937 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.h
++++ b/ps2xIOP/src/emulator/iop_emulator.h
+@@ -11,6 +11,12 @@
+ #include <string_view>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopEmulator
+@@ -23,6 +29,9 @@ namespace ps2x::iop::detail
+         IopEmulator &operator=(const IopEmulator &) = delete;
+ 
+         void reset();
++        // Only between runEeCycles calls, outside any guest call (the scheduler's safe point).
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         void setSifImages(std::span<const uint8_t> manager, std::span<const uint8_t> command);
+         void reboot();
+         void finishBootstrap();
+diff --git a/ps2xIOP/src/emulator/iop_state.h b/ps2xIOP/src/emulator/iop_state.h
+new file mode 100644
+index 0000000..f4d3158
+--- /dev/null
++++ b/ps2xIOP/src/emulator/iop_state.h
+@@ -0,0 +1,104 @@
++#pragma once
++
++// Savestate helpers shared by the IOP components. Every field is written on its own so struct
++// padding never reaches the stream and equal states always give equal bytes.
++
++#include "ps2x/iop/state_io.h"
++#include "core/iop_cpu.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <vector>
++
++namespace ps2x::iop::detail
++{
++    using state::Reader;
++    using state::Writer;
++
++    inline void saveCpu(Writer &out, const IopCpuState &cpu)
++    {
++        out.pod(cpu.gpr);
++        for (const auto &origin : cpu.codeOrigins)
++        {
++            out.pod(origin.address);
++            out.pod(origin.generation);
++        }
++        out.pod(cpu.pendingCodeOrigin.address);
++        out.pod(cpu.pendingCodeOrigin.generation);
++        out.pod(cpu.hi);
++        out.pod(cpu.lo);
++        out.pod(cpu.pc);
++        out.pod(cpu.cop0);
++        out.pod(cpu.pendingLoadReg);
++        out.pod(cpu.pendingLoadValue);
++        out.pod(cpu.pendingLoad);
++        out.pod(cpu.branchPending);
++        out.pod(cpu.branchTarget);
++        out.pod(cpu.stopped);
++        out.pod(cpu.yielded);
++        out.pod(cpu.exception);
++    }
++
++    inline void loadCpu(Reader &in, IopCpuState &cpu)
++    {
++        in.pod(cpu.gpr);
++        for (auto &origin : cpu.codeOrigins)
++        {
++            in.pod(origin.address);
++            in.pod(origin.generation);
++        }
++        in.pod(cpu.pendingCodeOrigin.address);
++        in.pod(cpu.pendingCodeOrigin.generation);
++        in.pod(cpu.hi);
++        in.pod(cpu.lo);
++        in.pod(cpu.pc);
++        in.pod(cpu.cop0);
++        in.pod(cpu.pendingLoadReg);
++        in.pod(cpu.pendingLoadValue);
++        in.pod(cpu.pendingLoad);
++        in.pod(cpu.branchPending);
++        in.pod(cpu.branchTarget);
++        in.pod(cpu.stopped);
++        in.pod(cpu.yielded);
++        in.pod(cpu.exception);
++    }
++
++    // Hash containers are written in key order.
++    template <typename Map, typename F> void saveSorted(Writer &out, const Map &map, F &&writeOne)
++    {
++        std::vector<const typename Map::value_type *> items;
++        items.reserve(map.size());
++        for (const auto &item : map)
++            items.push_back(&item);
++        std::sort(items.begin(), items.end(), [](const auto *a, const auto *b) { return a->first < b->first; });
++        out.pod<uint64_t>(items.size());
++        for (const auto *item : items)
++            writeOne(*item);
++    }
++
++    template <typename Container> void saveBytes(Writer &out, const Container &bytes)
++    {
++        out.pod<uint64_t>(bytes.size());
++        for (const auto byte : bytes)
++            out.pod(byte);
++    }
++
++    template <typename Container> void loadBytes(Reader &in, Container &bytes)
++    {
++        bytes.clear();
++        for (size_t n = in.count(sizeof(typename Container::value_type)); n; --n)
++            bytes.push_back(in.pod<typename Container::value_type>());
++    }
++
++    // Disc generations are host counters that differ between processes. Store only whether a value
++    // matched the host's media at save time; a stale one stays stale after load.
++    inline void saveGeneration(Writer &out, uint64_t value, uint64_t host)
++    {
++        out.pod<uint8_t>(value == host ? 1u : 0u);
++    }
++
++    inline uint64_t loadGeneration(Reader &in, uint64_t host)
++    {
++        return in.pod<uint8_t>() ? host : ~host;
++    }
++}
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+index 5b27616..4d243f6 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
+@@ -14,6 +14,12 @@ struct Catalog {
+     std::vector<std::shared_ptr<const IopAotModule>> modules;
+ };
+ Catalog& catalog() { static Catalog value; return value; }
++// Content identity of a prepared module: FNV-1a over its exact original bytes.
++uint64_t imageHash(const std::vector<uint8_t>& image) {
++    uint64_t hash = 14695981039346656037ull;
++    for (const uint8_t byte : image) hash = (hash ^ byte) * 1099511628211ull;
++    return hash;
++}
+ }
+ void registerIopAotModule(IopAotModule module) {
+     if (module.image.empty() || module.entries.empty())
+@@ -86,6 +92,7 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
+     for (const auto& patch : module->patches)
+         memory.write32(base + patch.offset, patch.replacement);
+     const uint64_t generation = nextGeneration++;
++    bindings[generation] = {module, base};
+     for (const auto& e : module->entries) {
+         const auto address = base + e.offset;
+         pages[address >> 12][(address & 0xfffu) >> 2] = BoundEntry{base, memory.read32(address), e.execute, address, generation, e.copyExecute, e.copyMask};
+@@ -136,6 +143,107 @@ void IopAotRegistry::copy(IopCodeOrigin origin, uint32_t destination, uint32_t w
+     target = entry;
+ }
+ 
++void IopAotRegistry::saveState(state::Writer& out) const {
++    out.begin(state::tag("IAOT"));
++    out.pod(nextGeneration);
++    std::map<uint64_t, const Binding*> live;
++    std::vector<std::pair<uint32_t, const BoundEntry*>> entries;
++    for (uint32_t page = 0; page < pages.size(); ++page) {
++        if (!pages[page]) continue;
++        for (uint32_t slot = 0; slot < 1024u; ++slot) {
++            const auto& entry = pages[page][slot];
++            if (!entry.execute) continue;
++            const auto binding = bindings.find(entry.generation);
++            if (binding == bindings.end())
++                throw std::logic_error("IOP AOT entry without a module binding");
++            live.emplace(entry.generation, &binding->second);
++            entries.emplace_back((page << 12) | (slot << 2), &entry);
++        }
++    }
++    out.pod<uint64_t>(live.size());
++    for (const auto& [generation, binding] : live) {
++        out.pod(generation);
++        out.pod(binding->base);
++        out.pod<uint64_t>(binding->module->image.size());
++        out.pod(imageHash(binding->module->image));
++    }
++    out.pod<uint64_t>(entries.size());
++    for (const auto& [address, entry] : entries) {
++        const auto& module = *bindings.at(entry->generation).module;
++        const auto e = std::lower_bound(module.entries.begin(), module.entries.end(), entry->source - entry->base,
++                                        [](const auto& item, uint32_t offset) { return item.offset < offset; });
++        out.pod(address);
++        out.pod(entry->generation);
++        out.pod(entry->source);
++        out.pod(entry->instruction);
++        out.pod<uint8_t>(entry->execute == e->execute ? 0u : 1u); // 1: copied code with a patched immediate
++    }
++    out.end();
++}
++
++void IopAotRegistry::loadState(state::Reader& in) {
++    in.begin(state::tag("IAOT"));
++    const auto next = in.pod<uint64_t>();
++    // Resolve every module before changing anything, so a missing translation leaves the console intact.
++    std::map<uint64_t, Binding> restored;
++    {
++        auto& c = catalog();
++        std::lock_guard lock(c.mutex);
++        for (size_t n = in.count(28u); n; --n) {
++            const auto generation = in.pod<uint64_t>();
++            Binding binding;
++            binding.base = in.pod<uint32_t>();
++            const auto size = in.pod<uint64_t>();
++            const auto hash = in.pod<uint64_t>();
++            for (const auto& candidate : c.modules)
++                if (candidate->image.size() == size && imageHash(candidate->image) == hash) {
++                    binding.module = candidate;
++                    break;
++                }
++            if (!binding.module)
++                throw std::runtime_error("Savestate needs an IOP AOT module this build does not contain");
++            if (generation == 0 || generation >= next || !restored.emplace(generation, std::move(binding)).second)
++                throw std::runtime_error("Invalid IOP AOT generation in savestate");
++        }
++    }
++    struct Restored { uint32_t address; BoundEntry entry; };
++    std::vector<Restored> entries;
++    for (size_t n = in.count(21u); n; --n) {
++        Restored item{};
++        item.address = in.pod<uint32_t>();
++        if (!entries.empty() && item.address <= entries.back().address)
++            throw std::runtime_error("IOP AOT entries in savestate are out of order");
++        item.entry.generation = in.pod<uint64_t>();
++        item.entry.source = in.pod<uint32_t>();
++        item.entry.instruction = in.pod<uint32_t>();
++        const bool patched = in.pod<uint8_t>() != 0;
++        const auto binding = restored.find(item.entry.generation);
++        if (binding == restored.end() || (item.address & 3u) || item.address >= IopMemory::RamSize)
++            throw std::runtime_error("Invalid IOP AOT entry in savestate");
++        const auto& module = *binding->second.module;
++        item.entry.base = binding->second.base;
++        const uint32_t offset = item.entry.source - item.entry.base;
++        const auto e = std::lower_bound(module.entries.begin(), module.entries.end(), offset,
++                                        [](const auto& entry, uint32_t value) { return entry.offset < value; });
++        if (e == module.entries.end() || e->offset != offset || (patched && !e->copyExecute))
++            throw std::runtime_error("IOP AOT entry in savestate does not match the prepared module");
++        item.entry.execute = patched ? e->copyExecute : e->execute;
++        item.entry.copyExecute = e->copyExecute;
++        item.entry.copyMask = e->copyMask;
++        entries.push_back(item);
++    }
++    in.end();
++    clear();
++    for (const auto& [address, entry] : entries) {
++        auto& page = pages[address >> 12];
++        if (!page) page = std::make_unique<BoundEntry[]>(1024);
++        page[(address & 0xfffu) >> 2] = entry;
++        ++count;
++    }
++    bindings = std::move(restored);
++    nextGeneration = next;
++}
++
+ void IopAotRegistry::eraseRange(uint32_t base, uint32_t size) {
+     const uint64_t end = std::min<uint64_t>(uint64_t(base) + size, IopMemory::RamSize);
+     for (uint64_t address = 0; address < IopMemory::RamSize; address += 4u) {
+diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+index 16310ce..9224117 100644
+--- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
++++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
+@@ -3,8 +3,10 @@
+ #include <array>
+ #include <memory>
+ #include <optional>
++#include <map>
+ #include <span>
+ #include "../core/iop_cpu.h"
++#include "ps2x/iop/state_io.h"
+ 
+ namespace ps2x::iop::detail {
+ class IopAotRegistry {
+@@ -15,8 +17,11 @@ public:
+     IopCodeOrigin origin(uint32_t address, uint32_t word) const;
+     void copy(IopCodeOrigin origin, uint32_t destination, uint32_t word);
+     void eraseRange(uint32_t base, uint32_t size);
+-    void clear() { for (auto& page : pages) page.reset(); count = 0; }
++    void clear() { for (auto& page : pages) page.reset(); count = 0; bindings.clear(); }
+     bool empty() const { return count == 0; }
++    // Bound code is stored by module identity, base and generation, never by host function address.
++    void saveState(state::Writer& out) const;
++    void loadState(state::Reader& in);
+ private:
+     struct BoundEntry {
+         uint32_t base = 0, instruction = 0;
+@@ -30,6 +35,11 @@ private:
+     std::array<std::unique_ptr<BoundEntry[]>, 512> pages;
+     size_t count = 0;
+     uint64_t nextGeneration = 1;
++    struct Binding {
++        std::shared_ptr<const IopAotModule> module;
++        uint32_t base = 0;
++    };
++    std::map<uint64_t, Binding> bindings; // by generation
+     const BoundEntry* find(uint32_t address) const {
+         if ((address & 3u) || address >= 0x200000u) return nullptr;
+         const auto& page = pages[address >> 12];
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 8852e99..9fcf6e9 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -5,6 +5,7 @@
+ #include "../core/iop_kernel.h"
+ #include "../core/iop_memory.h"
+ #include "../iop_emulator_const.h"
++#include "../iop_state.h"
+ #include "ps2x/iop/iop_host.h"
+ 
+ #include <algorithm>
+@@ -56,6 +57,115 @@ namespace ps2x::iop::detail
+         m_calls.clear();
+     }
+ 
++    namespace
++    {
++        template <typename IO, typename Request> void requestFields(IO &io, Request &r)
++        {
++            io.pod(r.callToken); io.pod(r.clientAddress); io.pod(r.serverAddress); io.pod(r.serverFunction);
++            io.pod(r.serverBuffer); io.pod(r.sid); io.pod(r.function); io.pod(r.mode); io.pod(r.send.address);
++            io.pod(r.send.size); io.pod(r.receive.address); io.pod(r.receive.size); io.pod(r.endFunction);
++            io.pod(r.endParameter);
++        }
++
++        template <typename IO, typename Server> void serverFields(IO &io, Server &s)
++        {
++            io.pod(s.sid); io.pod(s.serverData); io.pod(s.function); io.pod(s.gp); io.pod(s.buffer);
++            io.pod(s.callback); io.pod(s.callbackBuffer); io.pod(s.queue); io.pod(s.priority);
++        }
++    }
++
++    void IopRpcBridge::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IRPC"));
++        out.each(m_servers, [&](const auto &item) { serverFields(out, item.second); });
++        out.podVector(m_queueOrder);
++        out.pod(m_nextDmaId);
++        out.pod(m_sifInitialized);
++        out.pod(m_holdBootEnd);
++        out.pod(m_requireSifHandshake);
++        out.podVector(m_sifInitWaiters);
++        out.podVector(m_commandInitWaiters);
++        out.pod<uint8_t>(m_resetRequest ? 1u : 0u);
++        if (m_resetRequest) out.str(*m_resetRequest);
++        out.pod(m_commandBuffer);
++        out.pod(m_eeCommandBuffer);
++        out.pod(m_clientBuffer);
++        out.pod(m_firmwareEndpoint);
++        out.each(m_incoming, [&](const auto &packet) { out.podVector(packet); });
++        saveSorted(out, m_sifRegisters, [&](const auto &item) { out.pod(item.first); out.pod(item.second); });
++        out.each(m_pendingCommands, [&](const auto &packet) { out.podVector(packet); });
++        out.each(m_pendingRpc, [&](const RpcPacket &packet) { out.pod(packet); });
++        saveSorted(out, m_apiRequests, [&](const auto &item) { requestFields(out, item.second); });
++        saveSorted(out, m_queueThreads, [&](const auto &item) { out.pod(item.first); out.pod(item.second); });
++        saveSorted(out, m_calls, [&](const auto &item)
++        {
++            const ServerCall &call = item.second;
++            out.pod(item.first); out.pod(call.done); out.pod(call.result); saveCpu(out, call.savedCpu);
++            out.pod<uint8_t>(call.request ? 1u : 0u);
++            if (call.request) out.pod(*call.request);
++        });
++        out.end();
++    }
++
++    void IopRpcBridge::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IRPC"));
++        m_servers.clear();
++        for (size_t n = in.count(36u); n; --n)
++        {
++            RpcServer server;
++            serverFields(in, server);
++            m_servers.emplace_hint(m_servers.end(), server.sid, server);
++        }
++        in.podVector(m_queueOrder);
++        in.pod(m_nextDmaId);
++        in.pod(m_sifInitialized);
++        in.pod(m_holdBootEnd);
++        in.pod(m_requireSifHandshake);
++        in.podVector(m_sifInitWaiters);
++        in.podVector(m_commandInitWaiters);
++        m_resetRequest.reset();
++        if (in.pod<uint8_t>()) m_resetRequest = in.str();
++        in.pod(m_commandBuffer);
++        in.pod(m_eeCommandBuffer);
++        in.pod(m_clientBuffer);
++        in.pod(m_firmwareEndpoint);
++        m_servicingCommand = false;
++        m_incoming.clear();
++        for (size_t n = in.count(8u); n; --n) in.podVector(m_incoming.emplace_back());
++        m_sifRegisters.clear();
++        for (size_t n = in.count(8u); n; --n)
++        {
++            const auto reg = in.pod<uint32_t>();
++            m_sifRegisters[reg] = in.pod<uint32_t>();
++        }
++        m_pendingCommands.clear();
++        for (size_t n = in.count(8u); n; --n) in.podVector(m_pendingCommands.emplace_back());
++        m_pendingRpc.clear();
++        for (size_t n = in.count(sizeof(RpcPacket)); n; --n) in.pod(m_pendingRpc.emplace_back());
++        m_apiRequests.clear();
++        for (size_t n = in.count(60u); n; --n)
++        {
++            RpcRequest request;
++            requestFields(in, request);
++            m_apiRequests[request.callToken] = request;
++        }
++        m_queueThreads.clear();
++        for (size_t n = in.count(8u); n; --n)
++        {
++            const auto queue = in.pod<uint32_t>();
++            m_queueThreads[queue] = in.pod<int>();
++        }
++        m_calls.clear();
++        for (size_t n = in.count(1u); n; --n)
++        {
++            ServerCall &call = m_calls[in.pod<int>()];
++            in.pod(call.done); in.pod(call.result); loadCpu(in, call.savedCpu);
++            if (in.pod<uint8_t>()) call.request = in.pod<RpcPacket>();
++        }
++        in.end();
++    }
++
+     void IopRpcBridge::beginBoot()
+     {
+         m_holdBootEnd = true;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index b8ed7d4..4911997 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -18,6 +18,12 @@ namespace ps2x::iop
+     class IopHost;
+ }
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+@@ -57,6 +63,9 @@ namespace ps2x::iop::detail
+         IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept;
+ 
+         void reset();
++        // m_clientBuffer is EE kernel memory: its allocation is part of the restored EE state.
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         [[nodiscard]] bool dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
+diff --git a/ps2xIOP/src/iop_module_manager.cpp b/ps2xIOP/src/iop_module_manager.cpp
+index 8ec32f9..aafcaaf 100644
+--- a/ps2xIOP/src/iop_module_manager.cpp
++++ b/ps2xIOP/src/iop_module_manager.cpp
+@@ -1,6 +1,7 @@
+ #include "iop_module_manager.h"
+ 
+ #include "ps2x/iop/ps2_path.h"
++#include "emulator/iop_state.h"
+ 
+ #include <algorithm>
+ 
+@@ -64,6 +65,46 @@ namespace ps2x::iop::detail
+         m_nextHleId = 0x40000000;
+     }
+ 
++    void IopModuleManager::saveState(state::Writer &out) const
++    {
++        out.begin(state::tag("IMOD"));
++        saveSorted(out, m_records, [&](const auto &item)
++        {
++            out.pod(item.first); out.str(item.second.key); out.pod(item.second.references); out.pod(item.second.physical);
++        });
++        saveSorted(out, m_hleIdsByKey, [&](const auto &item) { out.str(item.first); out.pod(item.second); });
++        saveSorted(out, m_loadedKeyReferences, [&](const auto &item) { out.str(item.first); out.pod(item.second); });
++        out.pod(m_nextHleId);
++        out.end();
++    }
++
++    void IopModuleManager::loadState(state::Reader &in)
++    {
++        in.begin(state::tag("IMOD"));
++        m_records.clear();
++        for (size_t n = in.count(17u); n; --n)
++        {
++            Record &record = m_records[in.pod<int32_t>()];
++            record.key = in.str();
++            in.pod(record.references);
++            in.pod(record.physical);
++        }
++        m_hleIdsByKey.clear();
++        for (size_t n = in.count(12u); n; --n)
++        {
++            std::string key = in.str();
++            m_hleIdsByKey[std::move(key)] = in.pod<int32_t>();
++        }
++        m_loadedKeyReferences.clear();
++        for (size_t n = in.count(12u); n; --n)
++        {
++            std::string key = in.str();
++            m_loadedKeyReferences[std::move(key)] = in.pod<uint32_t>();
++        }
++        in.pod(m_nextHleId);
++        in.end();
++    }
++
+     void IopModuleManager::setServiceModuleKeys(std::vector<std::string> keys)
+     {
+         m_serviceKeys.clear();
+diff --git a/ps2xIOP/src/iop_module_manager.h b/ps2xIOP/src/iop_module_manager.h
+index 33ab9f6..7dbf157 100644
+--- a/ps2xIOP/src/iop_module_manager.h
++++ b/ps2xIOP/src/iop_module_manager.h
+@@ -10,6 +10,12 @@
+ #include <unordered_set>
+ #include <vector>
+ 
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
++
+ namespace ps2x::iop::detail
+ {
+     class IopModuleManager
+@@ -18,6 +24,8 @@ namespace ps2x::iop::detail
+         IopModuleManager();
+ 
+         void reset();
++        void saveState(state::Writer &out) const;
++        void loadState(state::Reader &in);
+         void setServiceModuleKeys(std::vector<std::string> keys);
+ 
+         [[nodiscard]] ModuleLoadResult loadHle(std::string_view path);
+diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index bf792ed..b16204b 100644
+--- a/ps2xIOP/src/iop_subsystem.cpp
++++ b/ps2xIOP/src/iop_subsystem.cpp
+@@ -6,6 +6,7 @@
+ #include "emulator/services/iop_module_loader.h"
+ #include "module_factories.h"
+ #include "ps2x/iop/ps2_path.h"
++#include "ps2x/iop/state_io.h"
+ 
+ #include <sstream>
+ #include <algorithm>
+@@ -173,6 +174,47 @@ namespace ps2x::iop
+ 
+     IopSubsystem::~IopSubsystem() = default;
+     IopSubsystem::IopSubsystem(IopSubsystem &&) noexcept = default;
++
++    // Load replaces the whole IOP: a fresh console just after boot, with other modules and object ids,
++    // ends up identical to the one that saved. Service routes, decoded stubs, the virtual ISO and host file
++    // handles are rebuilt from the restored state.
++    void IopSubsystem::saveState(ps2x::state::Writer &out) const
++    {
++        const Impl &impl = *m_impl;
++        out.begin(ps2x::state::tag("IOPS"));
++        impl.moduleManager.saveState(out);
++        out.each(impl.bootModules, [&](const std::string &module) { out.str(module); });
++        out.pod<uint64_t>(impl.bootIndex);
++        out.pod(impl.bootActive);
++        out.pod(impl.bootModulePending);
++        out.pod(impl.cdvdfsvRequested);
++        out.pod(impl.fileioRequested);
++        out.pod(impl.loadfileRequested);
++        out.str(impl.bootError);
++        impl.emulator.saveState(out);
++        out.end();
++    }
++
++    void IopSubsystem::loadState(ps2x::state::Reader &in)
++    {
++        Impl &impl = *m_impl;
++        in.begin(ps2x::state::tag("IOPS"));
++        impl.moduleManager.loadState(in);
++        impl.bootModules.resize(in.count(8u));
++        for (std::string &module : impl.bootModules) module = in.str();
++        impl.bootIndex = static_cast<size_t>(in.pod<uint64_t>());
++        in.pod(impl.bootActive);
++        in.pod(impl.bootModulePending);
++        in.pod(impl.cdvdfsvRequested);
++        in.pod(impl.fileioRequested);
++        in.pod(impl.loadfileRequested);
++        impl.bootError = in.str();
++        // Routes follow the restored modules; the emulator state read next then overrides the USB bus
++        // mode and idle clock that rebuilding them resets.
++        impl.rebuildRoutes();
++        impl.emulator.loadState(in);
++        in.end();
++    }
+     IopSubsystem &IopSubsystem::operator=(IopSubsystem &&) noexcept = default;
+ 
+     bool IopSubsystem::readRebootImage(std::string_view path, std::vector<uint8_t>& image)
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 1db6f2b..23bea29 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -397,6 +397,7 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_rom_device.cpp
+     src/lib/ps2_vfs.cpp
+     src/lib/ps2_runtime.cpp
++    src/lib/ps2_savestate.cpp
+     src/lib/ps2_vif1_interpreter.cpp
+     src/lib/vu/ps2_vu1_core.cpp
+     src/lib/vu/ps2_vu1_upper.cpp
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index e6ebf2d..fb18f91 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -295,6 +295,7 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
+ 
+ class PS2Runtime
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     struct IoPaths
+     {
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index f4a379f..18725e9 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -261,6 +261,7 @@ struct EeThreadCreateParams
+ 
+ class EeScheduler
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     static constexpr int kMainThreadId = 1;
+     static constexpr int kFirstThreadId = 2;
+diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+index f7274a9..8394e7f 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
+@@ -19,6 +19,7 @@ struct GSRegisters;
+ 
+ class GSCpuBackend final : public GSRasterBackend
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     GSCpuBackend();
+     ~GSCpuBackend() override;
+diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+index faf71f3..80e18d5 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
++++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+@@ -98,6 +98,7 @@ struct GSDebugHistoryEntry
+ 
+ class GS
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     GS();
+     ~GS() = default;
+diff --git a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
+index 2012083..689ce11 100644
+--- a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
++++ b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
+@@ -22,6 +22,7 @@ struct GifArbiterPacket
+ 
+ class GifArbiter
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     using ProcessPacketFn = std::function<void(const uint8_t *, uint32_t)>;
+ 
+diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime/ps2_ipu.h
+index bd14dc9..57df699 100644
+--- a/ps2xRuntime/include/runtime/ps2_ipu.h
++++ b/ps2xRuntime/include/runtime/ps2_ipu.h
+@@ -13,6 +13,7 @@
+ // when more data arrives, so callers never observe a half-executed command.
+ class Ps2Ipu
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     static constexpr uint32_t kRegCmd = 0x10002000u;
+     static constexpr uint32_t kRegCtrl = 0x10002010u;
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 49a372d..02cb754 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -276,6 +276,7 @@ struct JumpTable
+ // unordered_map it replaces: operator[] creates a zero entry, count/find/at see only created entries.
+ class Ps2IoRegisters
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     Ps2IoRegisters() : m_values(kSlots, 0u), m_present(kSlots, 0u) {}
+ 
+@@ -340,6 +341,7 @@ private:
+ 
+ class PS2Memory
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     PS2Memory();
+     ~PS2Memory();
+diff --git a/ps2xRuntime/include/runtime/ps2_savestate.h b/ps2xRuntime/include/runtime/ps2_savestate.h
+new file mode 100644
+index 0000000..5aff427
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_savestate.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++// Savestates of the whole console. Requests may come from any thread; the EE scheduler serves them at a
++// safe point (no host continuation pending, VIF1/VU1 idle, GS drained), retrying on later loop turns.
++
++#include <filesystem>
++#include <string>
++
++class PS2Runtime;
++
++void ps2RequestStateSave(const std::filesystem::path &file);
++void ps2RequestStateLoad(const std::filesystem::path &file);
++// Identity checked on load: a state from another game, ELF or generated-code build is refused.
++void ps2SetStateIdentity(std::string identity);
++// EE thread only, at the top of the scheduler loop. Returns true when the console state was replaced.
++bool ps2ServiceStateRequests(PS2Runtime &runtime);
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+index b15971a..7a353a0 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -39,6 +39,7 @@ struct VU1State
+ 
+ class VU1Interpreter
+ {
++    friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     enum class Unit : uint8_t
+     {
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 1b855af..65188d5 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -13,6 +13,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
++#include "runtime/ps2_savestate.h"
+ #include <limits>
+ #include <stdexcept>
+ 
+@@ -497,6 +498,9 @@ void EeScheduler::run()
+             try { m_sessionService(m_sessionOwner, m_runtime); }
+             catch (...) { m_running.store(false, std::memory_order_release); publishSnapshot(); throw; }
+         }
++        // Savestates are taken and restored only here: no guest frame is on the host stack.
++        if (ps2ServiceStateRequests(m_runtime))
++            continue;
+         processPendingEvents();
+         if (m_stopRequested.load(std::memory_order_acquire))
+         {
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index 3370844..9d58a47 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+@@ -1,3 +1,5 @@
++#include "ps2x/iop/state_io.h"
++#include <algorithm>
+ #include "Common.h"
+ #include "SIF.h"
+ #include "../Syscalls/RPC.h"
+@@ -233,6 +235,46 @@ namespace ps2_stubs
+         setReturnS32(ctx, static_cast<int32_t>(allocateSifDmaTransferId()));
+     }
+ 
++    // Savestate: the EE SIF command layer the game registered (handlers, buffers, SREGs).
++    void saveSifState(ps2x::state::Writer &out)
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        std::vector<uint32_t> keys;
++        for (const auto &[key, value] : g_sifSregs) keys.push_back(key);
++        std::sort(keys.begin(), keys.end());
++        out.each(keys, [&](uint32_t key) { out.pod(key); out.pod(g_sifSregs.at(key)); });
++        keys.clear();
++        for (const auto &[key, value] : g_sifCmdHandlers) keys.push_back(key);
++        std::sort(keys.begin(), keys.end());
++        out.each(keys, [&](uint32_t key) {
++            out.pod(key); out.pod(g_sifCmdHandlers.at(key).function); out.pod(g_sifCmdHandlers.at(key).argument);
++        });
++        out.pod(g_sifCmdBuffer); out.pod(g_sifSysCmdBuffer); out.pod(g_sifCmdInitialized);
++        std::lock_guard<std::mutex> dmaLock(g_sifDmaTransferMutex);
++        out.pod(g_nextSifDmaTransferId);
++    }
++
++    void loadSifState(ps2x::state::Reader &in)
++    {
++        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
++        seedDefaultSifRegsLocked();
++        for (size_t n = in.count(8u); n; --n)
++        {
++            const auto key = in.pod<uint32_t>();
++            g_sifSregs[key] = in.pod<uint32_t>();
++        }
++        for (size_t n = in.count(12u); n; --n)
++        {
++            const auto key = in.pod<uint32_t>();
++            SifCmdHandler handler;
++            in.pod(handler.function); in.pod(handler.argument);
++            g_sifCmdHandlers[key] = handler;
++        }
++        in.pod(g_sifCmdBuffer); in.pod(g_sifSysCmdBuffer); in.pod(g_sifCmdInitialized);
++        std::lock_guard<std::mutex> dmaLock(g_sifDmaTransferMutex);
++        in.pod(g_nextSifDmaTransferId);
++    }
++
+     void resetSifState()
+     {
+         std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index ed70c1a..a99d851 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -1,4 +1,5 @@
+ #include "ps2_iop_host.h"
++#include "ps2x/iop/state_io.h"
+ #include "runtime/host_devices.h"
+ ps2x::iop::IopSpu2Backend* PS2IopHostAdapter::spu2Backend() const {
+     const auto* devices = ps2GetHostDevices(&m_runtime);
+@@ -125,6 +126,25 @@ PS2IopHostAdapter::~PS2IopHostAdapter()
+     m_hostFiles.clear();
+ }
+ 
++void PS2IopHostAdapter::saveState(ps2x::state::Writer &out) const
++{
++    out.begin(ps2x::state::tag("IHST"));
++    // Pending IOP NOWAIT RPC requests carry call tokens from this counter.
++    out.pod(m_nextToken);
++    out.end();
++}
++
++void PS2IopHostAdapter::loadState(ps2x::state::Reader &in)
++{
++    in.begin(ps2x::state::tag("IHST"));
++    const auto next = in.pod<uint64_t>();
++    in.end();
++    if (m_activeToken)
++        throw std::logic_error("IOP host savestate loaded during a guest call");
++    // Never reuse a token issued by this process: restored requests keep theirs, new calls stay unique.
++    m_nextToken = std::max(m_nextToken, next);
++}
++
+ PS2IopHostAdapter::CallScope PS2IopHostAdapter::enterCall(R5900Context *context, uint8_t *rdram)
+ {
+     return CallScope(*this, context, rdram);
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index 9df0338..ee04d72 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -12,6 +12,11 @@
+ 
+ class PS2Runtime;
+ struct R5900Context;
++namespace ps2x::state
++{
++    class Writer;
++    class Reader;
++}
+ 
+ class PS2IopHostAdapter final : public ps2x::iop::IopHost
+ {
+@@ -47,6 +52,11 @@ public:
+     [[nodiscard]] CallScope enterCall(R5900Context *context,
+                                       uint8_t *rdram = nullptr);
+ 
++    // Call right after IopSubsystem::saveState/loadState. Host file handles are not stored: their IOP
++    // owners drop them on load and reopen by path, and every read carries its own offset.
++    void saveState(ps2x::state::Writer &out) const;
++    void loadState(ps2x::state::Reader &in);
++
+     ps2x::iop::IopSpu2Backend* spu2Backend() const override;
+     bool readPadState(int port, int slot, uint8_t* data, size_t size) override;
+     void setPadRumble(int port, int slot, uint8_t small, uint8_t large) override;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index e908064..b49606f 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -1035,6 +1035,25 @@ namespace
+     }
+ }
+ 
++uint8_t ps2MemoryCaptureLazyState(PS2Memory &memory) noexcept
++{
++    flushLazyEeTimers(memory);
++    flushLazyIpu(memory);
++    const LazyEeTimers &lazy = g_lazyEeTimers;
++    return lazy.owner == &memory ? uint8_t((lazy.gifFqcSet ? 1u : 0u) | (lazy.dmacCompleted ? 2u : 0u)) : 3u;
++}
++
++void ps2MemoryRestoreLazyState(PS2Memory &memory, uint8_t flags) noexcept
++{
++    if (g_lazyEeTimers.owner == &memory)
++    {
++        g_lazyEeTimers = LazyEeTimers{&memory};
++        g_lazyEeTimers.gifFqcSet = (flags & 1u) != 0u;
++        g_lazyEeTimers.dmacCompleted = (flags & 2u) != 0u;
++    }
++    g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
++}
++
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+ {
+     if (eeCycles == 0u)
+diff --git a/ps2xRuntime/src/lib/ps2_savestate.cpp b/ps2xRuntime/src/lib/ps2_savestate.cpp
+new file mode 100644
+index 0000000..94c149b
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_savestate.cpp
+@@ -0,0 +1,1028 @@
++#include "runtime/ps2_savestate.h"
++
++#include "ps2_runtime.h"
++#include "runtime/ee_scheduler.h"
++#include "ps2x/iop/iop_subsystem.h"
++#include "ps2x/iop/state_io.h"
++#include "ps2_transfer_state.h"
++#include "ps2_iop_host.h"
++#include "Kernel/Syscalls/Helpers/State.h"
++
++#include <atomic>
++#include <chrono>
++#include <fstream>
++#include <iostream>
++#include <mutex>
++#include <algorithm>
++#include <variant>
++
++using ps2x::state::Reader;
++using ps2x::state::Writer;
++using ps2x::state::tag;
++
++namespace
++{
++    constexpr char kMagic[8] = {'P', 'S', '2', 'N', 'S', 'T', 'A', 'T'};
++    constexpr uint32_t kVersion = 1u;
++
++    std::mutex g_requestMutex;
++    std::filesystem::path g_savePath;
++    std::filesystem::path g_loadPath;
++    std::atomic<bool> g_pending{false};
++    std::string g_identity;
++
++    std::vector<uint8_t> readFile(const std::filesystem::path &file)
++    {
++        std::ifstream input(file, std::ios::binary);
++        if (!input)
++            throw std::runtime_error("cannot open " + file.string());
++        return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
++    }
++
++    void writeFileAtomically(const std::filesystem::path &file, const std::vector<uint8_t> &data)
++    {
++        if (file.has_parent_path())
++            std::filesystem::create_directories(file.parent_path());
++        auto temporary = file;
++        temporary += ".tmp";
++        {
++            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
++            output.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
++            if (!output)
++                throw std::runtime_error("cannot write " + temporary.string());
++        }
++        std::filesystem::rename(temporary, file);
++    }
++}
++
++struct Ps2StateAccess
++{
++    // A save needs every host continuation finished: closures cannot be stored.
++    static bool safePoint(PS2Runtime &runtime, std::string &why);
++    static void save(PS2Runtime &runtime, Writer &out);
++    static void load(PS2Runtime &runtime, Reader &in);
++
++    static void saveMemory(PS2Memory &memory, Writer &out);
++    static void loadMemory(PS2Memory &memory, Reader &in);
++    static void saveIo(const Ps2IoRegisters &io, Writer &out);
++    static void loadIo(Ps2IoRegisters &io, Reader &in);
++    static void saveIpu(const Ps2Ipu &ipu, Writer &out);
++    static void loadIpu(Ps2Ipu &ipu, Reader &in);
++    static void saveVu(const VU1Interpreter &vu, Writer &out);
++    static void loadVu(VU1Interpreter &vu, Reader &in);
++    static void saveGs(GS &gs, Writer &out);
++    static void loadGs(GS &gs, Reader &in);
++    static void saveRuntime(PS2Runtime &runtime, Writer &out);
++    static void loadRuntime(PS2Runtime &runtime, Reader &in);
++    static void saveScheduler(EeScheduler &scheduler, Writer &out);
++    static void loadScheduler(EeScheduler &scheduler, Reader &in);
++};
++
++namespace
++{
++    template <typename Map> auto sortedKeys(const Map &map)
++    {
++        std::vector<typename Map::key_type> keys;
++        keys.reserve(map.size());
++        for (const auto &entry : map)
++            keys.push_back(entry.first);
++        std::sort(keys.begin(), keys.end());
++        return keys;
++    }
++
++    void saveBytes(Writer &out, const std::vector<uint8_t> &bytes) { out.podVector(bytes); }
++    void loadBytes(Reader &in, std::vector<uint8_t> &bytes) { in.podVector(bytes); }
++
++    void saveIntDeque(Writer &out, const std::deque<int> &values)
++    {
++        out.each(values, [&](int value) { out.pod(value); });
++    }
++    void loadIntDeque(Reader &in, std::deque<int> &values)
++    {
++        values.clear();
++        for (size_t n = in.count(sizeof(int)); n; --n)
++            values.push_back(in.pod<int>());
++    }
++
++    void saveInvocation(Writer &out, const GuestInvocation &invocation)
++    {
++        out.pod(invocation.kind);
++        out.pod(invocation.sequence);
++        out.pod(invocation.tag);
++        out.pod(invocation.context);
++    }
++    GuestInvocation loadInvocation(Reader &in)
++    {
++        GuestInvocation invocation;
++        in.pod(invocation.kind);
++        in.pod(invocation.sequence);
++        in.pod(invocation.tag);
++        in.pod(invocation.context);
++        return invocation;
++    }
++
++    void saveWait(Writer &out, const EeWaitState &wait)
++    {
++        out.pod(wait.reason);
++        out.pod<uint32_t>(static_cast<uint32_t>(wait.payload.index()));
++        std::visit([&](const auto &payload) {
++            using T = std::decay_t<decltype(payload)>;
++            if constexpr (!std::is_same_v<T, std::monostate>)
++                out.pod(payload);
++        }, wait.payload);
++    }
++    void loadWait(Reader &in, EeWaitState &wait)
++    {
++        in.pod(wait.reason);
++        switch (in.pod<uint32_t>())
++        {
++        case 0: wait.payload = std::monostate{}; break;
++        case 1: wait.payload = in.pod<EeSemaphoreWait>(); break;
++        case 2: wait.payload = in.pod<EeEventFlagWait>(); break;
++        case 3: wait.payload = in.pod<EeVSyncWait>(); break;
++        case 4: wait.payload = in.pod<EeExternalWait>(); break;
++        default: throw std::runtime_error("savestate: unknown EE wait payload");
++        }
++        wait.completion = {};
++    }
++
++    template <typename T> void savePodMap(Writer &out, const std::unordered_map<int, T> &map)
++    {
++        const auto keys = sortedKeys(map);
++        out.each(keys, [&](int key) { out.pod(key); out.pod(map.at(key)); });
++    }
++    template <typename T> void loadPodMap(Reader &in, std::unordered_map<int, T> &map)
++    {
++        map.clear();
++        for (size_t n = in.count(sizeof(int) + sizeof(T)); n; --n)
++        {
++            const int key = in.pod<int>();
++            map[key] = in.pod<T>();
++        }
++    }
++
++    constexpr uint32_t kVu0MemSize = 4u * 1024u;
++    constexpr uint32_t kVu1MemSize = 16u * 1024u;
++}
++
++bool Ps2StateAccess::safePoint(PS2Runtime &runtime, std::string &why)
++{
++    // Finish the VIF1/VU1 thread's queued work first: it runs its EE callbacks and completes its DMAs.
++    ps2vif1worker::sync(runtime.m_memory);
++    if (!runtime.m_gifArbiter.m_queue.empty())
++        runtime.m_gifArbiter.drain();
++    {
++        // Drain the GS command queue so the raster backend's VRAM and registers are final.
++        std::lock_guard lifetime(runtime.m_gs.m_backendLifetimeMutex);
++        if (runtime.m_gs.m_backend)
++        {
++            runtime.m_gs.m_backend->Flush();
++            runtime.m_gs.m_backend->Sync(GSSyncReason::Finish);
++        }
++    }
++    for (const auto &check : ps2x::state::hostSafePoints())
++        if (!check(why))
++            return false;
++    const EeScheduler &scheduler = *runtime.m_eeScheduler;
++    for (const auto &[id, thread] : scheduler.m_threads)
++    {
++        if (thread.resumeCompletion || thread.wait.completion)
++        {
++            why = "EE thread " + std::to_string(id) + " waits on a host continuation (reason " +
++                  std::to_string(static_cast<int>(thread.wait.reason)) + ")";
++            return false;
++        }
++        for (const auto &invocation : thread.invocations)
++            if (invocation.onComplete)
++            {
++                why = "EE thread " + std::to_string(id) + " runs a host callback (kind " +
++                      std::to_string(static_cast<int>(invocation.kind)) + ")";
++                return false;
++            }
++    }
++    for (const auto &invocation : scheduler.m_pendingInvocations)
++        if (invocation.onComplete)
++        {
++            why = "a host callback is queued (kind " + std::to_string(static_cast<int>(invocation.kind)) + ")";
++            return false;
++        }
++    return true;
++}
++
++void Ps2StateAccess::saveMemory(PS2Memory &memory, Writer &out)
++{
++    out.begin(tag("EEMM"));
++    out.pod(ps2MemoryCaptureLazyState(memory));
++    out.bytes(memory.m_rdram, PS2_RAM_SIZE);
++    out.bytes(memory.m_scratchpad, PS2_SCRATCHPAD_SIZE);
++    out.bytes(memory.m_gsVRAM, PS2_GS_VRAM_SIZE);
++    out.bytes(memory.m_vu0Code, kVu0MemSize);
++    out.bytes(memory.m_vu0Data, kVu0MemSize);
++    out.bytes(memory.m_vu1Code, kVu1MemSize);
++    out.bytes(memory.m_vu1Data, kVu1MemSize);
++    saveIo(memory.m_ioRegisters, out);
++    const GSRegisters &gs = memory.gs_regs;
++    for (const uint64_t value : {gs.pmode, gs.smode1, gs.smode2, gs.srfsh, gs.synch1, gs.synch2, gs.syncv, gs.dispfb1,
++                                 gs.display1, gs.dispfb2, gs.display2, gs.extbuf, gs.extdata, gs.extwrite, gs.bgcolor,
++                                 gs.csr.load(), gs.vsyncTick.load(), gs.imr, gs.busdir, gs.siglblid})
++        out.pod(value);
++    out.pod(memory.vif0_regs);
++    out.pod(memory.vif1_regs);
++    out.pod(memory.dma_regs);
++    out.each(memory.m_tlbEntries, [&](const PS2Memory::TLBEntry &entry) {
++        out.pod(entry.vpn); out.pod(entry.pfn); out.pod(entry.mask); out.pod(entry.valid);
++    });
++    out.pod(memory.m_seenGifCopy);
++    out.pod(memory.m_path3Masked);
++    out.pod(memory.m_vif1PendingPath2ImageQwc);
++    out.pod(memory.m_vif1PendingPath2DirectHl);
++    out.each(memory.m_path3MaskedFifo, [&](const std::vector<uint8_t> &packet) { saveBytes(out, packet); });
++    for (const auto *transfers : {&memory.m_pendingGifTransfers, &memory.m_pendingVif0Transfers, &memory.m_pendingVif1Transfers})
++        out.each(*transfers, [&](const PS2Memory::PendingTransfer &transfer) {
++            out.pod(transfer.fromScratchpad); out.pod(transfer.srcAddr); out.pod(transfer.qwc);
++            saveBytes(out, transfer.chainData);
++        });
++    {
++        std::lock_guard lock(memory.m_completedDmacMutex);
++        out.podVector(memory.m_completedDmacCauses);
++    }
++    out.each(memory.m_eeTimers, [&](const PS2Memory::EeTimer &timer) {
++        out.pod(timer.count); out.pod(timer.mode); out.pod(timer.compare); out.pod(timer.hold); out.pod(timer.clockRemainder);
++    });
++    out.pod(memory.m_stalledDrainChannel);
++    out.pod(memory.m_toIpuLastTag);
++
++    const auto &state = *memory.transferState();
++    for (int i = 0; i < 2; ++i)
++    {
++        saveBytes(out, state.vif[i]);
++        saveBytes(out, state.vifBlocked[i]);
++        out.pod(state.vifDmaPending[i]);
++    }
++    out.pod(state.vifInterrupts);
++    saveBytes(out, state.gif);
++    saveBytes(out, state.path3);
++    out.pod(state.releaseOnePath3Packet);
++    out.pod(state.path3HeldQwc.value.load());
++    const auto clients = sortedKeys(state.pendingApiRpc);
++    out.each(clients, [&](uint32_t client) {
++        const auto &call = state.pendingApiRpc.at(client);
++        out.pod(client); out.pod(call.token); out.pod(call.sid); out.pod(call.gp); out.pod(call.endFunction);
++        out.pod(call.endParameter); out.pod(call.semaphore); out.pod(call.completionQueued);
++    });
++    out.pod(state.eeSifInitialized);
++    out.pod(state.mode);
++    out.pod(state.consumerActive);
++    out.pod(state.tagLoaded);
++    out.pod(state.endTag);
++    out.pod(state.mfifoCompletion);
++    saveIpu(memory.m_ipu, out);
++    out.end();
++}
++
++void Ps2StateAccess::loadMemory(PS2Memory &memory, Reader &in)
++{
++    in.begin(tag("EEMM"));
++    const auto lazyFlags = in.pod<uint8_t>();
++    in.bytes(memory.m_rdram, PS2_RAM_SIZE);
++    in.bytes(memory.m_scratchpad, PS2_SCRATCHPAD_SIZE);
++    in.bytes(memory.m_gsVRAM, PS2_GS_VRAM_SIZE);
++    in.bytes(memory.m_vu0Code, kVu0MemSize);
++    in.bytes(memory.m_vu0Data, kVu0MemSize);
++    in.bytes(memory.m_vu1Code, kVu1MemSize);
++    in.bytes(memory.m_vu1Data, kVu1MemSize);
++    loadIo(memory.m_ioRegisters, in);
++    GSRegisters &gs = memory.gs_regs;
++    for (uint64_t *field : {&gs.pmode, &gs.smode1, &gs.smode2, &gs.srfsh, &gs.synch1, &gs.synch2, &gs.syncv, &gs.dispfb1,
++                            &gs.display1, &gs.dispfb2, &gs.display2, &gs.extbuf, &gs.extdata, &gs.extwrite, &gs.bgcolor})
++        in.pod(*field);
++    gs.csr.store(in.pod<uint64_t>());
++    gs.vsyncTick.store(in.pod<uint64_t>());
++    for (uint64_t *field : {&gs.imr, &gs.busdir, &gs.siglblid})
++        in.pod(*field);
++    in.pod(memory.vif0_regs);
++    in.pod(memory.vif1_regs);
++    in.pod(memory.dma_regs);
++    memory.m_tlbEntries.resize(in.count(13u));
++    for (auto &entry : memory.m_tlbEntries)
++    {
++        in.pod(entry.vpn); in.pod(entry.pfn); in.pod(entry.mask); in.pod(entry.valid);
++    }
++    in.pod(memory.m_seenGifCopy);
++    in.pod(memory.m_path3Masked);
++    in.pod(memory.m_vif1PendingPath2ImageQwc);
++    in.pod(memory.m_vif1PendingPath2DirectHl);
++    memory.m_path3MaskedFifo.resize(in.count(8u));
++    for (auto &packet : memory.m_path3MaskedFifo)
++        loadBytes(in, packet);
++    for (auto *transfers : {&memory.m_pendingGifTransfers, &memory.m_pendingVif0Transfers, &memory.m_pendingVif1Transfers})
++    {
++        transfers->resize(in.count(17u));
++        for (auto &transfer : *transfers)
++        {
++            in.pod(transfer.fromScratchpad); in.pod(transfer.srcAddr); in.pod(transfer.qwc);
++            loadBytes(in, transfer.chainData);
++        }
++    }
++    {
++        std::lock_guard lock(memory.m_completedDmacMutex);
++        in.podVector(memory.m_completedDmacCauses);
++    }
++    if (in.count(1u) != memory.m_eeTimers.size())
++        throw std::runtime_error("savestate: EE timer count");
++    for (auto &timer : memory.m_eeTimers)
++    {
++        in.pod(timer.count); in.pod(timer.mode); in.pod(timer.compare); in.pod(timer.hold); in.pod(timer.clockRemainder);
++    }
++    in.pod(memory.m_stalledDrainChannel);
++    in.pod(memory.m_toIpuLastTag);
++
++    auto &state = *memory.transferState();
++    for (int i = 0; i < 2; ++i)
++    {
++        loadBytes(in, state.vif[i]);
++        loadBytes(in, state.vifBlocked[i]);
++        in.pod(state.vifDmaPending[i]);
++    }
++    in.pod(state.vifInterrupts);
++    loadBytes(in, state.gif);
++    loadBytes(in, state.path3);
++    in.pod(state.releaseOnePath3Packet);
++    state.path3HeldQwc.value.store(in.pod<uint32_t>());
++    state.pendingApiRpc.clear();
++    for (size_t n = in.count(4u); n; --n)
++    {
++        const auto client = in.pod<uint32_t>();
++        auto &call = state.pendingApiRpc[client];
++        in.pod(call.token); in.pod(call.sid); in.pod(call.gp); in.pod(call.endFunction);
++        in.pod(call.endParameter); in.pod(call.semaphore); in.pod(call.completionQueued);
++    }
++    in.pod(state.eeSifInitialized);
++    in.pod(state.mode);
++    in.pod(state.consumerActive);
++    in.pod(state.tagLoaded);
++    in.pod(state.endTag);
++    in.pod(state.mfifoCompletion);
++    loadIpu(memory.m_ipu, in);
++    // VU code changed under every cache keyed by these generations.
++    memory.m_vu0CodeGeneration.fetch_add(1u);
++    memory.m_vu1CodeGeneration.fetch_add(1u);
++    ps2MemoryRestoreLazyState(memory, lazyFlags);
++    in.end();
++}
++
++void Ps2StateAccess::saveIo(const Ps2IoRegisters &io, Writer &out)
++{
++    out.podVector(io.m_values);
++    out.podVector(io.m_present);
++    const auto keys = sortedKeys(io.m_other);
++    out.each(keys, [&](uint32_t key) { out.pod(key); out.pod(io.m_other.at(key)); });
++}
++
++void Ps2StateAccess::loadIo(Ps2IoRegisters &io, Reader &in)
++{
++    std::vector<uint32_t> values;
++    std::vector<uint8_t> present;
++    in.podVector(values);
++    in.podVector(present);
++    if (values.size() != io.m_values.size() || present.size() != io.m_present.size())
++        throw std::runtime_error("savestate: I/O register layout");
++    // Keep the vectors' storage: references handed out earlier stay valid.
++    std::copy(values.begin(), values.end(), io.m_values.begin());
++    std::copy(present.begin(), present.end(), io.m_present.begin());
++    io.m_other.clear();
++    for (size_t n = in.count(8u); n; --n)
++    {
++        const auto key = in.pod<uint32_t>();
++        io.m_other[key] = in.pod<uint32_t>();
++    }
++}
++
++void Ps2StateAccess::saveIpu(const Ps2Ipu &ipu, Writer &out)
++{
++    out.pod(ipu.m_cmd); out.pod(ipu.m_cmdData); out.pod(ipu.m_ctrl);
++    out.pod(ipu.m_busy); out.pod(ipu.m_pending); out.pod(ipu.m_commandError); out.pod(ipu.m_startCodeSeen);
++    saveBytes(out, ipu.m_fifo);
++    out.pod(ipu.m_bitPos);
++    saveBytes(out, ipu.m_dmaInput);
++    out.pod<uint64_t>(ipu.m_dmaCursor);
++    saveBytes(out, ipu.m_output);
++    out.pod<uint64_t>(ipu.m_outputCursor);
++    out.pod<uint64_t>(ipu.m_releasedBytes);
++    out.pod(ipu.m_releaseCycles);
++    out.pod(ipu.m_intraMatrix); out.pod(ipu.m_nonIntraMatrix); out.pod(ipu.m_vqClut);
++    out.pod(ipu.m_threshold0); out.pod(ipu.m_threshold1); out.pod(ipu.m_dcPred); out.pod(ipu.m_quantizerScale);
++}
++
++void Ps2StateAccess::loadIpu(Ps2Ipu &ipu, Reader &in)
++{
++    in.pod(ipu.m_cmd); in.pod(ipu.m_cmdData); in.pod(ipu.m_ctrl);
++    in.pod(ipu.m_busy); in.pod(ipu.m_pending); in.pod(ipu.m_commandError); in.pod(ipu.m_startCodeSeen);
++    loadBytes(in, ipu.m_fifo);
++    in.pod(ipu.m_bitPos);
++    loadBytes(in, ipu.m_dmaInput);
++    ipu.m_dmaCursor = static_cast<size_t>(in.pod<uint64_t>());
++    loadBytes(in, ipu.m_output);
++    ipu.m_outputCursor = static_cast<size_t>(in.pod<uint64_t>());
++    ipu.m_releasedBytes = static_cast<size_t>(in.pod<uint64_t>());
++    in.pod(ipu.m_releaseCycles);
++    in.pod(ipu.m_intraMatrix); in.pod(ipu.m_nonIntraMatrix); in.pod(ipu.m_vqClut);
++    in.pod(ipu.m_threshold0); in.pod(ipu.m_threshold1); in.pod(ipu.m_dcPred); in.pod(ipu.m_quantizerScale);
++}
++
++void Ps2StateAccess::saveVu(const VU1Interpreter &vu, Writer &out)
++{
++    out.pod(vu.m_state);
++    out.pod(vu.m_flagPipeline); out.pod(vu.m_fdiv); out.pod(vu.m_efu); out.pod(vu.m_storePipeline);
++    out.pod(vu.m_vfWritePipeline); out.pod(vu.m_viWritePipeline); out.pod(vu.m_accWritePipeline); out.pod(vu.m_xgkick);
++    out.pod(vu.m_vfReady); out.pod(vu.m_viReady); out.pod(vu.m_accReady);
++    out.pod(vu.m_vfLatestWrite); out.pod(vu.m_viLatestWrite); out.pod(vu.m_accLatestWrite);
++    out.pod(vu.m_cycle); out.pod(vu.m_nextWriteSequence); out.pod(vu.m_efuResourceReady); out.pod(vu.m_workingClip);
++    out.pod(vu.m_currentUpperInstruction); out.pod(vu.m_viBranchBackupValue); out.pod(vu.m_viBranchBackupReg);
++    out.pod(vu.m_viBranchBackupValid); out.pod(vu.m_stopRequested); out.pod(vu.m_pendingHaltD); out.pod(vu.m_pendingHaltT);
++}
++
++void Ps2StateAccess::loadVu(VU1Interpreter &vu, Reader &in)
++{
++    in.pod(vu.m_state);
++    in.pod(vu.m_flagPipeline); in.pod(vu.m_fdiv); in.pod(vu.m_efu); in.pod(vu.m_storePipeline);
++    in.pod(vu.m_vfWritePipeline); in.pod(vu.m_viWritePipeline); in.pod(vu.m_accWritePipeline); in.pod(vu.m_xgkick);
++    in.pod(vu.m_vfReady); in.pod(vu.m_viReady); in.pod(vu.m_accReady);
++    in.pod(vu.m_vfLatestWrite); in.pod(vu.m_viLatestWrite); in.pod(vu.m_accLatestWrite);
++    in.pod(vu.m_cycle); in.pod(vu.m_nextWriteSequence); in.pod(vu.m_efuResourceReady); in.pod(vu.m_workingClip);
++    in.pod(vu.m_currentUpperInstruction); in.pod(vu.m_viBranchBackupValue); in.pod(vu.m_viBranchBackupReg);
++    in.pod(vu.m_viBranchBackupValid); in.pod(vu.m_stopRequested); in.pod(vu.m_pendingHaltD); in.pod(vu.m_pendingHaltT);
++    vu.m_decodedCodeCacheValid = false;
++    vu.m_cachedVuCode = nullptr;
++    vu.m_cachedMemory = nullptr;
++}
++
++void Ps2StateAccess::saveGs(GS &gs, Writer &out)
++{
++    std::lock_guard lock(gs.m_stateMutex);
++    out.pod(gs.m_ctx); out.pod(gs.m_prim); out.pod(gs.m_primRegister); out.pod(gs.m_prmodeRegister);
++    for (const uint8_t value : {gs.m_curR, gs.m_curG, gs.m_curB, gs.m_curA, gs.m_curFog, gs.m_fogR, gs.m_fogG, gs.m_fogB})
++        out.pod(value);
++    out.pod(gs.m_curQ); out.pod(gs.m_curS); out.pod(gs.m_curT); out.pod(gs.m_curU); out.pod(gs.m_curV);
++    out.pod(gs.m_prmodecont); out.pod(gs.m_pabe); out.pod(gs.m_scanmsk); out.pod(gs.m_dimx); out.pod(gs.m_dthe);
++    out.pod(gs.m_colclamp); out.pod(gs.m_texa); out.pod(gs.m_texclut); out.pod(gs.m_bitbltbuf); out.pod(gs.m_trxpos);
++    out.pod(gs.m_trxreg); out.pod(gs.m_trxdir); out.pod(gs.m_vtxQueue); out.pod(gs.m_vtxCount); out.pod(gs.m_vtxIndex);
++    out.pod(gs.m_lastDisplayBaseBytes); out.pod(gs.m_preferredDisplaySourceFrame); out.pod(gs.m_preferredDisplayDestFbp);
++    out.pod(gs.m_hasPreferredDisplaySource);
++}
++
++void Ps2StateAccess::loadGs(GS &gs, Reader &in)
++{
++    std::lock_guard lock(gs.m_stateMutex);
++    in.pod(gs.m_ctx); in.pod(gs.m_prim); in.pod(gs.m_primRegister); in.pod(gs.m_prmodeRegister);
++    for (uint8_t *field : {&gs.m_curR, &gs.m_curG, &gs.m_curB, &gs.m_curA, &gs.m_curFog, &gs.m_fogR, &gs.m_fogG, &gs.m_fogB})
++        in.pod(*field);
++    in.pod(gs.m_curQ); in.pod(gs.m_curS); in.pod(gs.m_curT); in.pod(gs.m_curU); in.pod(gs.m_curV);
++    in.pod(gs.m_prmodecont); in.pod(gs.m_pabe); in.pod(gs.m_scanmsk); in.pod(gs.m_dimx); in.pod(gs.m_dthe);
++    in.pod(gs.m_colclamp); in.pod(gs.m_texa); in.pod(gs.m_texclut); in.pod(gs.m_bitbltbuf); in.pod(gs.m_trxpos);
++    in.pod(gs.m_trxreg); in.pod(gs.m_trxdir); in.pod(gs.m_vtxQueue); in.pod(gs.m_vtxCount); in.pod(gs.m_vtxIndex);
++    in.pod(gs.m_lastDisplayBaseBytes); in.pod(gs.m_preferredDisplaySourceFrame); in.pod(gs.m_preferredDisplayDestFbp);
++    in.pod(gs.m_hasPreferredDisplaySource);
++}
++
++void Ps2StateAccess::saveRuntime(PS2Runtime &runtime, Writer &out)
++{
++    out.begin(tag("EERT"));
++    out.pod(runtime.m_cpuContext);
++    {
++        std::lock_guard lock(runtime.m_eeKernelStateMutex);
++        const auto threads = sortedKeys(runtime.m_eeExitHandlers);
++        out.each(threads, [&](int id) { out.pod(id); out.podVector(runtime.m_eeExitHandlers.at(id)); });
++        const auto syscalls = sortedKeys(runtime.m_eeSyscallOverrides);
++        out.each(syscalls, [&](uint32_t number) { out.pod(number); out.pod(runtime.m_eeSyscallOverrides.at(number)); });
++        std::vector<uint32_t> mirrors(runtime.m_eeSyscallMirrorAddresses.begin(), runtime.m_eeSyscallMirrorAddresses.end());
++        std::sort(mirrors.begin(), mirrors.end());
++        out.podVector(mirrors);
++    }
++    {
++        std::lock_guard lock(runtime.m_guestHeapMutex);
++        out.each(runtime.m_guestHeapBlocks, [&](const PS2Runtime::GuestHeapBlock &block) {
++            out.pod(block.addr); out.pod(block.size); out.pod(block.free);
++        });
++        out.pod(runtime.m_guestHeapBase); out.pod(runtime.m_guestHeapEnd); out.pod(runtime.m_guestHeapLimit);
++        out.pod(runtime.m_guestHeapSuggestedBase); out.pod(runtime.m_guestHeapConfigured);
++    }
++    {
++        std::lock_guard lock(runtime.m_kernelArenaMutex);
++        out.podVector(runtime.m_kernelArenaBlocks);
++    }
++    {
++        std::lock_guard lock(runtime.m_asyncCallbackStackMutex);
++        out.pod(runtime.m_asyncCallbackStackFloor);
++        out.pod(runtime.m_asyncCallbackStackTop);
++    }
++    out.each(runtime.m_loadedModules, [&](const PS2Runtime::LoadedModule &module) {
++        out.str(module.name); out.pod(module.baseAddress); out.pod<uint64_t>(module.size); out.pod(module.active);
++    });
++    saveGs(runtime.m_gs, out);
++    out.each(runtime.m_gifArbiter.m_queue, [&](const GifArbiterPacket &packet) {
++        out.pod(packet.pathId); out.pod(packet.path2DirectHl); out.pod(packet.path3Image); saveBytes(out, packet.data);
++    });
++    saveVu(runtime.m_vu0, out);
++    saveVu(runtime.m_vu1, out);
++    out.end();
++}
++
++void Ps2StateAccess::loadRuntime(PS2Runtime &runtime, Reader &in)
++{
++    in.begin(tag("EERT"));
++    in.pod(runtime.m_cpuContext);
++    {
++        std::lock_guard lock(runtime.m_eeKernelStateMutex);
++        runtime.m_eeExitHandlers.clear();
++        for (size_t n = in.count(4u); n; --n)
++        {
++            const int id = in.pod<int>();
++            in.podVector(runtime.m_eeExitHandlers[id]);
++        }
++        runtime.m_eeSyscallOverrides.clear();
++        for (size_t n = in.count(8u); n; --n)
++        {
++            const auto number = in.pod<uint32_t>();
++            runtime.m_eeSyscallOverrides[number] = in.pod<uint32_t>();
++        }
++        std::vector<uint32_t> mirrors;
++        in.podVector(mirrors);
++        runtime.m_eeSyscallMirrorAddresses = {mirrors.begin(), mirrors.end()};
++    }
++    {
++        std::lock_guard lock(runtime.m_guestHeapMutex);
++        runtime.m_guestHeapBlocks.resize(in.count(9u));
++        for (auto &block : runtime.m_guestHeapBlocks)
++        {
++            in.pod(block.addr); in.pod(block.size); in.pod(block.free);
++        }
++        in.pod(runtime.m_guestHeapBase); in.pod(runtime.m_guestHeapEnd); in.pod(runtime.m_guestHeapLimit);
++        in.pod(runtime.m_guestHeapSuggestedBase); in.pod(runtime.m_guestHeapConfigured);
++    }
++    {
++        std::lock_guard lock(runtime.m_kernelArenaMutex);
++        in.podVector(runtime.m_kernelArenaBlocks);
++    }
++    {
++        std::lock_guard lock(runtime.m_asyncCallbackStackMutex);
++        in.pod(runtime.m_asyncCallbackStackFloor);
++        in.pod(runtime.m_asyncCallbackStackTop);
++    }
++    runtime.m_loadedModules.resize(in.count(8u));
++    for (auto &module : runtime.m_loadedModules)
++    {
++        module.name = in.str(); in.pod(module.baseAddress); module.size = static_cast<size_t>(in.pod<uint64_t>()); in.pod(module.active);
++    }
++    loadGs(runtime.m_gs, in);
++    runtime.m_gifArbiter.m_queue.resize(in.count(8u));
++    for (auto &packet : runtime.m_gifArbiter.m_queue)
++    {
++        in.pod(packet.pathId); in.pod(packet.path2DirectHl); in.pod(packet.path3Image); loadBytes(in, packet.data);
++    }
++    loadVu(runtime.m_vu0, in);
++    loadVu(runtime.m_vu1, in);
++    in.end();
++}
++
++void Ps2StateAccess::saveScheduler(EeScheduler &scheduler, Writer &out)
++{
++    out.begin(tag("EESC"));
++    out.each(scheduler.m_activeAotModules, [&](const std::pair<const EeAotModule *, uint32_t> &bound) {
++        out.str(bound.first->identity); out.pod(bound.second);
++    });
++    out.pod(scheduler.m_onlyAotModules);
++    out.pod(scheduler.m_executableArguments.has_value());
++    if (scheduler.m_executableArguments)
++        out.each(*scheduler.m_executableArguments, [&](const std::string &argument) { out.str(argument); });
++    for (const auto &queue : scheduler.m_readyQueues)
++        saveIntDeque(out, queue);
++    const auto threadIds = sortedKeys(scheduler.m_threads);
++    out.each(threadIds, [&](int id) {
++        const GuestThread &thread = scheduler.m_threads.at(id);
++        out.pod(thread.id); out.pod(thread.context); out.pod(thread.entry); out.pod(thread.stack); out.pod(thread.stackSize);
++        out.pod(thread.gp); out.pod(thread.attr); out.pod(thread.option); out.pod(thread.arg); out.pod(thread.initialPriority);
++        out.pod(thread.currentPriority); out.pod(thread.status); out.pod(thread.suspendCount); out.pod(thread.wakeupCount);
++        out.pod(thread.ownsStack); out.pod(thread.tlsBase);
++        saveWait(out, thread.wait);
++        out.each(thread.invocations, [&](const GuestInvocation &invocation) { saveInvocation(out, invocation); });
++    });
++    const auto semaphoreIds = sortedKeys(scheduler.m_semaphores);
++    out.each(semaphoreIds, [&](int id) {
++        const EeSemaphore &sema = scheduler.m_semaphores.at(id);
++        out.pod(sema.id); out.pod(sema.count); out.pod(sema.maxCount); out.pod(sema.initCount); out.pod(sema.attr);
++        out.pod(sema.option); saveIntDeque(out, sema.waiters);
++    });
++    const auto flagIds = sortedKeys(scheduler.m_eventFlags);
++    out.each(flagIds, [&](int id) {
++        const EeEventFlag &flag = scheduler.m_eventFlags.at(id);
++        out.pod(flag.id); out.pod(flag.attr); out.pod(flag.option); out.pod(flag.initBits); out.pod(flag.bits);
++        saveIntDeque(out, flag.waiters);
++    });
++    savePodMap(out, scheduler.m_alarms);
++    savePodMap(out, scheduler.m_intcHandlers);
++    savePodMap(out, scheduler.m_dmacHandlers);
++    for (const int value : {scheduler.m_nextThreadId, scheduler.m_nextInvocationThreadId, scheduler.m_nextSemaphoreId,
++                            scheduler.m_nextEventFlagId, scheduler.m_nextAlarmId, scheduler.m_nextIntcHandlerId,
++                            scheduler.m_nextDmacHandlerId, scheduler.m_intcHeadOrder, scheduler.m_intcTailOrder,
++                            scheduler.m_dmacHeadOrder, scheduler.m_dmacTailOrder, scheduler.m_mainThreadId,
++                            scheduler.m_currentThreadId})
++        out.pod(value);
++    out.pod(scheduler.m_enabledIntcMask); out.pod(scheduler.m_enabledDmacMask);
++    out.pod(scheduler.m_rescheduleRequested); out.pod(scheduler.m_timeSliceExpired); out.pod(scheduler.m_insideInterrupt);
++    out.pod(scheduler.m_pendingEeTimerInterrupts); out.pod(scheduler.m_eeCycle); out.pod(scheduler.m_iopPendingEeCycles);
++    out.pod(scheduler.m_cop0CountOffset); out.pod(scheduler.m_sliceEndCycle); out.pod(scheduler.m_controlTransferSerial);
++    {
++        std::lock_guard lock(scheduler.m_eventMutex);
++        out.each(scheduler.m_events, [&](const EeEvent &event) { out.pod(event); });
++    }
++    // Host pacing deadlines are stored relative to now and rebased on load.
++    using Clock = std::chrono::steady_clock;
++    const auto now = Clock::now();
++    out.each(scheduler.m_deadlines, [&](const EeScheduler::ScheduledEvent &scheduled) {
++        out.pod(scheduled.deadlineCycle);
++        const uint8_t pacing = scheduled.hostDeadline == Clock::time_point{} ? 0u :
++                               scheduled.hostDeadline == Clock::time_point::max() ? 1u : 2u;
++        out.pod(pacing);
++        out.pod<int64_t>(pacing == 2u ? std::chrono::duration_cast<std::chrono::nanoseconds>(scheduled.hostDeadline - now).count() : 0);
++        out.pod(scheduled.event); out.pod(scheduled.sequence);
++    });
++    out.each(scheduler.m_pendingInvocations, [&](const GuestInvocation &invocation) { saveInvocation(out, invocation); });
++    out.pod(scheduler.m_eventSequence); out.pod(scheduler.m_invocationSequence); out.pod(scheduler.m_vsyncTick);
++    out.pod(scheduler.m_vsyncFlagAddress); out.pod(scheduler.m_vsyncTickAddress); out.pod(scheduler.m_gsVSyncCallback);
++    out.pod(scheduler.m_gsVSyncCallbackGp); out.pod(scheduler.m_gsVSyncCallbackSp);
++    const auto stackKeys = sortedKeys(scheduler.m_invocationStackTops);
++    out.each(stackKeys, [&](uint64_t key) { out.pod(key); out.pod(scheduler.m_invocationStackTops.at(key)); });
++    out.pod(scheduler.m_nextDeadlineCycle.load());
++    out.end();
++}
++
++void Ps2StateAccess::loadScheduler(EeScheduler &scheduler, Reader &in)
++{
++    in.begin(tag("EESC"));
++    // RAM is already restored: rebind the saved AOT modules at their bases (host pointers differ per process).
++    scheduler.m_activeAotModules.clear();
++    scheduler.m_aotTables.clear();
++    for (size_t n = in.count(12u); n; --n)
++    {
++        const std::string identity = in.str();
++        const auto base = in.pod<uint32_t>();
++        const auto it = std::find_if(scheduler.m_aotModules.begin(), scheduler.m_aotModules.end(),
++                                     [&](const EeAotModule *module) { return identity == module->identity; });
++        if (it == scheduler.m_aotModules.end())
++            throw std::runtime_error("savestate: EE AOT module " + identity + " is not part of this build");
++        scheduler.bindAotModule(**it, base, scheduler.m_rdram);
++    }
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
++    in.pod(scheduler.m_onlyAotModules);
++    if (in.pod<bool>())
++    {
++        std::vector<std::string> arguments(in.count(8u));
++        for (auto &argument : arguments)
++            argument = in.str();
++        scheduler.m_executableArguments = std::move(arguments);
++    }
++    else
++        scheduler.m_executableArguments.reset();
++    for (auto &queue : scheduler.m_readyQueues)
++        loadIntDeque(in, queue);
++    scheduler.m_threads.clear();
++    for (size_t n = in.count(64u); n; --n)
++    {
++        GuestThread thread;
++        in.pod(thread.id); in.pod(thread.context); in.pod(thread.entry); in.pod(thread.stack); in.pod(thread.stackSize);
++        in.pod(thread.gp); in.pod(thread.attr); in.pod(thread.option); in.pod(thread.arg); in.pod(thread.initialPriority);
++        in.pod(thread.currentPriority); in.pod(thread.status); in.pod(thread.suspendCount); in.pod(thread.wakeupCount);
++        in.pod(thread.ownsStack); in.pod(thread.tlsBase);
++        loadWait(in, thread.wait);
++        for (size_t i = in.count(64u); i; --i)
++            thread.invocations.push_back(loadInvocation(in));
++        const int id = thread.id;
++        scheduler.m_threads.emplace(id, std::move(thread));
++    }
++    scheduler.m_semaphores.clear();
++    for (size_t n = in.count(24u); n; --n)
++    {
++        EeSemaphore sema;
++        in.pod(sema.id); in.pod(sema.count); in.pod(sema.maxCount); in.pod(sema.initCount); in.pod(sema.attr);
++        in.pod(sema.option); loadIntDeque(in, sema.waiters);
++        const int id = sema.id;
++        scheduler.m_semaphores.emplace(id, std::move(sema));
++    }
++    scheduler.m_eventFlags.clear();
++    for (size_t n = in.count(20u); n; --n)
++    {
++        EeEventFlag flag;
++        in.pod(flag.id); in.pod(flag.attr); in.pod(flag.option); in.pod(flag.initBits); in.pod(flag.bits);
++        loadIntDeque(in, flag.waiters);
++        const int id = flag.id;
++        scheduler.m_eventFlags.emplace(id, std::move(flag));
++    }
++    loadPodMap(in, scheduler.m_alarms);
++    loadPodMap(in, scheduler.m_intcHandlers);
++    loadPodMap(in, scheduler.m_dmacHandlers);
++    for (int *field : {&scheduler.m_nextThreadId, &scheduler.m_nextInvocationThreadId, &scheduler.m_nextSemaphoreId,
++                       &scheduler.m_nextEventFlagId, &scheduler.m_nextAlarmId, &scheduler.m_nextIntcHandlerId,
++                       &scheduler.m_nextDmacHandlerId, &scheduler.m_intcHeadOrder, &scheduler.m_intcTailOrder,
++                       &scheduler.m_dmacHeadOrder, &scheduler.m_dmacTailOrder, &scheduler.m_mainThreadId,
++                       &scheduler.m_currentThreadId})
++        in.pod(*field);
++    in.pod(scheduler.m_enabledIntcMask); in.pod(scheduler.m_enabledDmacMask);
++    in.pod(scheduler.m_rescheduleRequested); in.pod(scheduler.m_timeSliceExpired); in.pod(scheduler.m_insideInterrupt);
++    in.pod(scheduler.m_pendingEeTimerInterrupts); in.pod(scheduler.m_eeCycle); in.pod(scheduler.m_iopPendingEeCycles);
++    in.pod(scheduler.m_cop0CountOffset); in.pod(scheduler.m_sliceEndCycle); in.pod(scheduler.m_controlTransferSerial);
++    {
++        std::lock_guard lock(scheduler.m_eventMutex);
++        scheduler.m_events.clear();
++        for (size_t n = in.count(sizeof(EeEvent)); n; --n)
++            scheduler.m_events.push_back(in.pod<EeEvent>());
++    }
++    using Clock = std::chrono::steady_clock;
++    const auto now = Clock::now();
++    scheduler.m_deadlines.resize(in.count(16u));
++    for (auto &scheduled : scheduler.m_deadlines)
++    {
++        in.pod(scheduled.deadlineCycle);
++        const auto pacing = in.pod<uint8_t>();
++        const auto remaining = std::chrono::nanoseconds(in.pod<int64_t>());
++        scheduled.hostDeadline = pacing == 0u ? Clock::time_point{} :
++                                 pacing == 1u ? Clock::time_point::max() :
++                                 now + std::chrono::duration_cast<Clock::duration>(remaining);
++        in.pod(scheduled.event); in.pod(scheduled.sequence);
++    }
++    scheduler.m_pendingInvocations.clear();
++    for (size_t n = in.count(64u); n; --n)
++        scheduler.m_pendingInvocations.push_back(loadInvocation(in));
++    in.pod(scheduler.m_eventSequence); in.pod(scheduler.m_invocationSequence); in.pod(scheduler.m_vsyncTick);
++    in.pod(scheduler.m_vsyncFlagAddress); in.pod(scheduler.m_vsyncTickAddress); in.pod(scheduler.m_gsVSyncCallback);
++    in.pod(scheduler.m_gsVSyncCallbackGp); in.pod(scheduler.m_gsVSyncCallbackSp);
++    scheduler.m_invocationStackTops.clear();
++    for (size_t n = in.count(12u); n; --n)
++    {
++        const auto key = in.pod<uint64_t>();
++        scheduler.m_invocationStackTops[key] = in.pod<uint32_t>();
++    }
++    scheduler.m_nextDeadlineCycle.store(in.pod<uint64_t>());
++    scheduler.m_snapshotDirty = true;
++    in.end();
++}
++
++namespace ps2_stubs
++{
++    void saveSifState(ps2x::state::Writer &out);
++    void loadSifState(ps2x::state::Reader &in);
++}
++
++namespace
++{
++    // EE kernel HLE globals the game set up through syscalls: RPC binding tables, SIF modules, TLS, OSD.
++    void saveHle(Writer &out)
++    {
++        out.begin(tag("EHLE"));
++        ps2_stubs::saveSifState(out);
++        {
++            std::lock_guard lock(g_rpc_mutex);
++            const auto servers = sortedKeys(g_rpc_servers);
++            out.each(servers, [&](uint32_t key) { out.pod(key); out.pod(g_rpc_servers.at(key).sid); out.pod(g_rpc_servers.at(key).sd_ptr); });
++            const auto clients = sortedKeys(g_rpc_clients);
++            out.each(clients, [&](uint32_t key) {
++                const auto &client = g_rpc_clients.at(key);
++                out.pod(key); out.pod(client.busy); out.pod(client.last_rpc); out.pod(client.sid);
++            });
++            out.pod(g_rpc_initialized); out.pod(g_rpc_next_id); out.pod(g_rpc_packet_index);
++            out.pod(g_rpc_server_index); out.pod(g_rpc_active_queue);
++        }
++        {
++            std::lock_guard lock(g_bootmode_mutex);
++            out.pod(g_bootmode_initialized); out.pod(g_bootmode_pool_offset);
++            const auto keys = sortedKeys(g_bootmode_addresses);
++            out.each(keys, [&](uint8_t key) { out.pod(key); out.pod(g_bootmode_addresses.at(key)); });
++        }
++        {
++            std::lock_guard lock(g_tls_mutex);
++            out.pod(g_tls_index);
++        }
++        {
++            std::lock_guard lock(g_osd_mutex);
++            out.pod(g_osd_config_initialized); out.pod(g_osd_config_raw); out.pod(g_osd_config2_raw);
++        }
++        {
++            std::lock_guard lock(g_sif_module_mutex);
++            const auto ids = sortedKeys(g_sif_modules_by_id);
++            out.each(ids, [&](int32_t id) {
++                const auto &module = g_sif_modules_by_id.at(id);
++                out.pod(module.id); out.str(module.path); out.str(module.pathKey); out.pod(module.refCount); out.pod(module.loaded);
++            });
++            out.pod(g_next_sif_module_id);
++        }
++        out.end();
++    }
++
++    void loadHle(Reader &in)
++    {
++        in.begin(tag("EHLE"));
++        ps2_stubs::loadSifState(in);
++        {
++            std::lock_guard lock(g_rpc_mutex);
++            g_rpc_servers.clear();
++            for (size_t n = in.count(12u); n; --n)
++            {
++                const auto key = in.pod<uint32_t>();
++                auto &server = g_rpc_servers[key];
++                in.pod(server.sid); in.pod(server.sd_ptr);
++            }
++            g_rpc_clients.clear();
++            for (size_t n = in.count(13u); n; --n)
++            {
++                const auto key = in.pod<uint32_t>();
++                auto &client = g_rpc_clients[key];
++                in.pod(client.busy); in.pod(client.last_rpc); in.pod(client.sid);
++            }
++            in.pod(g_rpc_initialized); in.pod(g_rpc_next_id); in.pod(g_rpc_packet_index);
++            in.pod(g_rpc_server_index); in.pod(g_rpc_active_queue);
++        }
++        {
++            std::lock_guard lock(g_bootmode_mutex);
++            in.pod(g_bootmode_initialized); in.pod(g_bootmode_pool_offset);
++            g_bootmode_addresses.clear();
++            for (size_t n = in.count(5u); n; --n)
++            {
++                const auto key = in.pod<uint8_t>();
++                g_bootmode_addresses[key] = in.pod<uint32_t>();
++            }
++        }
++        {
++            std::lock_guard lock(g_tls_mutex);
++            in.pod(g_tls_index);
++        }
++        {
++            std::lock_guard lock(g_osd_mutex);
++            in.pod(g_osd_config_initialized); in.pod(g_osd_config_raw); in.pod(g_osd_config2_raw);
++        }
++        {
++            std::lock_guard lock(g_sif_module_mutex);
++            g_sif_modules_by_id.clear();
++            g_sif_module_id_by_path.clear();
++            for (size_t n = in.count(30u); n; --n)
++            {
++                SifModuleRecord module;
++                in.pod(module.id); module.path = in.str(); module.pathKey = in.str(); in.pod(module.refCount); in.pod(module.loaded);
++                g_sif_module_id_by_path[module.pathKey] = module.id;
++                const int32_t id = module.id;
++                g_sif_modules_by_id.emplace(id, std::move(module));
++            }
++            in.pod(g_next_sif_module_id);
++        }
++        in.end();
++    }
++}
++
++void Ps2StateAccess::save(PS2Runtime &runtime, Writer &out)
++{
++    saveMemory(runtime.m_memory, out);
++    saveRuntime(runtime, out);
++    saveScheduler(*runtime.m_eeScheduler, out);
++    saveHle(out);
++    out.begin(tag("IOP_"));
++    runtime.m_iopSubsystem->saveState(out);
++    runtime.m_iopHost->saveState(out);
++    out.end();
++    out.pod<uint64_t>(ps2x::state::hostComponents().size());
++    for (const auto &component : ps2x::state::hostComponents())
++    {
++        out.begin(component.tag);
++        component.save(out);
++        out.end();
++    }
++}
++
++void Ps2StateAccess::load(PS2Runtime &runtime, Reader &in)
++{
++    loadMemory(runtime.m_memory, in);
++    loadRuntime(runtime, in);
++    loadScheduler(*runtime.m_eeScheduler, in);
++    loadHle(in);
++    in.begin(tag("IOP_"));
++    runtime.m_iopSubsystem->loadState(in);
++    runtime.m_iopHost->loadState(in);
++    in.end();
++    if (in.count(1u) != ps2x::state::hostComponents().size())
++        throw std::runtime_error("savestate: host component set differs");
++    for (const auto &component : ps2x::state::hostComponents())
++    {
++        in.begin(component.tag);
++        component.load(in);
++        in.end();
++    }
++}
++
++void ps2RequestStateSave(const std::filesystem::path &file)
++{
++    std::lock_guard lock(g_requestMutex);
++    g_savePath = file;
++    g_pending.store(true, std::memory_order_release);
++}
++
++void ps2RequestStateLoad(const std::filesystem::path &file)
++{
++    std::lock_guard lock(g_requestMutex);
++    g_loadPath = file;
++    g_pending.store(true, std::memory_order_release);
++}
++
++void ps2SetStateIdentity(std::string identity)
++{
++    std::lock_guard lock(g_requestMutex);
++    g_identity = std::move(identity);
++}
++
++bool ps2ServiceStateRequests(PS2Runtime &runtime)
++{
++    if (!g_pending.load(std::memory_order_acquire))
++        return false;
++    std::filesystem::path savePath, loadPath;
++    std::string identity;
++    {
++        std::lock_guard lock(g_requestMutex);
++        savePath = g_savePath;
++        loadPath = g_loadPath;
++        identity = g_identity;
++    }
++    std::string why;
++    if (!Ps2StateAccess::safePoint(runtime, why))
++    {
++        static auto lastReport = std::chrono::steady_clock::time_point{};
++        const auto now = std::chrono::steady_clock::now();
++        if (now - lastReport > std::chrono::seconds(2))
++        {
++            std::cerr << "[state] waiting for a safe point: " << why << std::endl;
++            lastReport = now;
++        }
++        return false;
++    }
++    {
++        std::lock_guard lock(g_requestMutex);
++        g_savePath.clear();
++        g_loadPath.clear();
++        g_pending.store(false, std::memory_order_release);
++    }
++    if (!savePath.empty())
++    {
++        try
++        {
++            const auto started = std::chrono::steady_clock::now();
++            Writer out;
++            out.bytes(kMagic, sizeof(kMagic));
++            out.pod(kVersion);
++            out.str(identity);
++            Ps2StateAccess::save(runtime, out);
++            writeFileAtomically(savePath, out.data());
++            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
++            std::cerr << "[state] saved " << savePath.string() << " (" << out.data().size() / 1024u << " KiB, " << ms << " ms)" << std::endl;
++        }
++        catch (const std::exception &error)
++        {
++            std::cerr << "[state] save failed: " << error.what() << std::endl;
++        }
++    }
++    if (loadPath.empty())
++        return false;
++    std::vector<uint8_t> data;
++    size_t headerSize = 0;
++    try
++    {
++        data = readFile(loadPath);
++        Reader header(data.data(), data.size());
++        char magic[8];
++        header.bytes(magic, sizeof(magic));
++        if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 || header.pod<uint32_t>() != kVersion)
++            throw std::runtime_error("format not supported");
++        if (header.str() != identity)
++            throw std::runtime_error("state belongs to another game or generated-code build");
++        headerSize = sizeof(kMagic) + sizeof(uint32_t) + sizeof(uint64_t) + identity.size();
++    }
++    catch (const std::exception &error)
++    {
++        std::cerr << "[state] cannot load " << loadPath.string() << ": " << error.what() << std::endl;
++        return false;
++    }
++    Reader in(data.data() + headerSize, data.size() - headerSize);
++    // Keep the current console: a load that fails half-way restores it instead of leaving a mixed state.
++    Writer backup;
++    Ps2StateAccess::save(runtime, backup);
++    try
++    {
++        Ps2StateAccess::load(runtime, in);
++        if (!in.atEnd())
++            throw std::runtime_error("trailing data");
++    }
++    catch (const std::exception &error)
++    {
++        std::cerr << "[state] load failed (" << error.what() << "); keeping the running console" << std::endl;
++        Reader restore(backup.data().data(), backup.data().size());
++        Ps2StateAccess::load(runtime, restore);
++        return true;
++    }
++    std::cerr << "[state] loaded " << loadPath.string() << std::endl;
++    return true;
++}
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index a60f3d5..31371ef 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -51,6 +51,11 @@ struct PS2Memory::TransferState
+ 
+ inline constexpr uint32_t kCdvdRpcWaitType = 0x43445644u;
+ 
++// Savestates: apply lazily accumulated EE timer/IPU cycles and report the pending checkpoint flags;
++// restore them after a load and drop every cached MMIO slot pointer.
++uint8_t ps2MemoryCaptureLazyState(PS2Memory &memory) noexcept;
++void ps2MemoryRestoreLazyState(PS2Memory &memory, uint8_t flags) noexcept;
++
+ // Both dispatch policies are suppressed while the IOP owns an unfinished API call.
+ inline bool ps2IopApiRpcPending(const ps2x::iop::RpcResult& result) {
+     return result.handled && !result.signalCompletion && !result.signalNowaitCompletion &&

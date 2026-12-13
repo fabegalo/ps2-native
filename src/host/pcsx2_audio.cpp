@@ -1,5 +1,6 @@
 #include "pcsx2_audio.h"
 #include "kzspu2.h"
+#include "ps2x/iop/state_io.h"
 #include <SDL3/SDL.h>
 #include <string>
 #include <algorithm>
@@ -12,6 +13,12 @@ namespace {
 // Audio-clock pacing: the SPU2 waits while this much PCM (~43 ms at 48 kHz) is queued.
 constexpr uint32_t kTargetFrames = 2048;
 std::atomic<bool> deviceActive{false};
+PCSX2Audio* stateDevice = nullptr; // the active device, for the savestate component
+
+PCSX2Audio& requireStateDevice() {
+    if (!stateDevice) throw std::runtime_error("SPU2 savestate without an active SPU2 device");
+    return *stateDevice;
+}
 }
 
 PCSX2Audio::PCSX2Audio() {
@@ -53,6 +60,10 @@ PCSX2Audio::PCSX2Audio() {
         throw std::runtime_error("Could not open SPU2 PCM output: " + error);
     }
     ownership.committed = true;
+    stateDevice = this;
+    ps2x::state::registerHostComponent(ps2x::state::tag("SPU2"),
+        [](ps2x::state::Writer& out) { requireStateDevice().saveState(out); },
+        [](ps2x::state::Reader& in) { requireStateDevice().loadState(in); });
 }
 void PCSX2Audio::initializeSpu2() {
     KzSpu2Config config;
@@ -104,6 +115,7 @@ PCSX2Audio::~PCSX2Audio() {
               << " underrun=" << underrunFrames_.load() << " dma=" << status.dmaCount[0] << ',' << status.dmaCount[1]
               << " peak=" << status.peak[0] << ',' << status.peak[1] << '\n';
     kzspu2Shutdown();
+    stateDevice = nullptr;
     deviceActive = false;
 }
 void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
@@ -116,6 +128,8 @@ void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
         initializeSpu2(); // Also resets the monotonic clock and both ring positions for an IOP reboot.
         kzspu2Reset(cycle);
         kzspu2SetIopRam(ram, size);
+        iopRam_ = ram;
+        iopRamSize_ = size;
         events_ = 0;
         underrunFrames_ = 0;
         outputFailure_ = OutputFailure::None;
@@ -186,3 +200,8 @@ void PCSX2Audio::advance(uint64_t c) {
 }
 uint64_t PCSX2Audio::nextEvent() { return kzspu2NextEventCycle(); }
 uint32_t PCSX2Audio::takeEvents() { const auto e = events_; events_ = 0; return e; }
+#ifdef PS2N_NO_SPU2_STATE
+// pcsx2_audio_state.cpp needs kzspu2's compile flags, which this toolchain only has in kzspu2's own clang-cl build.
+void PCSX2Audio::saveState(ps2x::state::Writer&) { throw std::runtime_error("SPU2 savestates are not built for this toolchain"); }
+void PCSX2Audio::loadState(ps2x::state::Reader&) { throw std::runtime_error("SPU2 savestates are not built for this toolchain"); }
+#endif

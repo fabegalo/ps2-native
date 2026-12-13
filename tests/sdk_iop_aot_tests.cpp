@@ -3,6 +3,7 @@
 #include "emulator/core/iop_memory.h"
 #include "emulator/services/iop_aot_registry.h"
 #include "emulator/services/iop_aot_frame.h"
+#include "ps2x/iop/state_io.h"
 
 using namespace iop_test;
 using namespace ps2x::iop::detail;
@@ -190,6 +191,68 @@ int main() {
                 oversizedIop.debugSnapshot().emulatorLoadedModules == 0 &&
                 oversizedIop.allocateMemory(16) == IopMemory::HeapBase,
                 "Oversized module arguments consumed memory or published a module");
+        {
+            // Savestate: a fresh console with other modules takes over AOT code, a thread blocked on a
+            // semaphore, an RPC server and their memory, and continues exactly like the one that saved.
+            constexpr uint32_t sid = 0x5a7e0001u;
+            Host savedHost;
+            IopSubsystem saved(savedHost);
+            rpcServer(sid, 0x12345678u).install(savedHost);
+            require(saved.loadModuleBuffer(0x1000).startResult == 0, "Savestate RPC fixture did not start");
+            image.install(savedHost);
+            const auto callsBefore = nativeCalls;
+            require(saved.loadModuleBuffer(0x1000).startResult == 0 && nativeCalls == callsBefore + 3,
+                    "Savestate AOT fixture did not run natively");
+            const uint32_t aotBase = bases.back();
+            const uint32_t intoAot[] = {0x08000000u | (aotBase >> 2), 0u}; // server function: j aotBase; nop
+            require(saved.writeMemory(0x10300u, intoAot, sizeof(intoAot)), "Cannot route the RPC server into AOT code");
+            Irx threads(0x30000);
+            threads.words(0x00, {0x27bdffe0, 0xafbf001c, 0x3c040003, 0x34840200, 0x0c00c01d, 0, // CreateSema(0x30200)
+                                 0x3c080003, 0xad0202f0, 0x3c040003, 0x34840220, 0x0c00c029, 0, // CreateThread(0x30220)
+                                 0x00402025, 0x0c00c02b, 0x00002825,                            // StartThread(id, 0)
+                                 0x8fbf001c, 0x00001025, 0x03e00008, 0x27bd0020});
+            threads.words(0x60, {0x41e00000, 0, 0x101, 0x65736874, 0x0070616d, // thsemap: CreateSema, WaitSema
+                                 0x03e00008, 0x24000004, 0x03e00008, 0x24000008, 0, 0});
+            threads.words(0x90, {0x41e00000, 0, 0x101, 0x61626874, 0x00006573, // thbase: CreateThread, StartThread
+                                 0x03e00008, 0x24000004, 0x03e00008, 0x24000006, 0, 0});
+            threads.words(0x100, {0x3c080003, 0x8d0402f0, 0x0c00c01f, 0, 0x0800c040, 0}); // for (;;) WaitSema(id)
+            threads.words(0x200, {0, 0, 0, 1});                                         // semaphore: count 0, max 1
+            threads.words(0x220, {0x02000000, 0, 0x30100, 0x800, 0x20});                  // thread at priority 0x20
+            threads.install(savedHost);
+            require(saved.loadModuleBuffer(0x1000).startResult == 0, "Savestate thread fixture did not start");
+            saved.runEeCycles(80000);
+            const auto before = saved.debugSnapshot();
+            require(before.emulatorLoadedModules == 3 && before.emulatorThreads == 1 && before.emulatorRpcServers == 1,
+                    "Savestate fixture did not build its IOP state");
+
+            ps2x::state::Writer first;
+            saved.saveState(first);
+            Host freshHost;
+            IopSubsystem fresh(freshHost);
+            require(fresh.loadModule("rom0:HEAPLIB").moduleId > 0, "Fresh console could not load a different module");
+            ps2x::state::Reader reader(first.data().data(), first.data().size());
+            fresh.loadState(reader);
+            require(reader.atEnd(), "IOP savestate load left unread data");
+            ps2x::state::Writer second;
+            fresh.saveState(second);
+            require(first.data() == second.data(), "IOP savestate did not round-trip byte for byte");
+
+            const auto after = fresh.debugSnapshot();
+            uint32_t semaphore = 0;
+            require(after.emulatorCycles == before.emulatorCycles && after.emulatorLoadedModules == 3 &&
+                    after.emulatorThreads == 1 && fresh.canBindRpc(sid) &&
+                    fresh.readMemory(0x302f0u, &semaphore, sizeof(semaphore)) && semaphore == 1u,
+                    "Restored IOP lost modules, threads, servers or memory");
+            ps2x::state::Writer continuedSaved, continuedFresh;
+            saved.runEeCycles(40000);
+            fresh.runEeCycles(40000);
+            saved.saveState(continuedSaved);
+            fresh.saveState(continuedFresh);
+            require(continuedSaved.data() == continuedFresh.data(), "Restored IOP diverged from the console that saved");
+            const auto rebound = nativeCalls;
+            require(fresh.handleRpc(request(sid, 1)).handled && nativeCalls == rebound + 3 && bases.back() == aotBase,
+                    "Restored IOP did not rebind AOT code at its saved base");
+        }
         std::cout << "PASS IOP AOT content identity, relocation, loader, consoles, reset, unload, invalidation and startup stack\n";
         return 0;
     } catch (const std::exception& error) {

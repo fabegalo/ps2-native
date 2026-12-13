@@ -10,6 +10,7 @@
 
 #include "vu_pcsx2/pcsx2_vu1_bridge.h"
 #include "runtime/ps2_vu1.h"
+#include "ps2x/iop/state_io.h"
 
 #include "Common.h"
 #include "Config.h"
@@ -427,6 +428,49 @@ namespace
     }
 }
 
+namespace
+{
+    // Savestate: microVU owns the VU1 register file (and the VU0/VU1 status in VU0's VPU_STAT/FBRST) between
+    // calls; VU0's registers travel with the EE context. Programs and code caches are rebuilt: the runtime
+    // bumps its VU code generations on load, so the next call copies micro memory and clears the cache.
+    // A save waits until VU1 is not mid-program, since the pipeline state of an unfinished block is not stored.
+    void saveMicroVu(ps2x::state::Writer &out)
+    {
+        const std::lock_guard lock(s_executionMutex);
+        for (const VURegs &vu : vuRegs)
+        {
+            VURegs copy = vu;
+            copy.Mem = copy.Micro = nullptr;
+            out.bytes(&copy, sizeof(copy));
+        }
+    }
+
+    void loadMicroVu(ps2x::state::Reader &in)
+    {
+        const std::lock_guard lock(s_executionMutex);
+        for (VURegs &vu : vuRegs)
+        {
+            u8 *const mem = vu.Mem;
+            u8 *const micro = vu.Micro;
+            const uint idx = vu.idx;
+            in.bytes(&vu, sizeof(vu));
+            vu.Mem = mem;
+            vu.Micro = micro;
+            vu.idx = idx;
+        }
+        mVU0clearlpStateJIT();
+    }
+
+    bool microVuIdle(std::string &why)
+    {
+        const std::lock_guard lock(s_executionMutex);
+        if ((vuRegs[0].VI[REG_VPU_STAT].UL & 0x100u) == 0u)
+            return true;
+        why = "VU1 microprogram still running";
+        return false;
+    }
+}
+
 uint32_t ps2n_microvu_entry(unsigned unit)
 {
     const std::lock_guard lock(s_executionMutex);
@@ -486,5 +530,7 @@ bool ps2n_microvu_install()
         pcsx2vu1::setRunner(&run);
         std::fprintf(stderr, "[microVU] VU1 runs on PCSX2 microVU\n");
     }
+    ps2x::state::registerHostComponent(ps2x::state::tag("MVU_"), &saveMicroVu, &loadMicroVu);
+    ps2x::state::registerHostSafePoint(&microVuIdle);
     return true;
 }

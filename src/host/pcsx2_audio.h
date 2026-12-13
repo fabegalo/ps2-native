@@ -6,6 +6,7 @@
 #include <mutex>
 
 struct SDL_AudioStream;
+namespace ps2x::state { class Writer; class Reader; }
 
 // One device instance belongs to one supervised console session.
 class PCSX2Audio final : public ps2x::iop::IopSpu2Backend {
@@ -23,6 +24,9 @@ public:
     void advance(uint64_t) override;
     uint64_t nextEvent() override;
     uint32_t takeEvents() override;
+    // Savestate (registered as host component "SPU2"); EE thread only, like every other SPU2 call.
+    void saveState(ps2x::state::Writer&);
+    void loadState(ps2x::state::Reader&);
 private:
     enum class OutputFailure { None, Submission, Stalled };
     void failOutput(OutputFailure) noexcept;
@@ -36,6 +40,8 @@ private:
     SDL_AudioStream* stream_ = nullptr;
     std::atomic<uint64_t> underrunFrames_{0};
     uint32_t events_ = 0;
+    uint8_t* iopRam_ = nullptr; // from reset(); the base of the SPU2 DMA pointers
+    uint32_t iopRamSize_ = 0;
     bool trace_ = false;
     uint64_t nextTrace_ = 36864000;
     uint64_t lastAdvance_ = 0, maxAdvance_ = 0;

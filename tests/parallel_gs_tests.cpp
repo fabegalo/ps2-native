@@ -11,6 +11,7 @@
 #include "parallel_gs.h"
 #include "pcsx2_gs_dump.h"
 #include "runtime/ps2_memory.h"
+#include "ps2x/iop/state_io.h"
 #include <algorithm>
 #include <array>
 #include <cfenv>
@@ -280,6 +281,144 @@ static void enhancedScene(const std::filesystem::path& cache) {
         require(hud == 256 && changed > 0, "Missing scene effect or HUD fixture");
         if (!std::strcmp(option, "PS2N_GS_TEXTURES")) require(changed == 64, "HD sprite coverage mismatch");
     }
+}
+
+// The registered GSHW savestate component restores VRAM, registers, the CLUT, a half-read FIFO and an unfinished
+// image upload over a reset device that has drawn, uploaded and loaded another palette since.
+static void savestateRoundTrip(const std::filesystem::path& cache) {
+    using namespace ParallelGS;
+    constexpr uint32_t vramSize = 4 * 1024 * 1024, palette = 0x100, otherPalette = 0x120, texture = 0x140,
+        uploadBlock = 0x180, paletteColor = 0x80224466u, otherColor = 0x80ffffffu;
+    GSRegisters registers{};
+    auto backend = ps2n_parallel_gs(registers, false, cache);
+    std::vector<uint8_t> vram(vramSize);
+    GSMem::WriteCT32(vram.data(), palette, 1, 1, 0, paletteColor);
+    GSMem::WriteCT32(vram.data(), otherPalette, 1, 1, 0, otherColor);
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x) GSMem::WriteP8(vram.data(), texture, 2, x, y, 1);
+    backend->Initialize(vram.data(), vramSize);
+    auto& commands = dynamic_cast<GSCommandBackend&>(*backend);
+    auto write = [&](RegisterAddr address, auto bits) {
+        commands.writeGsRegister(static_cast<uint8_t>(address), Reg64<decltype(bits)>(bits).bits);
+    };
+    auto setup = [&](uint32_t cbp) {
+        FRAMEBits frame{};
+        frame.FBW = 1;
+        frame.PSM = PSMCT32;
+        write(RegisterAddr::FRAME_1, frame);
+        ZBUFBits depth{};
+        depth.ZMSK = 1;
+        write(RegisterAddr::ZBUF_1, depth);
+        SCISSORBits scissor{};
+        scissor.SCAX1 = scissor.SCAY1 = 63;
+        write(RegisterAddr::SCISSOR_1, scissor);
+        write(RegisterAddr::XYOFFSET_1, XYOFFSETBits{});
+        TESTBits test{};
+        test.ZTE = 1;
+        test.ZTST = 1;
+        write(RegisterAddr::TEST_1, test);
+        PRMODECONTBits control{};
+        control.AC = 1;
+        write(RegisterAddr::PRMODECONT, control);
+        TEX0Bits tex{};
+        tex.TBP0 = texture;
+        tex.TBW = 2;
+        tex.PSM = PSMT8;
+        tex.TW = tex.TH = 3;
+        tex.TCC = 1;
+        tex.TFX = 1; // DECAL
+        tex.CBP = cbp;
+        tex.CPSM = PSMCT32;
+        tex.CLD = TEX0Bits::CLD_LOAD;
+        write(RegisterAddr::TEX0_1, tex);
+        write(RegisterAddr::TEX1_1, TEX1Bits{});
+        PRIMBits prim{};
+        prim.PRIM = static_cast<uint32_t>(PRIMType::Sprite);
+        prim.TME = prim.FST = 1;
+        write(RegisterAddr::PRIM, prim);
+        RGBAQBits color{};
+        color.Q = 1.0f;
+        write(RegisterAddr::RGBAQ, color);
+    };
+    auto sprite = [&](unsigned x, unsigned y) {
+        UVBits uv{};
+        write(RegisterAddr::UV, uv);
+        XYZBits position{};
+        position.X = x * 16; position.Y = y * 16;
+        write(RegisterAddr::XYZ2, position);
+        uv.U = uv.V = 8 * 16;
+        write(RegisterAddr::UV, uv);
+        position.X = (x + 8) * 16; position.Y = (y + 8) * 16;
+        write(RegisterAddr::XYZ2, position);
+    };
+    // The frontend's order: registers reach the device, then TRXDIR starts the decoded transfer.
+    auto transfer = [&](uint32_t dbp, uint32_t width, uint32_t height, uint32_t direction) {
+        commands.writeGsRegister(GS_REG_BITBLTBUF, (1ull << 16) | (uint64_t(dbp) << 32) | (1ull << 48));
+        commands.writeGsRegister(GS_REG_TRXPOS, 0);
+        commands.writeGsRegister(GS_REG_TRXREG, width | (uint64_t(height) << 32));
+        commands.writeGsRegister(GS_REG_TRXDIR, direction);
+        GSTransferCommand command{};
+        command.bitbltbuf.sbw = command.bitbltbuf.dbw = 1;
+        command.bitbltbuf.dbp = dbp;
+        command.trxreg.rrw = static_cast<uint16_t>(width);
+        command.trxreg.rrh = static_cast<uint16_t>(height);
+        command.direction = direction;
+        backend->BeginTransfer(command);
+    };
+    auto hwreg = [&](uint64_t word) {
+        commands.writeGsRegister(GS_REG_HWREG, word);
+        backend->UploadImage(reinterpret_cast<const uint8_t*>(&word), sizeof word);
+    };
+    const auto& components = ps2x::state::hostComponents();
+    const auto component = std::find_if(components.begin(), components.end(),
+        [](const auto& c) { return c.tag == ps2x::state::tag("GSHW"); });
+    require(component != components.end(), "paraLLEl-GS did not register its savestate component");
+    auto save = [&] { ps2x::state::Writer out; component->save(out); return out.data(); };
+    auto load = [&](const std::vector<uint8_t>& state) {
+        ps2x::state::Reader in(state.data(), state.size());
+        component->load(in);
+        require(in.atEnd(), "paraLLEl-GS savestate was not read completely");
+    };
+
+    setup(palette);
+    sprite(0, 0);
+    transfer(0, 4, 1, 1); // FIFO readback of four drawn pixels, half consumed
+    uint32_t fifo[4]{};
+    require(backend->ConsumeLocalToHostBytes(reinterpret_cast<uint8_t*>(fifo), 8) == 8 &&
+            fifo[0] == paletteColor && fifo[1] == paletteColor, "CLUT sprite readback failed");
+    std::vector<uint8_t> readbackVram;
+    backend->SnapshotVram(readbackVram);
+    const auto readbackState = save();
+    const uint32_t upload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    transfer(uploadBlock, 4, 2, 0); // 32 bytes, three of four words sent
+    for (unsigned word = 0; word < 3; ++word) hwreg(upload[2 * word] | (uint64_t(upload[2 * word + 1]) << 32));
+    const auto uploadState = save();
+
+    backend->Reset();
+    setup(otherPalette);
+    sprite(16, 0);
+    require(backend->ReadVram(0, 0, 1, 16, 0) == otherColor, "replacement session did not reload its CLUT");
+    transfer(uploadBlock, 4, 2, 0);
+    for (unsigned word = 0; word < 4; ++word) hwreg(~0ull);
+    transfer(0, 8, 8, 1);
+
+    load(readbackState);
+    std::vector<uint8_t> restored;
+    backend->SnapshotVram(restored);
+    require(restored == readbackVram, "savestate did not restore the 4 MiB VRAM");
+    require(backend->GetTransferSnapshot().localToHostPendingBytes == 8 &&
+            backend->ConsumeLocalToHostBytes(reinterpret_cast<uint8_t*>(fifo + 2), 16) == 8 &&
+            fifo[2] == paletteColor && fifo[3] == paletteColor, "savestate lost the pending FIFO readback");
+    load(uploadState);
+    require(save() == uploadState, "savestate changed on an immediate save after load");
+    hwreg(upload[6] | (uint64_t(upload[7]) << 32));
+    for (unsigned i = 0; i < 8; ++i)
+        require(backend->ReadVram(0, uploadBlock, 1, i % 4, i / 4) == upload[i], "savestate lost the unfinished upload");
+    sprite(0, 8); // restored PRIM/TEX0/frame state and CLUT, no register writes besides UV/XYZ
+    for (unsigned y = 8; y < 16; ++y)
+        for (unsigned x = 0; x < 8; ++x)
+            require(backend->ReadVram(0, 0, 1, x, y) == paletteColor, "savestate lost registers or the CLUT");
+    std::cout << "PASS paraLLEl-GS savestate: VRAM, registers, CLUT, FIFO and unfinished upload" << std::endl;
 }
 
 static void frontendCommands(Vulkan::Device& device) {
@@ -648,6 +787,7 @@ static void frontendCommands(Vulkan::Device& device) {
     }
     require(std::filesystem::file_size(pipelineCache) > corruptSize, "paraLLEl-GS pipeline cache was not saved");
     enhancedScene(pipelineCache);
+    savestateRoundTrip(pipelineCache);
     std::filesystem::remove(pipelineCache);
     device.wait_idle();
     std::cout << "PASS original GIF/packed command boundary, full CPU/GPU VRAM, rejection and queued errors" << std::endl;

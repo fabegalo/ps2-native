@@ -1,13 +1,89 @@
 #include "pcsx2_audio.h"
 #include "kzspu2.h"
 #include "emulator/core/iop_memory.h"
+#include "ps2x/iop/state_io.h"
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
+}
+
+// Savestate: save in the middle of a DMA (pending DMA IRQ, IOP RAM pointer) with a voice inside an ADPCM block,
+// run on, then restore into a reset SPU2 whose ADPCM cache holds other data and require the same state and events.
+static void savestateRoundTrip() {
+    PCSX2Audio audio;
+    ps2x::iop::detail::IopMemory memory;
+    uint64_t cycle = 0;
+    memory.attachSpu2(&audio, &cycle);
+    const ps2x::state::HostComponent* component = nullptr;
+    for (const auto& c : ps2x::state::hostComponents())
+        if (c.tag == ps2x::state::tag("SPU2")) component = &c;
+    require(component, "SPU2 savestate component not registered");
+    const auto save = [&] { ps2x::state::Writer out; component->save(out); return out.data(); };
+    const uint32_t regs = 0xbf900000u;
+    const auto fill = [&](uint32_t address, uint32_t seed) { // 64 ADPCM blocks: header 0 (no end/loop), random nibbles
+        for (uint32_t i = 0; i < 256; ++i)
+            memory.write32(address + i * 4u, (i & 3u) ? seed * (i + 1u) : (seed * (i + 1u)) & 0xffff0000u);
+    };
+    const auto dma = [&](uint32_t source, uint16_t target) { // 256 words from IOP RAM to SPU2 core 0
+        memory.write16(regs + 0x1a8, 0);
+        memory.write16(regs + 0x1aa, target);
+        memory.write32(0x1f8010c0u, source);
+        memory.write32(0x1f8010c4u, 0x00010100u);
+        memory.write32(0x1f8010c8u, 0x01000201u);
+    };
+    const auto run = [&](int samples) {
+        uint32_t events = 0;
+        for (int i = 0; i < samples; ++i) { cycle += 768; events |= memory.advanceSpu2(); }
+        return events;
+    };
+    const auto playVoice = [&](uint32_t seed) { // voice 0 plays 0x6000 at the output rate
+        fill(0x11000u, seed);
+        dma(0x11000u, 0x6000);
+        run(32);
+        require(!(memory.read32(0x1f8010c8u) & 0x01000000u), "Sample upload DMA did not finish");
+        memory.write16(regs + 0x1c0, 0);
+        memory.write16(regs + 0x1c2, 0x6000);
+        memory.write16(regs + 0x004, 0x1000);
+        memory.write16(regs + 0x000, 0x3fff);
+        memory.write16(regs + 0x002, 0x3fff);
+        memory.write16(regs + 0x006, 0x000f);
+        memory.write16(regs + 0x008, 0x1fc0);
+        memory.write16(regs + 0x1a0, 1);
+        run(45); // inside an ADPCM block
+    };
+
+    memory.write16(regs + 0x19a, 0x8000);
+    playVoice(0x9e3779b9u);
+    fill(0x10000u, 0x85ebca6bu);
+    memory.write16(regs + 0x19c, 0);
+    memory.write16(regs + 0x19e, 0x5008); // IRQ inside the first DMA chunk: raised when the transfer ends
+    memory.write16(regs + 0x19a, 0x8040);
+    dma(0x10000u, 0x5000);
+    require(memory.read32(0x1f8010c8u) & 0x01000000u, "DMA finished before the savestate");
+    const auto saved = save();
+    const uint64_t savedCycle = cycle;
+    require(save() == saved, "Saving changed the SPU2 state");
+    const auto events = run(512);
+    require(events & 1u, "DMA IRQ missing after the savestate point");
+    const auto expected = save();
+
+    memory.reset(cycle); // zeroes IOP RAM and resets the SPU2
+    memory.write16(regs + 0x19a, 0x8000);
+    playVoice(0xc2b2ae35u); // other samples in the same ADPCM cache lines
+    fill(0x10000u, 0x85ebca6bu); // the IOP RAM the pending DMA still reads (restored by the IOP state)
+    ps2x::state::Reader in(saved.data(), saved.size());
+    component->load(in);
+    require(in.atEnd(), "SPU2 savestate not fully read");
+    cycle = savedCycle;
+    require(save() == saved, "SPU2 savestate did not round-trip");
+    require(run(512) == events, "Restored SPU2 raised different events");
+    require(save() == expected, "Restored SPU2 diverged from the original");
+    std::puts("SPU2 savestate round trip passed");
 }
 
 int main() {
@@ -85,6 +161,7 @@ int main() {
             audio.setFailureHandler(nullptr, nullptr);
         }
         std::puts("SDL/SPU2/IOP lifecycle passed (dummy output)");
+        savestateRoundTrip();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

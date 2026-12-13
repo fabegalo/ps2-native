@@ -13,6 +13,7 @@
 #include "runtime/host_devices.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/ee_missing_code.h"
+#include "runtime/ps2_savestate.h"
 #include "runtime/guest_executable_request.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "Kernel/Syscalls/Helpers/State.h"
@@ -545,6 +546,37 @@ int run_game(int argc, char** argv) {
                 if (runtime.hasFunction(address))
                     functions.emplace_back(reinterpret_cast<uintptr_t>(runtime.lookupFunction(address)), address);
             ps2n_hw_watch(runtime.memory().getRDRAM(), static_cast<uint32_t>(std::strtoul(watch, nullptr, 16)), std::move(functions), &runtime);
+        }
+        // Savestates (docs/ARCHITECTURE.md, 13/12/2026): a state belongs to this ELF and its generated code,
+        // so runtime fixes keep old states usable. PS2N_STATE_LOAD restores one at the first safe point;
+        // PS2N_STATE_DIR takes "save NAME" / "load NAME" written to <dir>/request.
+        {
+            std::string identity = elf.filename().string();
+            std::ifstream generation(elf.parent_path().parent_path() / "generation.sha256");
+            std::string format, hash;
+            if (std::getline(generation, format) && std::getline(generation, hash)) identity += "|" + hash;
+            ps2SetStateIdentity(identity);
+        }
+        if (const char* load = std::getenv("PS2N_STATE_LOAD"); load && *load) ps2RequestStateLoad(path(load));
+        std::jthread stateRequests;
+        if (const char* stateDir = std::getenv("PS2N_STATE_DIR"); stateDir && *stateDir) {
+            stateRequests = std::jthread([root = path(stateDir)](std::stop_token stop) {
+                std::filesystem::create_directories(root);
+                const auto request = root / "request";
+                while (!stop.stop_requested()) {
+                    std::error_code ec;
+                    if (std::filesystem::exists(request, ec)) {
+                        std::string operation, name;
+                        { std::ifstream input(request); input >> operation >> name; }
+                        std::filesystem::remove(request, ec);
+                        const bool safeName = !name.empty() && name.find_first_of("/\\:.") == std::string::npos;
+                        if (safeName && operation == "save") ps2RequestStateSave(root / (name + ".ps2state"));
+                        else if (safeName && operation == "load") ps2RequestStateLoad(root / (name + ".ps2state"));
+                        else std::cerr << "[state] ignored request: " << operation << ' ' << name << '\n';
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+            });
         }
         if (browser) runtime.eeScheduler().setExecutableArguments({"rom0:OSDSYS"});
         if (!prepareExec) ps2n_register_ee_modules(runtime.eeScheduler());
