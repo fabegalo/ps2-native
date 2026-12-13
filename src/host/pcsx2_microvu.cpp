@@ -4,7 +4,8 @@
 // PCSX2 state microVU reads (VU registers, VIF1 TOP/ITOP, EmuConfig defaults), the code cache, and a GIF unit whose
 // completed PATH1 packets go to the runtime's PATH1. VU0 imports/exports the EE's registers at each micro call.
 // MTVU and the EE recompiler (VU0 macro mode) are not used: their
-// entry points only stop the process if ever reached.
+// entry points only stop the process if ever reached. VU1 still runs on the runtime's VIF1 thread, so VU0
+// waits for it the way it does under MTVU: only when its code touches VU1 registers (VU_Thread::WaitVU).
 // SPDX-License-Identifier: GPL-3.0+
 #include "pcsx2_microvu.h"
 
@@ -50,6 +51,7 @@ namespace
     alignas(64) u8 s_vu0Mem[0x1000];
     u8 *s_codeBase = nullptr;
     std::mutex s_executionMutex; // Both VUs use PCSX2's global emitter and shared register mapping.
+    thread_local std::unique_lock<std::mutex> *t_vu0Lock = nullptr; // held by a running VU0 program
     uint64_t s_vu0Generation = ~0ull;
     const u8 *s_vu0Source = nullptr;
     const pcsx2vu1::SubmitPath1 *s_submit = nullptr;
@@ -95,6 +97,7 @@ alignas(__pagealignsize) u8 eeHw[Ps2MemSize::Hardware];
 const ProcessorFeatures g_cpu = detectProcessor();
 Gif_Unit gifUnit;
 VU_Thread vu1Thread;
+extern bool g_mVUvu0WaitsForVu1Thread; // patches/pcsx2/0003
 
 // ---- EmuConfig: PCSX2's defaults for everything microVU consults --------------------------------------------------
 static constexpr FPControlRegister kVuFpcr =
@@ -175,7 +178,16 @@ Threading::KernelSemaphore::~KernelSemaphore() {}
 VU_Thread::VU_Thread() {}
 VU_Thread::~VU_Thread() {}
 void VU_Thread::Open() {}
-void VU_Thread::WaitVU() {}
+// microVU0 calls this before it reads or writes VU1 registers. VU1 needs the execution lock to finish,
+// so release it while waiting; the JIT has saved its registers.
+void VU_Thread::WaitVU()
+{
+    if (!t_vu0Lock)
+        return;
+    t_vu0Lock->unlock();
+    pcsx2vu0::waitForVu1();
+    t_vu0Lock->lock();
+}
 void VU_Thread::Get_MTVUChanges() {}
 
 TraceLogsEE::TraceLogsEE() { bitset = 0; }
@@ -281,7 +293,9 @@ namespace
     void runVu0(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
                 uint64_t codeGeneration, uint32_t maxCycles)
     {
-        const std::lock_guard lock(s_executionMutex);
+        std::unique_lock lock(s_executionMutex);
+        t_vu0Lock = &lock;
+        struct Release { ~Release() { t_vu0Lock = nullptr; } } release;
         VURegs &vu = vuRegs[0];
         if (s_vu0Source != microMem || s_vu0Generation != codeGeneration)
         {
@@ -518,6 +532,7 @@ bool ps2n_microvu_install()
     x86Emitter::use_avx = g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX;
     if (useVu0)
     {
+        g_mVUvu0WaitsForVu1Thread = true; // before the first VU0 program compiles
         CpuMicroVU0.Reserve();
         CpuMicroVU0.Reset();
         pcsx2vu0::setRunner(&runVu0, &resetVu0);

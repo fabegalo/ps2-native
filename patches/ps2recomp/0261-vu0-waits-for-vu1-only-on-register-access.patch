@@ -1,0 +1,93 @@
+VU0 microprograms stop waiting for the whole VIF1/VU1 queue: the VU0 JIT waits for the VU1 thread only
+when it reads or writes VU1 registers, as PCSX2 does under MTVU.
+
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index b49606f..318088e 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -634,6 +634,15 @@ namespace ps2vif1worker
+         applyVif1Worker(*worker, memory);
+     }
+ 
++    void waitIdle(PS2Memory &memory)
++    {
++        Vif1Worker *worker = vif1WorkerFor(memory);
++        if (!worker || !worker->busy.load(std::memory_order_acquire))
++            return;
++        std::unique_lock lock(worker->mutex);
++        worker->idleCv.wait(lock, [worker] { return !worker->busy.load(std::memory_order_acquire); });
++    }
++
+     void shutdown(PS2Memory &memory)
+     {
+         try { sync(memory); }
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 70fe96b..67e5a06 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1726,8 +1726,17 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
+         return;
+     }
+ 
+-    // VU0 can address VU1 registers; finish earlier VIF1 work before sharing microVU state.
+-    ps2vif1worker::sync(m_memory);
++    if (pcsx2vu0::hasRunner())
++    {
++        // VU0 can address VU1 registers: the runner waits for earlier VIF1/VU1 work only when it does.
++        static thread_local PS2Memory *vu0Memory = nullptr;
++        vu0Memory = &m_memory;
++        pcsx2vu0::setVu1Waiter([] { ps2vif1worker::waitIdle(*vu0Memory); });
++    }
++    else
++    {
++        ps2vif1worker::sync(m_memory); // the interpreter shares VU1 state without that check
++    }
+     // The native runner only uses architectural state, which the import fully initializes.
+     if (!pcsx2vu0::hasRunner()) m_vu0.reset();
+     ctx->advanceVu0Q(UINT32_MAX);
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 31371ef..d3c7ff1 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -82,6 +82,8 @@ namespace ps2vif1worker
+     bool onWorkerThread();
+     // Waits for the thread, runs the EE work it queued and completes the VIF1 DMA. No-op on the worker.
+     void sync(PS2Memory &memory);
++    // Only waits until the thread has run everything queued; its DMA completes later. Safe mid-VU0 program.
++    void waitIdle(PS2Memory &memory);
+     // After the EE executor joins: drain callbacks and join VIF1 before devices are destroyed.
+     void shutdown(PS2Memory &memory);
+     // Same, only when the thread is already idle. True when it completed a transfer.
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+index 6a1b9d4..e8588f4 100644
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+@@ -387,6 +387,15 @@ namespace pcsx2vu0
+     {
+         Runner s_runner = nullptr;
+         void (*s_resetter)() = nullptr;
++        void (*s_vu1Waiter)() = nullptr;
++    }
++    void setVu1Waiter(void (*waiter)())
++    {
++        s_vu1Waiter = waiter;
++    }
++    void waitForVu1()
++    {
++        if (s_vu1Waiter) s_vu1Waiter();
+     }
+     void setRunner(Runner runner, void (*resetter)())
+     {
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+index 55c4163..e62a6a7 100644
+--- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
++++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+@@ -39,4 +39,8 @@ namespace pcsx2vu0
+     bool hasRunner() noexcept;
+     bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
+              uint64_t codeGeneration, uint32_t maxCycles);
++    // The runner calls waitForVu1 when a VU0 program reads or writes VU1 registers (its 0x4xx window):
++    // VU1 may still be running earlier VIF1 work on its own thread.
++    void setVu1Waiter(void (*waiter)());
++    void waitForVu1();
+ }

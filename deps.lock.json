@@ -3616,6 +3616,25 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "7698a5f9aeac4b5ad372ef57e3c7cd8b4996658f132084b350257bca91f37f89"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0261-vu0-waits-for-vu1-only-on-register-access.patch",
+        "sha256": "7824d8de725dee70f444a8b24e5cda95f1fbc6f5bc23455518864942f957e39a",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "630996472b998f7e04ec8238e12938db86a456cdaec0e60932c21d7c500c3912",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "7698a5f9aeac4b5ad372ef57e3c7cd8b4996658f132084b350257bca91f37f89",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "a396f9fba97036f8addc3e0c845fee649f798d0606d5c1b48208b5d2a08ed721",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp": "293eaa1add868c7940cbe3d5f0645ff283bc1c03ddad021f6d969daaf893c582",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "fc91fc372b3204eea2850759da480eccddb561bf523f23dd90081116a54731ba"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "72018a879c7dbcce93874b184a3420a7f92fde2b34f4b2c1a253422ade0e6724",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "76827fe920a1005c46415b98ece73a079eaa053b072e18224533bb99fb676b49",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "86da7dda07f0eaa4e2770dd5c76159dc9b1ff860347b700eafe84d9f5f64f6ad",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp": "4787055b8bf445270f098462fa5bb6eed33c05dff2f6906c7575d5f926a033b2",
+          "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "22baba6538b1b8e90c6ebf13e7d42c02f4f8569fb64748fee5f668d117733a09"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
@@ -3629,7 +3648,7 @@
       "files": 2818,
       "directory": "external/pcsx2",
       "archive": "out/dependencies/pcsx2.tar.gz",
-      "tree_sha256": "7281718022fb43d14ad5a3a14dd562117cd81f7ce8a41eca1bb3c29dee443478",
+      "tree_sha256": "6ab16c47bbfc46428bad15e45b1175837b4bfa9cbd612b4a4b1a00b4954f443b",
       "patches": [
         {
           "file": "patches/pcsx2/0001-enable-vu-debug-stops.patch",
@@ -3640,6 +3659,11 @@
           "file": "patches/pcsx2/0002-microvu-prefer-complete-program.patch",
           "sha256": "1e4806066ae1c524e8b401ca193e11fa9f527a7d41840acfb77fea7cb59eef37",
           "base_tree_sha256": "7b91eaca5feb82d4b0a0596196d35a9d258c78519d5e90ab0bf964604d811bf2"
+        },
+        {
+          "file": "patches/pcsx2/0003-microvu-vu0-waits-for-vu1-thread.patch",
+          "sha256": "da66cde75cef0c32447031f86ef394f8a30cf029d2f69cd6d5612cafd9f1138e",
+          "base_tree_sha256": "7281718022fb43d14ad5a3a14dd562117cd81f7ce8a41eca1bb3c29dee443478"
         }
       ]
     },
