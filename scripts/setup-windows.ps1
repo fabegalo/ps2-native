@@ -33,8 +33,9 @@ function Get-SetupIssue([string]$Directory, [int]$Minimum, [string]$Target) {
     $errors = [IO.Path]::GetTempFileName()
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = Join-Path $env:SystemRoot 'System32/cmd.exe'
-    # File capture avoids inherited pipe handles keeping detection alive after cmd exits.
-    $start.Arguments = "/d /u /c msvc.cmd $Target >`"%PS2N_SETUP_OUTPUT%`" 2>`"%PS2N_SETUP_ERROR%`""
+    # File capture avoids inherited pipe handles keeping detection alive after cmd exits. The explicit .\ path
+    # still runs where Windows sets NoDefaultCurrentDirectoryInExePath.
+    $start.Arguments = "/d /u /c .\msvc.cmd $Target >`"%PS2N_SETUP_OUTPUT%`" 2>`"%PS2N_SETUP_ERROR%`""
     $start.EnvironmentVariables['PS2N_SETUP_OUTPUT'] = $output
     $start.EnvironmentVariables['PS2N_SETUP_ERROR'] = $errors
     $start.WorkingDirectory = $Directory
