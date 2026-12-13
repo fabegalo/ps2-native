@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index 1ef10fe..cfded83 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -150,7 +150,7 @@
+@@ -150,7 +150,7 @@ namespace ps2x::iop::detail
              bootState = BootState::Inactive;
              bootPriority = 0;
              bootCallbackIndex = bootCallbackArgument = 0;
@@ -9,7 +11,7 @@
              nextModuleId = 1;
              totalCycles = cycle;
              spu2Cycle = cycle;
-@@ -616,6 +616,23 @@
+@@ -616,6 +616,23 @@ namespace ps2x::iop::detail
              return static_cast<uint32_t>(totalInstructions - start);
          }
  
@@ -33,7 +35,7 @@
          uint32_t callFunction(uint32_t address,
                                uint32_t a0,
                                uint32_t a1,
-@@ -623,7 +640,9 @@
+@@ -623,7 +640,9 @@ namespace ps2x::iop::detail
                                uint32_t a3,
                                uint32_t gp,
                                uint32_t budget = kMaxCallInstructions,
@@ -44,7 +46,7 @@
          {
              struct CallDepthGuard
              {
-@@ -640,9 +659,11 @@
+@@ -640,9 +659,11 @@ namespace ps2x::iop::detail
              cpu.gpr[6] = a2;
              cpu.gpr[7] = a3;
              cpu.gpr[28] = gp;
@@ -56,7 +58,7 @@
                  cpu.gpr[29] = stackTop - 32u;
              }
              else if (activeCpu && activeCpu->gpr[29] > kCallStackBase + kStackGuardBytes)
-@@ -657,6 +678,7 @@
+@@ -657,6 +678,7 @@ namespace ps2x::iop::detail
                  cpu.gpr[29] = kCallStackBase - 32u;
              }
              cpu.gpr[31] = kCallReturnSentinel;
@@ -64,7 +66,7 @@
              runCpu(cpu, budget, requireReturn);
              if (requireReturn && cpu.pc != kCallReturnSentinel)
              {
-@@ -1047,6 +1069,18 @@
+@@ -1047,6 +1069,18 @@ namespace ps2x::iop::detail
          ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize, bool deferred = false)
          {
              ModuleLoadResult result{true, -1, -1};
@@ -83,7 +85,7 @@
              const IopImageLoadResult loaded = IopModuleLoader::load(image, memory);
              if (!loaded)
              {
-@@ -1060,11 +1094,7 @@
+@@ -1060,11 +1094,7 @@ namespace ps2x::iop::detail
                  log(LogLevel::Warning, "[IOP] one or more IRX relocations were unsupported");
              imports.forgetDecodedStubs();
  
@@ -95,7 +97,7 @@
              module.base = loaded.base;
              module.size = loaded.size;
              module.entry = loaded.entry;
-@@ -1086,33 +1116,18 @@
+@@ -1086,33 +1116,18 @@ namespace ps2x::iop::detail
                            << " base=0x" << std::hex << loaded.base;
                  log(LogLevel::Info, nativeLog.str());
              }
@@ -135,7 +137,7 @@
              module.resident = startResult == 0u || startResult == 2u;
              result.moduleId = module.id;
              result.startResult = static_cast<int32_t>(startResult);
-@@ -1156,8 +1171,7 @@
+@@ -1156,8 +1171,7 @@ namespace ps2x::iop::detail
              if (!start) return std::nullopt;
              ModuleLoadResult result{true, static_cast<int32_t>(asyncModule), static_cast<int32_t>(*start)};
              modules.at(asyncModule).resident = *start == 0u || *start == 2u;
@@ -145,7 +147,7 @@
              std::ostringstream out;
              out << "[IOP-BOOT] initializer completed id=" << result.moduleId << " start=" << result.startResult;
              log(LogLevel::Info, out.str());
-@@ -1243,7 +1257,7 @@
+@@ -1243,7 +1257,7 @@ namespace ps2x::iop::detail
          uint32_t bootPriority = 0;
          size_t bootCallbackIndex = 0;
          uint32_t bootCallbackArgument = 0;

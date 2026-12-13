@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index aa0a5f4..c8b5975 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -1821,11 +1821,24 @@
+@@ -1821,11 +1821,24 @@ namespace
                         (candidateIndex + 2u < count && isRun(candidateIndex, candidateIndex + 1u, candidateIndex + 2u));
              };
  
@@ -26,7 +28,7 @@
                                             hasConservativeNeighborWithin(index, kClusterDistanceBytes) ||
                                             isPeriodicTableEntry(index);
                      if (clustered)
-@@ -1835,7 +1848,8 @@
+@@ -1835,7 +1848,8 @@ namespace
                      continue;
                  }
  

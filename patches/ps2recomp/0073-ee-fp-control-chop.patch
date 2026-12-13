@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 3a895f5ea2f8373591163c0e995909d98e9458c7..f3dbf725cf7c5ad726b617d7f19a0a4710cf4c8d 100644
+index 04a7cd0..fe07427 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -7,6 +7,7 @@

@@ -1,6 +1,7 @@
 Perf log: count latched frames whose sampled pixels changed (game_fps), so a game that misses frames shows up even while guest vblanks stay at 60.
 
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 08b5753..bb2105b 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -415,6 +415,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint

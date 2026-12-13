@@ -2,6 +2,7 @@ Let GS FINISH order the raster queue without blocking the EE: every host readbac
 the queue, and the synchronous wait cost God of War about 30% of its EE time.
 
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 6b8e61f..da3fc6d 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 @@ -1525,8 +1525,10 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)

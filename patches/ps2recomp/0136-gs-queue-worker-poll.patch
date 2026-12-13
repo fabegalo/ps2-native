@@ -1,6 +1,7 @@
 Poll briefly in the GS worker before sleeping and wake it only when it sleeps, so queued GS packets do not each cost a kernel wake.
 
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index 4aa2955..de5f5e0 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 @@ -1,6 +1,14 @@
@@ -77,6 +78,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
  
  void GSAsyncBackend::drain() const
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+index f14e2f9..1c0c4d1 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
 @@ -1,5 +1,6 @@

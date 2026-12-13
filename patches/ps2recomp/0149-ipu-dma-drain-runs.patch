@@ -1,9 +1,10 @@
 Drain IPU output to fromIPU in page-bounded runs
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 6389f79..e54986a 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2588,10 +2588,9 @@ void PS2Memory::serviceIpuDma()
+@@ -2599,10 +2599,9 @@ void PS2Memory::serviceIpuDma()
      uint32_t &qwc = *slots.fromIpuQwc;
      // fromIPU stays active until the decoder has produced the requested quadwords.
      uint32_t drainedTo = 0u;
@@ -15,7 +16,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          const uint32_t eeAddress = ps2DmacAddressToEe(madr);
          const bool scratch = isScratchpad(eeAddress);
          const uint32_t offset = translateAddress(eeAddress);
-@@ -2599,13 +2598,17 @@ void PS2Memory::serviceIpuDma()
+@@ -2610,13 +2609,17 @@ void PS2Memory::serviceIpuDma()
          const uint32_t limit = scratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
          if (offset + 16u > limit)
              break;

@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index f4c9fa1..59d3d7b 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -481,7 +481,7 @@
+@@ -481,7 +481,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
      }
@@ -10,7 +11,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          outWidth = outHeight = 0;
          return;
-@@ -506,6 +506,11 @@
+@@ -506,6 +506,11 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                     &sourceFbp,
                                                     &usedPreferredDisplaySource))
      {
@@ -22,16 +23,16 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
          Image blank = GenImageColor(tex.width, tex.height, MAGENTA);
          UpdateTexture(tex, blank.data);
          UnloadImage(blank);
-@@ -558,6 +563,12 @@
-             s_lastBlackDisplayFbp = displayFbp;
-             s_lastBlackSourceFbp = sourceFbp;
+@@ -560,6 +565,12 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
          }
-+    }
-+
+     }
+ 
 +    if (s_direct)
 +    {
 +        outWidth = outHeight = 0;
 +        return;
-     }
- 
++    }
++
      PS2_IF_AGRESSIVE_LOGS({
+         static uint32_t s_uploadDebugCount = 0u;
+         if (s_uploadDebugCount < 128u ||

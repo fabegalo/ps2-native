@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index 945fd8396022e7335865918cbf14e5cc13619b2d..901fef1ace4a7a70e95f1cfb255f8f3e0fa3b761 100644
+index 945fd83..901fef1 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -272,6 +272,9 @@ void PS2IopHostAdapter::audioCommand(uint32_t sid,
@@ -13,7 +13,7 @@ index 945fd8396022e7335865918cbf14e5cc13619b2d..901fef1ace4a7a70e95f1cfb255f8f3e
      uint8_t *receivePointer = nullptr;
      if (send.address && !guestRange(send.address, send.size, sendPointer))
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 9f6e3093235b6901a2969015da2a82661300d544..98257148c965e1e5c76abdfc17aa686cbddb6d63 100644
+index 9f6e309..9825714 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -14,6 +14,7 @@

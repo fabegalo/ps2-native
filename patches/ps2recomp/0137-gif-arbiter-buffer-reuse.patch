@@ -1,6 +1,7 @@
 Reuse GIF arbiter packet storage and skip the allocating stable sort when the queue is already in priority order.
 
 diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+index c0507c7..9e01302 100644
 --- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 +++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
 @@ -2,6 +2,25 @@

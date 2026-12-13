@@ -1,9 +1,10 @@
 Resume IPU input DMA under DMAC control and respect the saved chain tag.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 47a8b13..6e9611f 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1888,7 +1888,18 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1897,7 +1897,18 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
          return true;
      }
  
@@ -22,7 +23,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      if (address == 0x10003000u && (value & 1u)) // GIF_CTRL RST
          transferState()->path3.clear();
-@@ -1998,10 +2009,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -2007,10 +2018,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
              const auto disabled = m_ioRegisters.find(0x1000F590u);
              const bool dmacEnabled = ((dctrlIt == m_ioRegisters.end()) || ((dctrlIt->second & 0x1u) != 0u)) &&
                  (disabled == m_ioRegisters.end() || !(disabled->second & 0x10000u));
@@ -41,7 +42,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
              const uint32_t channelBase = address & 0xFFFFFF00;
              const uint32_t madr = ps2DmacAddressToEe(m_ioRegisters[channelBase + 0x10]);
-@@ -2605,7 +2622,6 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
+@@ -2614,7 +2631,6 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
          return false;
  
      // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
@@ -49,7 +50,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      flushLazyIpu(*this);
      m_ipu.inputAvailable();
      return true;
-@@ -2613,6 +2629,8 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
+@@ -2622,6 +2638,8 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
  
  size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
  {
@@ -58,7 +59,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      static constexpr uint32_t kToIpu = 0x1000B400u;
      size_t moved = 0;
      // Same bounds rules as appendDmaSource, without a heap buffer per quadword.
-@@ -2720,6 +2738,11 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+@@ -2729,6 +2747,11 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
          ++moved;
          madr += 16u;
          qwc = (qwc & 0xFFFF0000u) | ((qwc & 0xFFFFu) - 1u);

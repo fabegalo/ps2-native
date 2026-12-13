@@ -1,5 +1,5 @@
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
-index 6029df52ab3f3bbe0185a35553a4140040abc476..3b91d0c9c55ec0984576af0f1ed8290c552f528f 100644
+index 711713a..18ed245 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
 @@ -500,6 +500,7 @@ namespace

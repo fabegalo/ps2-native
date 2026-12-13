@@ -1,7 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index c08b6d9..ca56f5c 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2681,22 +2681,59 @@
+@@ -2697,22 +2697,59 @@ namespace ps2recomp
          // A bounds-checked switch: SLTIU/BEQZ/LUI/SLL/ADDIU/ADDU/LW/JR. The branch delay slot
          // either constructs the table base or (independentDelay) is an unrelated ALU instruction
          // that runs on both paths and writes none of the switch registers.
@@ -65,7 +66,7 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
              if (bound.opcode != OPCODE_SLTIU || !bound.rt || !bound.rs || bound.rt == bound.rs ||
                  !bound.immediate || bound.immediate > 1000u ||
                  guard.opcode != OPCODE_BEQ || guard.rs != bound.rt || guard.rt ||
-@@ -2747,6 +2784,7 @@
+@@ -2763,6 +2800,7 @@ namespace ps2recomp
          const auto enqueueWordTable = [&](uint32_t pc) {
              matchWordTable(pc, false);
              matchWordTable(pc, true);

@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index ebe79f8..cb5fc5d 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
-@@ -54,7 +54,7 @@
+@@ -54,7 +54,7 @@ namespace ps2x::iop
          std::array<uint32_t, 5> arguments{};
      };
  
@@ -9,7 +11,7 @@
      // areas 0-2 sit for this MECHACON generation, and the console model's MECHACON version
      // (region, major, minor, system type); the SDK never supplies or defaults them.
      struct IopMechaconNvm
-@@ -65,6 +65,8 @@
+@@ -65,6 +65,8 @@ namespace ps2x::iop
          std::array<uint8_t, 3> configBlocks{};
          std::array<uint8_t, 4> version{};
          uint16_t modelName = 0, ilinkId = 0, consoleId = 0; // NVM byte offsets (16, 8, 8 bytes)
@@ -18,20 +20,11 @@
      };
  
      class IopHost
---- a/ps2xIOP/src/emulator/core/iop_magicgate.h
-+++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
-@@ -30,7 +30,7 @@
-         unsigned port=0,phase=0;
-         bool authenticated=false;
-     } m_mecha;
--    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; } m_config; // OpenConfig session
-+    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; bool writing=false; } m_config; // OpenConfig session
-     std::array<Card,2> m_cards{};
-     Card& identity(IopHost& host,unsigned port);
- };
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
+index dd3a2ce..f321b1e 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
-@@ -145,8 +145,8 @@
+@@ -145,8 +145,8 @@ bool IopMagicGate::mecha(IopHost& host,uint8_t command,std::span<const uint8_t>
          break;
      }
      // NVM-backed S-commands (PCSX2 CDVD.cpp cdvdReadNVM/cdvdReadConfig, ps2sdk cdvdman).
@@ -42,7 +35,7 @@
          IopMechaconNvm nvm;
          if(!host.mechaconNvm(nvm) || nvm.size<1024)
              throw std::runtime_error("CDVD S-command needs the console's MECHACON NVM, which was not provided");
-@@ -173,16 +173,35 @@
+@@ -173,16 +173,35 @@ bool IopMagicGate::mecha(IopHost& host,uint8_t command,std::span<const uint8_t>
              if(word>=512) {output={0xff};return true;}
              output={0,nvm.bytes[word*2+1],nvm.bytes[word*2]};return true;
          }
@@ -82,3 +75,16 @@
          if(c.index>=c.blocks || c.index>=nvm.configBlocks[c.area])return true;
          const size_t offset=size_t(nvm.configOffset[c.area])+size_t(c.index++)*16u;
          if(offset+16u>nvm.size)throw std::runtime_error("MECHACON NVM configuration area exceeds the NVM image");
+diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.h b/ps2xIOP/src/emulator/core/iop_magicgate.h
+index 7f99172..a688a93 100644
+--- a/ps2xIOP/src/emulator/core/iop_magicgate.h
++++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
+@@ -30,7 +30,7 @@ private:
+         unsigned port=0,phase=0;
+         bool authenticated=false;
+     } m_mecha;
+-    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; } m_config; // OpenConfig session
++    struct Config { bool open=false; unsigned area=0,blocks=0,index=0; bool writing=false; } m_config; // OpenConfig session
+     std::array<Card,2> m_cards{};
+     Card& identity(IopHost& host,unsigned port);
+ };

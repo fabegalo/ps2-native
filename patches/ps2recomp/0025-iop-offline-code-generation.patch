@@ -4,7 +4,7 @@ Fix branch delay exceptions, zero-link JALR and paired unaligned load forwarding
 Instruction semantics derive from the pinned ps2xIOP core (GPL-3.0).
 
 diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
-index fb1835156ec876ab3f4e742ac92cf059af62abe1..b535be64843557cd87185964e547055e3cb7f400 100644
+index fb18351..b535be6 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_aot.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
 @@ -12,6 +12,8 @@ using IopAotInstruction = bool (*)(detail::IopCpuState&, detail::IopMemory&, uin
@@ -17,7 +17,7 @@ index fb1835156ec876ab3f4e742ac92cf059af62abe1..b535be64843557cd87185964e547055e
  struct IopAotModule {
      // Exact original bytes: neither a filename nor a load address identifies code.
 diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-index 511e3a8d56eefe2efd4761e268070b12d5abb2fd..930f2e451aebddabc8bb816b43340495c09b5b48 100644
+index 511e3a8..930f2e4 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
 @@ -82,11 +82,9 @@ namespace ps2x::iop::detail
@@ -64,7 +64,7 @@ index 511e3a8d56eefe2efd4761e268070b12d5abb2fd..930f2e451aebddabc8bb816b43340495
                  raiseException(cpu, 10u, pc, wasDelaySlot);
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_frame.h b/ps2xIOP/src/emulator/services/iop_aot_frame.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3eb943e17815333996716c19d06a64b09611c3d
+index 0000000..e3eb943
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
 @@ -0,0 +1,54 @@
@@ -123,7 +123,7 @@ index 0000000000000000000000000000000000000000..e3eb943e17815333996716c19d06a64b
 +};
 +}
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-index e0bf3e92482facbe0955d3c06be20a6e339f3b95..b9a82734d9385366dcb35d52c827341628ca4287 100644
+index e0bf3e9..b9a8273 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 @@ -52,9 +52,13 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
@@ -143,7 +143,7 @@ index e0bf3e92482facbe0955d3c06be20a6e339f3b95..b9a82734d9385366dcb35d52c8273416
          entries.emplace(address, BoundEntry{base, memory.read32(address), e.execute});
 diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1805247dbfa9bca22ec92b4c9c2a44b2665cc3a
+index 0000000..f180524
 --- /dev/null
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -0,0 +1,170 @@

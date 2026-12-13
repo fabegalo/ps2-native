@@ -1,6 +1,7 @@
 Write EE unity groups directly and look up Python once per directory
 
 diff --git a/ps2xIOP/cmake/PS2IOPAot.cmake b/ps2xIOP/cmake/PS2IOPAot.cmake
+index 7a9428d..e5ff5f3 100644
 --- a/ps2xIOP/cmake/PS2IOPAot.cmake
 +++ b/ps2xIOP/cmake/PS2IOPAot.cmake
 @@ -1,7 +1,10 @@
@@ -27,6 +28,7 @@ diff --git a/ps2xIOP/cmake/PS2IOPAot.cmake b/ps2xIOP/cmake/PS2IOPAot.cmake
      set(_output "${cache_root}/${_identity}")
      set(_sources "${_output}/module.cpp")
 diff --git a/ps2xRuntime/cmake/PS2EEAot.cmake b/ps2xRuntime/cmake/PS2EEAot.cmake
+index 49edbbc..1c75e89 100644
 --- a/ps2xRuntime/cmake/PS2EEAot.cmake
 +++ b/ps2xRuntime/cmake/PS2EEAot.cmake
 @@ -1,22 +1,56 @@

@@ -1,4 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+index 91b69e9..9ec6f31 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
 @@ -12,6 +12,7 @@
@@ -9,7 +10,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src
  #ifdef _WIN32
  #ifndef WIN32_LEAN_AND_MEAN
  #define WIN32_LEAN_AND_MEAN
-@@ -371,7 +372,16 @@
+@@ -371,7 +372,16 @@ void publish(const std::filesystem::path& path,std::span<const uint8_t> bytes,bo
      if(!output.write(reinterpret_cast<const char*>(bytes.data()),bytes.size())||!output.flush()) throw Error(-5,"Cannot persist memory-card data");
      output.close(); if(!output) throw Error(-5,"Cannot close memory-card transaction");
  #ifdef _WIN32

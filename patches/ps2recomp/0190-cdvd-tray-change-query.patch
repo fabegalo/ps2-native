@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 6662258..49de179 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -193,6 +193,7 @@
+@@ -193,6 +193,7 @@ namespace ps2x::iop::detail
              callback = {};
              initialized = false;
              mediaMode = 0u;
@@ -8,11 +10,10 @@
              currentLsn = 0u;
              lastError = kCdvdErrorNone;
              streamFlag = 0u;
-@@ -283,6 +284,22 @@
-             case 13: // sceCdDiskReady
+@@ -284,6 +285,22 @@ namespace ps2x::iop::detail
                  cpu.gpr[2] = kCdvdReadyComplete;
                  return true;
-+
+ 
 +            case 14: // sceCdTrayReq: only the media-change query is implemented.
 +            {
 +                if (a0 != 2u) return false;
@@ -28,10 +29,11 @@
 +                cpu.gpr[2] = 1u;
 +                return true;
 +            }
- 
++
              case 24: // sceCdReadClock
                  cpu.gpr[2] = readClock(a0) ? 1u : 0u;
-@@ -877,6 +894,7 @@
+                 return true;
+@@ -877,6 +894,7 @@ namespace ps2x::iop::detail
          std::optional<CompletionCallback> completionCallback;
          bool initialized = false;
          uint32_t mediaMode = 0u;

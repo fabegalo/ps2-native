@@ -6,7 +6,7 @@ version and console ID (0x03 sub 0x00/0x45), sceCdReadNVM (0x0A), sceCdRI (0x12)
 without an NVM they fail, and write sessions stay unsupported until NVM persistence exists.
 
 diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
-index 310f6a1b53280210519833ea21178ff351eaff8e..ebe79f8c83fd07ee95fa0ec0c833b9de53462d0c 100644
+index 310f6a1..ebe79f8 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
 @@ -54,6 +54,19 @@ namespace ps2x::iop
@@ -39,7 +39,7 @@ index 310f6a1b53280210519833ea21178ff351eaff8e..ebe79f8c83fd07ee95fa0ec0c833b9de
          virtual bool readGuest(uint32_t address, void *destination, size_t size) const = 0;
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
-index b6ff8f96eb28ca3aab4209a32490881d018d51c1..e2df025cc2ff79c87037a4dc01fc9cf177b6842f 100644
+index b6ff8f9..e2df025 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -56,7 +56,7 @@ MgBlock mgTripleDes(const MgKey& key,const MgBlock& block,bool decrypt) {
@@ -104,7 +104,7 @@ index b6ff8f96eb28ca3aab4209a32490881d018d51c1..e2df025cc2ff79c87037a4dc01fc9cf1
          if(command==0x8f) { if(!input.empty() || m.phase<4)return fail();return true; }
          return false;
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.h b/ps2xIOP/src/emulator/core/iop_magicgate.h
-index 1d1f2cdcc96dafd0feb58522b48c53c1c0487463..7f9917259440e8d9c8b0f5d960a0e655a5ec2c52 100644
+index 1d1f2cd..7f99172 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.h
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
 @@ -30,6 +30,7 @@ private:
@@ -116,7 +116,7 @@ index 1d1f2cdcc96dafd0feb58522b48c53c1c0487463..7f9917259440e8d9c8b0f5d960a0e655
      Card& identity(IopHost& host,unsigned port);
  };
 diff --git a/ps2xRuntime/include/runtime/host_devices.h b/ps2xRuntime/include/runtime/host_devices.h
-index f01f1beda6da86780dfe9619eabba3ce388cc3da..8dfd8b98948a9b26a3bfd7e81538b87c5b59a7c4 100644
+index f01f1be..8dfd8b9 100644
 --- a/ps2xRuntime/include/runtime/host_devices.h
 +++ b/ps2xRuntime/include/runtime/host_devices.h
 @@ -5,7 +5,11 @@
@@ -133,7 +133,7 @@ index f01f1beda6da86780dfe9619eabba3ce388cc3da..8dfd8b98948a9b26a3bfd7e81538b87c
  inline std::unordered_map<const void*, PS2HostDevices*> ps2HostDevicesMap;
  inline void ps2SetHostDevices(const void* owner, PS2HostDevices* devices) {
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index 901fef1ace4a7a70e95f1cfb255f8f3e0fa3b761..51ca666fdf4f8d97259bed4989f8164527624299 100644
+index 901fef1..51ca666 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -4,6 +4,12 @@ ps2x::iop::IopSpu2Backend* PS2IopHostAdapter::spu2Backend() const {
@@ -150,7 +150,7 @@ index 901fef1ace4a7a70e95f1cfb255f8f3e0fa3b761..51ca666fdf4f8d97259bed4989f81645
  
  #include "ps2_runtime.h"
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
-index 37fde3c53766d9365e4dbddc94f73aa596fd8500..14cef2052b4451358a7c089c46dc758e6c71b327 100644
+index 37fde3c..14cef20 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
 @@ -51,6 +51,7 @@ public:

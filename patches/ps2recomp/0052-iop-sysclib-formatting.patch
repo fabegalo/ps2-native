@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/imports/iop_stdio.cpp b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
-index 1cacc591e60e10029b23f916b050065b85ced72c..3d0d70b25ee7d0deb901d9c4c9cd3ca8566a5352 100644
+index 1cacc59..3d0d70b 100644
 --- a/ps2xIOP/src/emulator/imports/iop_stdio.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_stdio.cpp
 @@ -1,5 +1,6 @@
@@ -10,7 +10,7 @@ index 1cacc591e60e10029b23f916b050065b85ced72c..3d0d70b25ee7d0deb901d9c4c9cd3ca8
  #include "../core/iop_cpu.h"
  #include "../core/iop_memory.h"
 diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
-index d19f45d32c830a9805c592998edf6b500b33d594..d360d9413efbf934ea1ea9ee6d3ccba117b3c7db 100644
+index d19f45d..d360d94 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.cpp
 @@ -5,7 +5,9 @@
@@ -109,7 +109,7 @@ index d19f45d32c830a9805c592998edf6b500b33d594..d360d9413efbf934ea1ea9ee6d3ccba1
          : m_memory(memory)
      {
 diff --git a/ps2xIOP/src/emulator/imports/iop_sysclib.h b/ps2xIOP/src/emulator/imports/iop_sysclib.h
-index a462a6e796c99fa9a957a300abbafd97a85afe82..a42678f7dc33bbc08735e1bcac9033a9b229bc87 100644
+index a462a6e..a42678f 100644
 --- a/ps2xIOP/src/emulator/imports/iop_sysclib.h
 +++ b/ps2xIOP/src/emulator/imports/iop_sysclib.h
 @@ -1,12 +1,19 @@

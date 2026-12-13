@@ -1,47 +1,8 @@
-diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.h b/ps2xIOP/src/emulator/imports/iop_vblank.h
---- a/ps2xIOP/src/emulator/imports/iop_vblank.h
-+++ b/ps2xIOP/src/emulator/imports/iop_vblank.h
-@@ -1,20 +1,35 @@
- #pragma once
- 
- #include <cstdint>
-+#include <array>
-+#include <vector>
- 
- namespace ps2x::iop::detail
- {
-     struct IopCpuState;
-     class IopKernel;
-+    class IopMemory;
-+    class IopGuestExecutor;
- 
-     class IopVblank
-     {
-     public:
--        explicit IopVblank(IopKernel &kernel) noexcept;
-+        explicit IopVblank(IopKernel &kernel, IopMemory &memory) noexcept;
-+
-+        void reset();
-+        void eraseRange(uint32_t base, uint32_t size);
-+        void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
-+        [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
- 
-         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
- 
-     private:
-+        struct Handler { uint32_t function, argument, gp; int32_t priority; };
-         IopKernel &m_kernel;
-+        IopMemory &m_memory;
-+        std::array<std::vector<Handler>, 2> m_handlers;
-+        std::array<uint64_t, 2> m_next{UINT64_MAX, UINT64_MAX};
-+        bool m_initialized = false;
-+        bool m_servicing = false;
-     };
- }
 diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
+index c3bcf33..2eb1010 100644
 --- a/ps2xIOP/src/emulator/imports/iop_vblank.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_vblank.cpp
-@@ -3,12 +3,64 @@
+@@ -3,14 +3,66 @@
  #include "../core/iop_cpu.h"
  #include "../iop_emulator_const.h"
  #include "../core/iop_kernel.h"
@@ -56,8 +17,8 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/
 +    IopVblank::IopVblank(IopKernel &kernel, IopMemory &memory) noexcept
 +        : m_kernel(kernel), m_memory(memory)
      {
-+    }
-+
+     }
+ 
 +    void IopVblank::reset()
 +    {
 +        for (auto &handlers : m_handlers) handlers.clear();
@@ -105,10 +66,12 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/
 +            }
 +            if (handlers.empty()) m_next[phase] = UINT64_MAX;
 +        }
-     }
- 
++    }
++
      bool IopVblank::dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle)
-@@ -32,9 +84,38 @@
+     {
+         switch (ordinal)
+@@ -32,9 +84,38 @@ namespace ps2x::iop::detail
          }
          case 8: // RegisterVblankHandler
          case 9: // ReleaseVblankHandler
@@ -149,10 +112,52 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.cpp b/ps2xIOP/src/emulator/
          default:
              return false;
          }
+diff --git a/ps2xIOP/src/emulator/imports/iop_vblank.h b/ps2xIOP/src/emulator/imports/iop_vblank.h
+index 1cabae7..dbb72ad 100644
+--- a/ps2xIOP/src/emulator/imports/iop_vblank.h
++++ b/ps2xIOP/src/emulator/imports/iop_vblank.h
+@@ -1,20 +1,35 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <array>
++#include <vector>
+ 
+ namespace ps2x::iop::detail
+ {
+     struct IopCpuState;
+     class IopKernel;
++    class IopMemory;
++    class IopGuestExecutor;
+ 
+     class IopVblank
+     {
+     public:
+-        explicit IopVblank(IopKernel &kernel) noexcept;
++        explicit IopVblank(IopKernel &kernel, IopMemory &memory) noexcept;
++
++        void reset();
++        void eraseRange(uint32_t base, uint32_t size);
++        void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
++        [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
+ 
+     private:
++        struct Handler { uint32_t function, argument, gp; int32_t priority; };
+         IopKernel &m_kernel;
++        IopMemory &m_memory;
++        std::array<std::vector<Handler>, 2> m_handlers;
++        std::array<uint64_t, 2> m_next{UINT64_MAX, UINT64_MAX};
++        bool m_initialized = false;
++        bool m_servicing = false;
+     };
+ }
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index f9d67e1..c3b6f96 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -110,7 +110,7 @@
+@@ -110,7 +110,7 @@ namespace ps2x::iop::detail
                sysmem(host, memory),
                kernel(memory),
                cdvd(host, memory, kernel),
@@ -161,7 +166,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                rpc(host, memory, kernel),
                sysclib(memory),
                stdio(host, memory),
-@@ -141,6 +141,7 @@
+@@ -141,6 +141,7 @@ namespace ps2x::iop::detail
              cdvd.reset();
              intrman.reset();
              timrman.reset();
@@ -169,7 +174,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
              ioman.reset();
              usbd.setActive(false);
              pendingDmaInterrupts.clear();
-@@ -611,6 +612,7 @@
+@@ -611,6 +612,7 @@ namespace ps2x::iop::detail
                  if (!step(cpu) || (stopOnException && cpu.exception))
                      break;
                  serviceSpu2();
@@ -177,7 +182,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                  if (!servicingDmaInterrupts && totalCycles >= earliestDmaInterrupt)
                      servicePendingDmaInterrupts();
                  if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
-@@ -941,6 +943,7 @@
+@@ -941,6 +943,7 @@ namespace ps2x::iop::detail
                      servicePendingDmaInterrupts();
                      servicePendingGuestCallbacks();
                      timrman.serviceDue(totalCycles, *this);
@@ -185,7 +190,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                      IopThread *next = kernel.beginNextReady(totalCycles);
                      if (!next)
                      {
-@@ -950,6 +953,7 @@
+@@ -950,6 +953,7 @@ namespace ps2x::iop::detail
                          if (!pendingGuestCallbacks.empty())
                              nextWake = std::min(nextWake, pendingGuestCallbacks.begin()->first);
                          nextWake = timrman.nextEventCycle(nextWake);
@@ -193,7 +198,7 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                          // AutoDMA completions fall on SPU2 block boundaries; sleeping past them starves streams.
                          nextWake = std::min(nextWake, memory.hasSpu2Backend() ? memory.nextSpu2Event() : spu2Cycle + static_cast<uint64_t>(memory.spu2FramesUntilBlock()) * IopSpu2::kCyclesPerSample);
                          // Bound the skip so SPU2 output still advances at least once per 1 ms of IOP time.
-@@ -1208,6 +1212,7 @@
+@@ -1208,6 +1212,7 @@ namespace ps2x::iop::detail
              // A removable IRX normally exposes a stop entry through module metadata. We do not guess it; terminate owned execution and release the image cleanly.
              kernel.terminateThreadsInRange(it->second.base, it->second.size);
              rpc.removeServersInRange(it->second.base, it->second.size);

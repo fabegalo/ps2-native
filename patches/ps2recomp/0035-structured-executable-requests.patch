@@ -2,7 +2,7 @@ Expose executable handoffs as immutable requests without changing public runtime
 
 diff --git a/ps2xRuntime/include/runtime/guest_executable_request.h b/ps2xRuntime/include/runtime/guest_executable_request.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..afbc2b2e2317dce259c4614fa4af22928e14cef7
+index 0000000..afbc2b2
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/guest_executable_request.h
 @@ -0,0 +1,14 @@
@@ -21,7 +21,7 @@ index 0000000000000000000000000000000000000000..afbc2b2e2317dce259c4614fa4af2292
 +        : std::runtime_error(std::move(detail)), syscall(number), sourcePc(pc), arguments(values) {}
 +};
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
-index 8ade61df0c898bdc3b1f637dcd3be42ec02f9ccb..314f83fbddf94bd7d8a2099eac8db415044f585f 100644
+index 8ade61d..314f83f 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 @@ -1,5 +1,6 @@

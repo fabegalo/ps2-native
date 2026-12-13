@@ -1,6 +1,7 @@
 Preserve the caller floating-point environment while decoding original GS commands on the worker, including VU XGKICK rounding and denormal control.
 
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index 7590537..5f52d0f 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 @@ -1,5 +1,7 @@
@@ -11,7 +12,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
  #include <utility>
  #include <vector>
  
-@@ -182,6 +184,22 @@
+@@ -182,6 +184,22 @@ GSTransferSnapshot GSAsyncBackend::GetTransferSnapshot() const
  
  namespace
  {
@@ -34,7 +35,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
      class GSAsyncCommandBackend final : public GSAsyncBackend, public GSCommandBackend
      {
      public:
-@@ -192,20 +210,20 @@
+@@ -192,20 +210,20 @@ namespace
          {
              if (!size) return;
              std::vector<uint8_t> bytes(data, data + size);
@@ -58,7 +59,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
                  if (mirrored)
                  {
                      GSCommandPacketScope scope(inner);
-@@ -216,6 +234,17 @@
+@@ -216,6 +234,17 @@ namespace
              }, size);
          }
      private:

@@ -1,9 +1,10 @@
 Check the fromIPU channel inline in the EE checkpoint before calling serviceIpuDma, with one hot-slot lookup per checkpoint.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 195c272..371a1cf 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -937,17 +937,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -946,17 +946,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      {
          return 0u;
      }

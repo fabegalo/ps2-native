@@ -1,31 +1,7 @@
 Force-inline guest memory access helpers into generated EE code
 
-diff --git a/ps2xRuntime/include/runtime/ps2_address.h b/ps2xRuntime/include/runtime/ps2_address.h
---- a/ps2xRuntime/include/runtime/ps2_address.h
-+++ b/ps2xRuntime/include/runtime/ps2_address.h
-@@ -50,8 +50,20 @@ static inline constexpr bool Ps2IsPhysicalSpecialAddress(uint32_t physAddr)
-            (physAddr >= PS2_VU0_DATA_BASE && physAddr < (PS2_VU1_CODE_BASE + PS2_VU1_CODE_SIZE));
- }
- 
--static inline constexpr bool Ps2IsSpecialAddress(uint32_t addr)
-+// Generated EE functions are too large for MSVC's inline budget; the per-access helpers below and in
-+// ps2_runtime_macros.h must still inline into them.
-+#ifndef PS2_FORCEINLINE
-+#if defined(_MSC_VER)
-+#define PS2_FORCEINLINE __forceinline
-+#else
-+#define PS2_FORCEINLINE inline __attribute__((always_inline))
-+#endif
-+#endif
-+
-+static PS2_FORCEINLINE constexpr bool Ps2IsSpecialAddress(uint32_t addr)
- {
-+    if (addr < PS2_IO_BASE) [[likely]] // RAM and its mirrors below the I/O window
-+        return false;
-     if (Ps2IsKseg23Address(addr))
-         return true;
- 
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 0abd8c3..b280683 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -436,7 +436,7 @@ public:
@@ -38,6 +14,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime
          return Ps2IsSpecialAddress(addr);
      }
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index b65894e..084e259 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -14,7 +14,7 @@
@@ -58,7 +35,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      if ((index & 1) == 0)
      {
-@@ -381,17 +381,17 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
+@@ -396,17 +396,17 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
  // Fast path: Direct RDRAM access (masked).
  // Slow path: Full runtime->Load/Store
  
@@ -79,7 +56,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
-@@ -411,7 +411,7 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
+@@ -426,7 +426,7 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -88,7 +65,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
-@@ -431,7 +431,7 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
+@@ -446,7 +446,7 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -97,7 +74,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
-@@ -451,7 +451,7 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
+@@ -466,7 +466,7 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -106,7 +83,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
-@@ -471,12 +471,12 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
+@@ -486,12 +486,12 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -121,7 +98,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
-@@ -492,7 +492,7 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
+@@ -507,7 +507,7 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
@@ -130,7 +107,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
-@@ -508,7 +508,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
+@@ -523,7 +523,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
@@ -139,7 +116,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
-@@ -524,7 +524,7 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
+@@ -539,7 +539,7 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
@@ -148,7 +125,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
-@@ -552,103 +552,26 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
+@@ -567,103 +567,26 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
  #define FAST_WRITE64(addr, val) Ps2FastWrite64(rdram, (uint32_t)(addr), (uint64_t)(val))
  #define FAST_WRITE128(addr, val) Ps2FastWrite128(rdram, (uint32_t)(addr), (val))
  
@@ -272,7 +249,7 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  
  // Packed Compare Greater Than (PCGT)
  #define PS2_PCGTW(a, b) _mm_cmpgt_epi32((__m128i)(a), (__m128i)(b))
-@@ -1041,7 +964,7 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+@@ -1056,7 +979,7 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
  #define GPR_S64(ctx_ptr, reg_idx) ((reg_idx == 0) ? 0LL : PS2_EXTRACT_EPI64_0(ctx_ptr->r[reg_idx]))
  #define GPR_VEC(ctx_ptr, reg_idx) ((reg_idx == 0) ? _mm_setzero_si128() : ctx_ptr->r[reg_idx])
  
@@ -281,3 +258,29 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
  {
      if (reg != 0)
      {
+diff --git a/ps2xRuntime/include/runtime/ps2_address.h b/ps2xRuntime/include/runtime/ps2_address.h
+index feb22e6..16391a6 100644
+--- a/ps2xRuntime/include/runtime/ps2_address.h
++++ b/ps2xRuntime/include/runtime/ps2_address.h
+@@ -52,8 +52,20 @@ static inline constexpr bool Ps2IsPhysicalSpecialAddress(uint32_t physAddr)
+            (physAddr >= PS2_VU0_CODE_BASE && physAddr < (PS2_VU1_DATA_BASE + PS2_VU1_DATA_SIZE));
+ }
+ 
+-static inline constexpr bool Ps2IsSpecialAddress(uint32_t addr)
++// Generated EE functions are too large for MSVC's inline budget; the per-access helpers below and in
++// ps2_runtime_macros.h must still inline into them.
++#ifndef PS2_FORCEINLINE
++#if defined(_MSC_VER)
++#define PS2_FORCEINLINE __forceinline
++#else
++#define PS2_FORCEINLINE inline __attribute__((always_inline))
++#endif
++#endif
++
++static PS2_FORCEINLINE constexpr bool Ps2IsSpecialAddress(uint32_t addr)
+ {
++    if (addr < PS2_IO_BASE) [[likely]] // RAM and its mirrors below the I/O window
++        return false;
+     if (Ps2IsKseg23Address(addr))
+         return true;
+ 

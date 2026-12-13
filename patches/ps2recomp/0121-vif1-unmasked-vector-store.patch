@@ -1,9 +1,10 @@
 Use the already decoded VIF1 vector directly for unmasked UNPACK, preserving STMOD ROW feedback.
 
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 9af34e8..9f9a004 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -742,6 +742,20 @@
+@@ -742,6 +742,20 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                          decompressed[3] = decompressed[1];
                      }
  

@@ -1,6 +1,7 @@
 sceCdSearchFile: report the CD image's own LSN for files on the image; loose host files get LSNs past the image
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
+index 5741f2f..a53550c 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Helpers/Support.h
 @@ -12,6 +12,7 @@ namespace

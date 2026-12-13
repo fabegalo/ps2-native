@@ -3,6 +3,7 @@ and a sprite samples only its UV box, not the whole declared texture. GoW's post
 ZBUF on their frame or declared 1024x1024 textures, so each one was drawn alone on the GS thread.
 
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 96a0aac..ecfc6e7 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -986,6 +986,55 @@ namespace

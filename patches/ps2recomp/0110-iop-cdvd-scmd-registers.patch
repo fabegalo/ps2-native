@@ -5,7 +5,7 @@ drive-control S-commands (0x05, 0x08 clock, 0x14-0x16, 0x19, 0x1B, 0x1C, 0x24, 0
 0x32); any other command fails naming its parameters.
 
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
-index 55479d30942f335009c0b41b221eb81f1eda5aa0..b6ff8f96eb28ca3aab4209a32490881d018d51c1 100644
+index 55479d3..b6ff8f9 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -1,5 +1,6 @@
@@ -59,7 +59,7 @@ index 55479d30942f335009c0b41b221eb81f1eda5aa0..b6ff8f96eb28ca3aab4209a32490881d
          if(command==0x8f) { if(!input.empty() || m.phase<4)return fail();return true; }
          return false;
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index 9a5aea3fa15e324b63a1ec0a1962c40ec22267d4..cc7f577bc45e5e849a6f3ff5bc277bc59fb95d69 100644
+index 9a5aea3..cc7f577 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -54,6 +54,9 @@ namespace ps2x::iop::detail
@@ -152,7 +152,7 @@ index 9a5aea3fa15e324b63a1ec0a1962c40ec22267d4..cc7f577bc45e5e849a6f3ff5bc277bc5
      {
          const uint32_t phys = physicalAddress(address);
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index b020df003671aa348c3b95cb634ad950bc6b9399..b706304eca741dbf5a0e1f509807d69abe7d4746 100644
+index b020df0..b706304 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -36,6 +36,7 @@ namespace ps2x::iop::detail

@@ -1,55 +1,7 @@
 Relocatable EE AOT modules: code addresses add a per-module load delta, binding skips relocated words
 
-diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
---- a/ps2xRecomp/src/lib/config_manager.cpp
-+++ b/ps2xRecomp/src/lib/config_manager.cpp
-@@ -50,6 +50,7 @@ namespace ps2recomp
-                     throw std::runtime_error("Raw EE image addresses must be in physical EE RAM");
-                 config.rawBase = static_cast<uint32_t>(base);
-                 config.rawEntry = static_cast<uint32_t>(entry);
-+                config.rawRelocatable = toml::find_or<bool>(image, "relocatable", false);
-                 if (config.moduleIdentity.size() != 64 ||
-                     config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos)
-                     throw std::runtime_error("Raw EE images require a lowercase SHA-256 module_id");
-@@ -81,6 +82,8 @@ namespace ps2recomp
-             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
-             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
-             // Raw images captured after the game linked them list the import sites it may relink later.
-+            // Kind 1 marks a word the game's loader relocates but whose linked value stays valid relative to
-+            // the module (calls inside a relocatable module): translated statically, never compared.
-             if (const auto livePath = toml::find_or<std::string>(general, "live_immediates", ""); !livePath.empty())
-             {
-                 std::ifstream live(livePath);
-@@ -90,7 +93,7 @@ namespace ps2recomp
-                 unsigned kind = 0u;
-                 while (live >> address >> kind)
-                 {
--                    if (address >= 0x02000000u || (address & 3u) || (kind != 4u && kind != 5u && kind != 6u))
-+                    if (address >= 0x02000000u || (address & 3u) || (kind != 1u && kind != 4u && kind != 5u && kind != 6u))
-                         throw std::runtime_error("Invalid live_immediates entry in " + livePath);
-                     config.liveImmediates[static_cast<uint32_t>(address)] = static_cast<uint8_t>(kind);
-                 }
-@@ -337,6 +340,7 @@ namespace ps2recomp
-             toml::table image;
-             image["load_address"] = static_cast<int64_t>(config.rawBase);
-             image["entry"] = static_cast<int64_t>(config.rawEntry);
-+            if (config.rawRelocatable) image["relocatable"] = true;
-             data["raw_image"] = image;
-         }
-         data["general"] = general;
-diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
---- a/ps2xRecomp/include/ps2recomp/types.h
-+++ b/ps2xRecomp/include/ps2recomp/types.h
-@@ -185,6 +185,8 @@ namespace ps2recomp
-         std::string moduleIdentity;
-         uint32_t rawBase = 0;
-         uint32_t rawEntry = 0;
-+        // Linked at rawBase by ps2n; the game may load it anywhere (code addresses add a runtime delta).
-+        bool rawRelocatable = false;
-         bool singleFileOutput = false;
-         bool lowMemoryMode = false;
-         uint32_t outputWorkerThreads = 0;
 diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index 7e8bacb..d9fe6b9 100644
 --- a/ps2xRecomp/include/ps2recomp/code_generator.h
 +++ b/ps2xRecomp/include/ps2recomp/code_generator.h
 @@ -70,6 +70,13 @@ namespace ps2recomp
@@ -66,7 +18,21 @@ diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/
          std::string instructionGuard(const Instruction& instruction) const;
          bool m_emitInstructionComments = true;
          RecompilerReporter *m_reporter = nullptr;
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index f83e524..65c1680 100644
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -185,6 +185,8 @@ namespace ps2recomp
+         std::string moduleIdentity;
+         uint32_t rawBase = 0;
+         uint32_t rawEntry = 0;
++        // Linked at rawBase by ps2n; the game may load it anywhere (code addresses add a runtime delta).
++        bool rawRelocatable = false;
+         bool singleFileOutput = false;
+         bool lowMemoryMode = false;
+         uint32_t outputWorkerThreads = 0;
 diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index a7b6a08..281244a 100644
 --- a/ps2xRecomp/src/lib/code_generator.cpp
 +++ b/ps2xRecomp/src/lib/code_generator.cpp
 @@ -32,6 +32,17 @@
@@ -107,7 +73,46 @@ diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_gen
          const std::pair<std::string, std::string> markers[] = {
              {std::to_string(kSignedMarker), "((uint32_t)(int32_t)(int16_t)" + field + ")"},
              {std::to_string(kUnsignedMarker), field}};
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index febe0bd..c7b3e7a 100644
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -50,6 +50,7 @@ namespace ps2recomp
+                     throw std::runtime_error("Raw EE image addresses must be in physical EE RAM");
+                 config.rawBase = static_cast<uint32_t>(base);
+                 config.rawEntry = static_cast<uint32_t>(entry);
++                config.rawRelocatable = toml::find_or<bool>(image, "relocatable", false);
+                 if (config.moduleIdentity.size() != 64 ||
+                     config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos)
+                     throw std::runtime_error("Raw EE images require a lowercase SHA-256 module_id");
+@@ -81,6 +82,8 @@ namespace ps2recomp
+             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
+             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
+             // Raw images captured after the game linked them list the import sites it may relink later.
++            // Kind 1 marks a word the game's loader relocates but whose linked value stays valid relative to
++            // the module (calls inside a relocatable module): translated statically, never compared.
+             if (const auto livePath = toml::find_or<std::string>(general, "live_immediates", ""); !livePath.empty())
+             {
+                 std::ifstream live(livePath);
+@@ -90,7 +93,7 @@ namespace ps2recomp
+                 unsigned kind = 0u;
+                 while (live >> address >> kind)
+                 {
+-                    if (address >= 0x02000000u || (address & 3u) || (kind != 4u && kind != 5u && kind != 6u))
++                    if (address >= 0x02000000u || (address & 3u) || (kind != 1u && kind != 4u && kind != 5u && kind != 6u))
+                         throw std::runtime_error("Invalid live_immediates entry in " + livePath);
+                     config.liveImmediates[static_cast<uint32_t>(address)] = static_cast<uint8_t>(kind);
+                 }
+@@ -337,6 +340,7 @@ namespace ps2recomp
+             toml::table image;
+             image["load_address"] = static_cast<int64_t>(config.rawBase);
+             image["entry"] = static_cast<int64_t>(config.rawEntry);
++            if (config.rawRelocatable) image["relocatable"] = true;
+             data["raw_image"] = image;
+         }
+         data["general"] = general;
 diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index b389413..3eb5916 100644
 --- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
 +++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
 @@ -132,9 +132,9 @@ namespace ps2recomp
@@ -294,6 +299,7 @@ diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/co
          if (m_branchInst.opcode == OPCODE_J || m_branchInst.opcode == OPCODE_JAL)
          {
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index ade1322..d1e0f1c 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
 @@ -200,7 +200,7 @@ namespace ps2recomp
@@ -381,21 +387,8 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
          }
  
          ss << "}\n";
-diff --git a/ps2xRecomp/src/lib/special_translator.cpp b/ps2xRecomp/src/lib/special_translator.cpp
---- a/ps2xRecomp/src/lib/special_translator.cpp
-+++ b/ps2xRecomp/src/lib/special_translator.cpp
-@@ -41,8 +41,8 @@ namespace ps2recomp
-         case SPECIAL_JALR:
-             return fmt::format("// JALR ${}, ${} - Handled by branch logic", inst.rd, inst.rs);
-         case SPECIAL_SYSCALL:
--            return fmt::format("ctx->pc = 0x{:X}u;\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
--                               inst.address + 4u,
-+            return fmt::format("ctx->pc = {};\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
-+                               m_codeGenerator.codeAddress(inst.address + 4u),
-                                (inst.raw >> 6) & 0xFFFFFu);
-         case SPECIAL_BREAK:
-             return fmt::format("runtime->handleBreak(rdram, ctx);");
 diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
+index bcaf3be..9603b26 100644
 --- a/ps2xRecomp/src/lib/function_table_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
 @@ -162,10 +162,27 @@ namespace ps2recomp
@@ -429,6 +422,7 @@ diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/
          }
  
 diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index 4156eed..be7b8cb 100644
 --- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
 +++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
 @@ -1052,6 +1052,10 @@ namespace ps2recomp
@@ -442,7 +436,23 @@ diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_reco
              std::unordered_map<uint32_t, std::string> relocationCallNames;
              relocationCallNames.reserve(m_relocations.size());
              for (const auto &reloc : m_relocations)
+diff --git a/ps2xRecomp/src/lib/special_translator.cpp b/ps2xRecomp/src/lib/special_translator.cpp
+index 5b4dc26..6de85ed 100644
+--- a/ps2xRecomp/src/lib/special_translator.cpp
++++ b/ps2xRecomp/src/lib/special_translator.cpp
+@@ -41,8 +41,8 @@ namespace ps2recomp
+         case SPECIAL_JALR:
+             return fmt::format("// JALR ${}, ${} - Handled by branch logic", inst.rd, inst.rs);
+         case SPECIAL_SYSCALL:
+-            return fmt::format("ctx->pc = 0x{:X}u;\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
+-                               inst.address + 4u,
++            return fmt::format("ctx->pc = {};\nruntime->handleSyscall(rdram, ctx, 0x{:X}u);",
++                               m_codeGenerator.codeAddress(inst.address + 4u),
+                                (inst.raw >> 6) & 0xFFFFFu);
+         case SPECIAL_BREAK:
+             return fmt::format("runtime->handleBreak(rdram, ctx);");
 diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/ee_aot.h
+index f1a2e9e..cab337b 100644
 --- a/ps2xRuntime/include/runtime/ee_aot.h
 +++ b/ps2xRuntime/include/runtime/ee_aot.h
 @@ -16,6 +16,9 @@ struct EeAotBinding
@@ -466,6 +476,7 @@ diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/
  
  inline void ps2CheckEeAotInstruction(const uint8_t* ram, uint32_t address, uint32_t expected)
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 388dfef..efd9cd9 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -289,14 +289,16 @@ public:
@@ -497,6 +508,7 @@ diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/ru
      uint8_t *m_rdram = nullptr;
      std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 9c3937a..ac2960c 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -114,10 +114,30 @@ namespace

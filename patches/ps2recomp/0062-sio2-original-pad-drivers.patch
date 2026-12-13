@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
-index 218aa38c20b2fe4d77089f3cece24c719c7a1510..9cb4750f30ca0d6b7d9994b363c9556afbe362ff 100644
+index 218aa38..9cb4750 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
 @@ -59,6 +59,9 @@ namespace ps2x::iop
@@ -13,7 +13,7 @@ index 218aa38c20b2fe4d77089f3cece24c719c7a1510..9cb4750f30ca0d6b7d9994b363c9556a
          virtual bool readGuest(uint32_t address, void *destination, size_t size) const = 0;
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index d4061a498c77a29473aa944476ef11927ff8bfbd..b1b722d06169853af66cf9059b697e9337970dc5 100644
+index d4061a4..b1b722d 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -4,6 +4,7 @@
@@ -293,7 +293,7 @@ index d4061a498c77a29473aa944476ef11927ff8bfbd..b1b722d06169853af66cf9059b697e93
      {
          if (m_dmaStarts.empty())
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index bf71cb14b6f07220fd83b98794bc316813e2ba5a..4023c1991f52d48d4c3e071a25a1542ae939f4ba 100644
+index bf71cb1..4023c19 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -7,9 +7,12 @@
@@ -342,7 +342,7 @@ index bf71cb14b6f07220fd83b98794bc316813e2ba5a..4023c1991f52d48d4c3e071a25a1542a
          IopSpu2Backend* m_spu2Backend = nullptr;  // the host SPU2 (PCSX2); with none attached the built-in IopSpu2 serves
          const uint64_t* m_spu2Cycle = nullptr;
 diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.cpp b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
-index da3be3b48b443e44642ee56b6f96e901fe9d7966..81ccca37fc97070c09e7343633431d0ac91cc48e 100644
+index da3be3b..81ccca3 100644
 --- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
 @@ -45,6 +45,8 @@ namespace ps2x::iop::detail
@@ -364,7 +364,7 @@ index da3be3b48b443e44642ee56b6f96e901fe9d7966..81ccca37fc97070c09e7343633431d0a
              setV0(0u);
              return true;
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 820ba8d6387154a471e4520e35e8c47690a3e171..a50cbc66c1e564145a9bb0bad1ae693c1122eb6f 100644
+index 820ba8d..a50cbc6 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -120,6 +120,7 @@ namespace ps2x::iop::detail
@@ -452,7 +452,7 @@ index 820ba8d6387154a471e4520e35e8c47690a3e171..a50cbc66c1e564145a9bb0bad1ae693c
              catch (...)
              {
 diff --git a/ps2xRuntime/include/runtime/ps2_pad.h b/ps2xRuntime/include/runtime/ps2_pad.h
-index 7755fe659cae67d9a2485279c6d58f3a37043ecf..8977d33295a63ce8a164ef311bf6436c4352d0b0 100644
+index 7755fe6..8977d33 100644
 --- a/ps2xRuntime/include/runtime/ps2_pad.h
 +++ b/ps2xRuntime/include/runtime/ps2_pad.h
 @@ -11,6 +11,7 @@ public:
@@ -464,7 +464,7 @@ index 7755fe659cae67d9a2485279c6d58f3a37043ecf..8977d33295a63ce8a164ef311bf6436c
  
  #endif
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-index b9551a32eb60c0bf67c4dfa2b5c4f0716c8ef787..6509c25527e923c355ba4a363480f4b2eb1286e6 100644
+index b9551a3..6509c25 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 @@ -328,6 +328,7 @@ namespace ps2_stubs
@@ -499,7 +499,7 @@ index b9551a32eb60c0bf67c4dfa2b5c4f0716c8ef787..6509c25527e923c355ba4a363480f4b2
              if (portState->transientState != 0u)
              {
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index df2a980e2590e823fb9983248ced32eabf0b6265..3686e7802fd89c3c7591b0832adac0c1d0a07bbf 100644
+index df2a980..3686e78 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -7,6 +7,12 @@ ps2x::iop::IopSpu2Backend* PS2IopHostAdapter::spu2Backend() const {
@@ -516,7 +516,7 @@ index df2a980e2590e823fb9983248ced32eabf0b6265..3686e7802fd89c3c7591b0832adac0c1
  #include "Kernel/Stubs/SIF.h"
  #include "runtime/ps2_memory.h"
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
-index eab33c6295c215331db77211632d9013544021fe..171f563eb2260bede448d69d9d4b09256741da06 100644
+index eab33c6..171f563 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
 @@ -46,6 +46,8 @@ public:
@@ -529,7 +529,7 @@ index eab33c6295c215331db77211632d9013544021fe..171f563eb2260bede448d69d9d4b0925
      bool writeGuest(uint32_t address, const void *source, size_t size) override;
      bool zeroGuest(uint32_t address, size_t size) override;
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f1424bd31e23feeb8cd04f6683766043ba8c..b2da24d7609a8d77b24d885fc82994bda1f1115a 100644
+index 8590f14..b2da24d 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
 @@ -25,9 +25,9 @@ namespace

@@ -1,4 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index cbd7f07..bd25c95 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 @@ -4,8 +4,6 @@
@@ -10,7 +11,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
  #endif
  #include <cfenv>
  #include <chrono>
-@@ -35,8 +33,10 @@
+@@ -35,8 +33,10 @@ namespace
      {
  #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
          _mm_pause();

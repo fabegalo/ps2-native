@@ -1,8 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 3c5d9b672220c94edf1125d5801afa82417e397f..51a7e75f499de2c81f2ab26b6191f6bbaede58c3 100644
+index 2d4ac10..c4c4ecd 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1661,59 +1661,87 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1672,59 +1672,87 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
      if (channelBase != kSprFromChannel && channelBase != kSprToChannel)
          return false;
  

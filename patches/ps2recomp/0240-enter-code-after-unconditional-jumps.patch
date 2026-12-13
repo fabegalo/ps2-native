@@ -44,10 +44,10 @@ index 621c337..11f3afd 100644
      }
  
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
-index dca47da..65c730d 100644
+index c37c067..9355a2f 100644
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -2082,6 +2082,34 @@ void register_code_generator_tests()
+@@ -2252,6 +2252,34 @@ void register_code_generator_tests()
                        "a store to the slot between the loads must not reuse the earlier bound");
          });
  

@@ -1,7 +1,7 @@
 Preserve original stores instead of replacing heuristic self-modifying candidates with NOPs.
 Potential code writes remain explicit diagnostics requiring review; no automatic behavior changes.
 diff --git a/ps2xAnalyzer/src/elf_analyzer.cpp b/ps2xAnalyzer/src/elf_analyzer.cpp
-index 5c57cdb02b5ba8af836947b5d3df2469d5d7881a..0d6d397bd11cd1eaea151cb83ad36c5c399d3036 100644
+index 5c57cdb..0d6d397 100644
 --- a/ps2xAnalyzer/src/elf_analyzer.cpp
 +++ b/ps2xAnalyzer/src/elf_analyzer.cpp
 @@ -571,14 +571,14 @@ namespace ps2recomp

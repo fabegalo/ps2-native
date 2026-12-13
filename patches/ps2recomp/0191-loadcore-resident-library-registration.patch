@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
+index 600bff8..d058dd8 100644
 --- a/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_loadcore.cpp
-@@ -36,10 +36,25 @@
+@@ -36,10 +36,25 @@ namespace ps2x::iop::detail
          case 21:
              setV0(0u);
              return true;

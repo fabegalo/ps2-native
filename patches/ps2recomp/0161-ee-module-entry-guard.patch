@@ -1,6 +1,19 @@
 perf(recompiler): check EE module code once at function entry
 
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index 3eb5916..58840eb 100644
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -120,7 +120,6 @@ namespace ps2recomp
+             code += " (Delay Slot)\n";
+         }
+ 
+-        code += m_gen.instructionGuard(m_delaySlot);
+         code += m_gen.translateInstruction(m_delaySlot);
+         return code;
+     }
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index d1e0f1c..d1e4f61 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
 @@ -396,6 +396,9 @@ namespace ps2recomp
@@ -27,14 +40,3 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
                  if (inst.hasDelaySlot)
                  {
                      const bool hasDecodedDelaySlot =
-diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
---- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
-+++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
-@@ -120,7 +120,6 @@ namespace ps2recomp
-             code += " (Delay Slot)\n";
-         }
- 
--        code += m_gen.instructionGuard(m_delaySlot);
-         code += m_gen.translateInstruction(m_delaySlot);
-         return code;
-     }

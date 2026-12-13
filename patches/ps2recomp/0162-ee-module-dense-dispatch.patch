@@ -1,6 +1,7 @@
 perf(runtime): resolve bound EE module calls through dense per-module tables
 
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index efd9cd9..8e91030 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -289,9 +289,10 @@ public:
@@ -32,6 +33,7 @@ diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/ru
      uint8_t *m_rdram = nullptr;
      std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index ac2960c..d2239eb 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -218,14 +218,23 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const

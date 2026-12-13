@@ -1,8 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index defef18229ea093595676afc6426e39eac52d409..3c5d9b672220c94edf1125d5801afa82417e397f 100644
+index 6c2a2d5..2d4ac10 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1258,6 +1258,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1267,6 +1267,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  
      m_ioRegisters[address] = value;
  
@@ -12,7 +12,7 @@ index defef18229ea093595676afc6426e39eac52d409..3c5d9b672220c94edf1125d5801afa82
      if (address == 0x1000E000u || address == 0x1000F590u)
          pollDmaRegisters();
  
-@@ -2302,6 +2305,28 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -2313,6 +2316,28 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      return causes;
  }
  
@@ -41,7 +41,7 @@ index defef18229ea093595676afc6426e39eac52d409..3c5d9b672220c94edf1125d5801afa82
  void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
  {
      if (m_path3Masked || m_path3MaskedFifo.empty())
-@@ -2331,8 +2356,26 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -2342,8 +2367,26 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
      if (!data || sizeBytes < 16)
          return;
  
@@ -69,7 +69,7 @@ index defef18229ea093595676afc6426e39eac52d409..3c5d9b672220c94edf1125d5801afa82
          {
              m_path3MaskedFifo.emplace_back(data, data + sizeBytes);
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
-index 5fb67deab100a3ffc040c06624cbf6d8182af5ec..ab6fc18d3a1d2a5f1f447be557bb744b9eb26e2b 100644
+index 5fb67de..ab6fc18 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -7,6 +7,7 @@ struct PS2Memory::TransferState

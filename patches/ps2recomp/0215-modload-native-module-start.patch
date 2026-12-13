@@ -1,10 +1,11 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index c3b6f96..800dd21 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -45,6 +45,20 @@
-         constexpr uint32_t kCallStackCapacity = (kCallStackLimit - kCallStackBase) / kCallStackSize;
+@@ -46,6 +46,20 @@ namespace ps2x::iop::detail
          constexpr uint64_t kCdvdCompletionCycles = 128u;
          constexpr uint64_t kSifDmaCompletionCycles = 128u;
-+
+ 
 +        // Original MODLOAD 1.1: ASCII spaces, case-insensitive mc/hd/net/dev, then '0'..':'.
 +        bool illegalBootDevice(std::string_view path)
 +        {
@@ -18,10 +19,11 @@
 +            }
 +            return false;
 +        }
- 
++
          uint32_t physicalAddress(uint32_t address)
          {
-@@ -446,6 +460,32 @@
+             return IopMemory::physicalAddress(address);
+@@ -446,6 +460,32 @@ namespace ps2x::iop::detail
                  if (loaded.moduleId < 0 || !imports.findTable("secrman", call.version))
                      throw std::runtime_error("Original SECRMAN is unavailable or failed to register; prepare the selected console firmware");
              }
@@ -54,7 +56,7 @@
              if (iequals(call.library, "modload") && call.ordinal == 12u)
              {
                  secrCardBootCallback = {a0, cpu.gpr[28]};
-@@ -1135,7 +1175,7 @@
+@@ -1135,7 +1175,7 @@ namespace ps2x::iop::detail
              }
              const auto nativeStart = totalNativeInstructions, decodedStart = totalDecodedInstructions;
              const uint32_t startResult = callFunction(module.entry, 0u, 0u, 0u, 0u, module.gp,

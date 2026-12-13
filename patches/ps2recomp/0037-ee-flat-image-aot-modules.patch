@@ -1,5 +1,5 @@
 diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
-index 1bdf0f612b7129cbbc08b0d356dfc83040e584ef..7e8bacba071e193f6f05ca35b213df2f0df9f902 100644
+index 1bdf0f6..7e8bacb 100644
 --- a/ps2xRecomp/include/ps2recomp/code_generator.h
 +++ b/ps2xRecomp/include/ps2recomp/code_generator.h
 @@ -68,6 +68,9 @@ namespace ps2recomp
@@ -13,7 +13,7 @@ index 1bdf0f612b7129cbbc08b0d356dfc83040e584ef..7e8bacba071e193f6f05ca35b213df2f
          RecompilerReporter *m_reporter = nullptr;
          std::string m_currentFunctionName;
 diff --git a/ps2xRecomp/include/ps2recomp/elf_parser.h b/ps2xRecomp/include/ps2recomp/elf_parser.h
-index 10f9e4ce8999c6efc59b72a2481e1dc292d047b1..2cf91de772d7a95e2d05672827b1353503bf1434 100644
+index 10f9e4c..2cf91de 100644
 --- a/ps2xRecomp/include/ps2recomp/elf_parser.h
 +++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
 @@ -23,6 +23,11 @@ namespace ps2recomp
@@ -38,7 +38,7 @@ index 10f9e4ce8999c6efc59b72a2481e1dc292d047b1..2cf91de772d7a95e2d05672827b13535
                  std::unique_ptr<ELFIO::elfio> m_elf;
  
 diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
-index 9bd687df8867febd20edda7ccb5563e0f0527127..50f0069b92ddaf4ce4689eff6f58a1c7f25227a4 100644
+index 9bd687d..50f0069 100644
 --- a/ps2xRecomp/include/ps2recomp/types.h
 +++ b/ps2xRecomp/include/ps2recomp/types.h
 @@ -178,6 +178,10 @@ namespace ps2recomp
@@ -53,7 +53,7 @@ index 9bd687df8867febd20edda7ccb5563e0f0527127..50f0069b92ddaf4ce4689eff6f58a1c7
          bool lowMemoryMode = false;
          uint32_t outputWorkerThreads = 0;
 diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
-index 68b09847551dca0b444b377560842a310da7645b..e4d429c8afdc1e973a0266dcc1225db704699d61 100644
+index 68b0984..e4d429c 100644
 --- a/ps2xRecomp/src/lib/code_generator.cpp
 +++ b/ps2xRecomp/src/lib/code_generator.cpp
 @@ -32,6 +32,25 @@
@@ -101,7 +101,7 @@ index 68b09847551dca0b444b377560842a310da7645b..e4d429c8afdc1e973a0266dcc1225db7
  
      std::string ps2recomp::CodeGenerator::generateFunction(
 diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
-index 97dc2ddb40a1a37944f8fc721af18be02724a9ea..ec3bef891ef1ccf98a0e2dd5695002e9ede31e59 100644
+index 97dc2dd..ec3bef8 100644
 --- a/ps2xRecomp/src/lib/config_manager.cpp
 +++ b/ps2xRecomp/src/lib/config_manager.cpp
 @@ -40,6 +40,22 @@ namespace ps2recomp
@@ -143,7 +143,7 @@ index 97dc2ddb40a1a37944f8fc721af18be02724a9ea..ec3bef891ef1ccf98a0e2dd5695002e9
  
          if (!config.mmioByInstructionAddress.empty())
 diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
-index d1e68cbb92dc3e9a10036d8a5e617b4b40a883b6..aab10e4261f73f054943fdbe2103cc9b7f7d2b9e 100644
+index d1e68cb..aab10e4 100644
 --- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
 +++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
 @@ -44,7 +44,7 @@ namespace ps2recomp
@@ -172,7 +172,7 @@ index d1e68cbb92dc3e9a10036d8a5e617b4b40a883b6..aab10e4261f73f054943fdbe2103cc9b
          {
              return false;
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
-index 565ccfe8ea9440bd6635418c587b9897b7169365..6029df52ab3f3bbe0185a35553a4140040abc476 100644
+index 3c22f2d..711713a 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
 @@ -1,4 +1,5 @@
@@ -181,7 +181,7 @@ index 565ccfe8ea9440bd6635418c587b9897b7169365..6029df52ab3f3bbe0185a35553a41400
  #include "ps2recomp/instructions.h"
  #include "ps2recomp/recompiler_reporter.h"
  #include "ps2recomp/types.h"
-@@ -2556,6 +2557,107 @@ namespace ps2recomp
+@@ -2572,6 +2573,107 @@ namespace ps2recomp
  
      ElfParser::~ElfParser() = default;
  
@@ -290,7 +290,7 @@ index 565ccfe8ea9440bd6635418c587b9897b7169365..6029df52ab3f3bbe0185a35553a41400
      {
          if (!m_elf->load(m_filePath))
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
-index 3192e90ac6a8b49029abbddaf45d8f07b93333c4..4ce4cf3cb793b2ad3f62d5d4c054fa2d4549f8e7 100644
+index 3192e90..4ce4cf3 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
 @@ -43,9 +43,10 @@ namespace ps2recomp
@@ -323,7 +323,7 @@ index 3192e90ac6a8b49029abbddaf45d8f07b93333c4..4ce4cf3cb793b2ad3f62d5d4c054fa2d
                          gifDmaKickPlan = tryBuildGifDmaKickPlan(instructions, i, constantRegisters, internalTargets);
                      }
 diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
-index 4484196e4fecce65fa7f8bb38bc60943b6671d1d..3c9f06374cd0e6326393f0a67530e4871432cf11 100644
+index 4484196..3c9f063 100644
 --- a/ps2xRecomp/src/lib/function_table_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
 @@ -135,6 +135,38 @@ namespace ps2recomp
@@ -366,7 +366,7 @@ index 4484196e4fecce65fa7f8bb38bc60943b6671d1d..3c9f06374cd0e6326393f0a67530e487
          uint32_t tableEnd = 0u;
          uint32_t slotCount = 0u;
 diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-index ca00a83bb5e397e07e5cb82b0a286c3b4e5e1910..bcbc98d896f7d6fba0890ecaa80999fd7203809d 100644
+index ca00a83..bcbc98d 100644
 --- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
 +++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
 @@ -952,7 +952,8 @@ namespace ps2recomp
@@ -431,7 +431,7 @@ index ca00a83bb5e397e07e5cb82b0a286c3b4e5e1910..bcbc98d896f7d6fba0890ecaa80999fd
              {
                  if (!m_elfParser->isValidAddress(address))
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index ab696e291733534eed8e3138a5b0ee796725890f..f99237d5683af4651a43d6083b77cf6247cce5dd 100644
+index ab696e2..f99237d 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -611,3 +611,5 @@ endif()
@@ -442,7 +442,7 @@ index ab696e291733534eed8e3138a5b0ee796725890f..f99237d5683af4651a43d6083b77cf62
 +include("${CMAKE_CURRENT_LIST_DIR}/cmake/PS2EEAot.cmake")
 diff --git a/ps2xRuntime/cmake/PS2EEAot.cmake b/ps2xRuntime/cmake/PS2EEAot.cmake
 new file mode 100644
-index 0000000000000000000000000000000000000000..a6191766f33c452eff3a33371fcde0f96f5c0e9b
+index 0000000..a619176
 --- /dev/null
 +++ b/ps2xRuntime/cmake/PS2EEAot.cmake
 @@ -0,0 +1,18 @@
@@ -466,7 +466,7 @@ index 0000000000000000000000000000000000000000..a6191766f33c452eff3a33371fcde0f9
 +endfunction()
 diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/ee_aot.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1a2e9e45608fa32c48ea1ce92434726acdcd8f7
+index 0000000..f1a2e9e
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ee_aot.h
 @@ -0,0 +1,39 @@

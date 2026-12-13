@@ -1,7 +1,7 @@
 Stop unsupported executable handoffs instead of reporting success.
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
-index 15fbbd5426b07fb080ae7ecb6051e4aaf9745605..8ade61df0c898bdc3b1f637dcd3be42ec02f9ccb 100644
+index 15fbbd5..8ade61d 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
 @@ -1,6 +1,8 @@

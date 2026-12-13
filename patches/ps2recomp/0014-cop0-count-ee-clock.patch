@@ -3,7 +3,7 @@ Count is an EE processor-cycle counter, not per-thread saved state.
 Reference behavior: https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900.cpp
 
 diff --git a/ps2xRecomp/src/lib/cop0_translator.cpp b/ps2xRecomp/src/lib/cop0_translator.cpp
-index 1823a3946249cd7c734e166378a6ff3a750d0a99..44fd9c7b8964302738f22520b5652adbf101f2ee 100644
+index 1823a39..44fd9c7 100644
 --- a/ps2xRecomp/src/lib/cop0_translator.cpp
 +++ b/ps2xRecomp/src/lib/cop0_translator.cpp
 @@ -44,7 +44,7 @@ namespace ps2recomp
@@ -25,7 +25,7 @@ index 1823a3946249cd7c734e166378a6ff3a750d0a99..44fd9c7b8964302738f22520b5652adb
                  return fmt::format("ctx->cop0_entryhi = GPR_U32(ctx, {}) & 0xC00000FF;", rt);
              case COP0_REG_COMPARE:
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
-index 9bc1329e2b5961a6f602b384759f1ca94f7c987d..d19a015cabf1c77f54274dd93c9e472c98c50ccb 100644
+index 9bc1329..d19a015 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -402,6 +402,8 @@ public:
@@ -38,7 +38,7 @@ index 9bc1329e2b5961a6f602b384759f1ca94f7c987d..d19a015cabf1c77f54274dd93c9e472c
  
      struct EeExitHandlerRegistration
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index cfacd16dc4809a5c394c4139b6708c0fd817a54e..8da0f37ee316f122a14d09b243a42d9580fb7036 100644
+index cfacd16..8da0f37 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -285,6 +285,8 @@ public:
@@ -59,7 +59,7 @@ index cfacd16dc4809a5c394c4139b6708c0fd817a54e..8da0f37ee316f122a14d09b243a42d95
      std::thread::id m_executorThread{};
      std::atomic<bool> m_running{false};
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 2ded06e7cb04b6d3ebca3f56e08e5d758e8c5b90..658f0a0035c8fa8ef0ab32752b6e8ada73febcb8 100644
+index bb22474..0ad1152 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -114,6 +114,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
@@ -88,7 +88,7 @@ index 2ded06e7cb04b6d3ebca3f56e08e5d758e8c5b90..658f0a0035c8fa8ef0ab32752b6e8ada
  {
      advanceGuestCycles(cycles);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 88518ccd3f59fe1b827816f42be79dde4d5f06cf..f97f323be78d6649ffe92b2aeff28228bf3d2d33 100644
+index 88518cc..f97f323 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -2363,6 +2363,16 @@ void PS2Runtime::postEeEvent(EeEvent event)

@@ -1,9 +1,10 @@
 Reduce MMIO hash-bucket collisions measured in the GIF FIFO timer update; register storage and timing stay unchanged.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 60ae06a..682f483 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -371,6 +371,9 @@
+@@ -380,6 +380,9 @@ bool PS2Memory::initialize(size_t ramSize)
  
          // Initialize I/O registers
          m_ioRegisters.clear();

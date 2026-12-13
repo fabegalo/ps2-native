@@ -1,6 +1,7 @@
 Rebuild the EE kernel snapshot at most once per millisecond
 
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 159b2b4..388dfef 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -391,7 +391,11 @@ public:
@@ -23,9 +24,10 @@ diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/ru
 +    std::chrono::steady_clock::time_point m_lastSnapshotBuild{};
  };
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 2c5aa43..9c3937a 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1829,12 +1829,32 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1830,12 +1830,32 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
  
  EeKernelSnapshot EeScheduler::snapshot() const
  {
@@ -58,7 +60,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      EeKernelSnapshot next{};
      next.sequence = ++m_snapshotSequence;
      next.eeCycle = m_eeCycle;
-@@ -2106,6 +2126,8 @@ void EeScheduler::processPendingEvents()
+@@ -2109,6 +2129,8 @@ void EeScheduler::processPendingEvents()
          }
      }
      processDueDeadlines();
@@ -67,7 +69,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
      if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
-@@ -2166,6 +2188,7 @@ void EeScheduler::processDueDeadlines()
+@@ -2169,6 +2191,7 @@ void EeScheduler::processDueDeadlines()
  
              if (now < pacingDeadline)
              {
@@ -75,7 +77,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
                  m_eventCv.wait_until(lock, pacingDeadline, [this]()
                                       { return !m_events.empty() ||
                                                m_stopRequested.load(std::memory_order_acquire); });
-@@ -2378,6 +2401,7 @@ void EeScheduler::waitForEvent()
+@@ -2381,6 +2404,7 @@ void EeScheduler::waitForEvent()
      }
      const uint64_t timerCycles = m_runtime.memory().cyclesUntilNextEeTimerInterrupt();
      const bool hasTimerDeadline = timerCycles != std::numeric_limits<uint64_t>::max();

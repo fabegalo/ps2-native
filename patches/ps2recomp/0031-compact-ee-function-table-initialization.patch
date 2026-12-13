@@ -3,7 +3,7 @@ Preserve every slot and null hole without compiling a giant unrolled constructor
 No runtime ABI, instruction semantics or lookup changes.
 
 diff --git a/ps2xRecomp/include/ps2recomp/Emitters/function_table_emitter.h b/ps2xRecomp/include/ps2recomp/Emitters/function_table_emitter.h
-index 67b7b9041c1a6a7f37cdb17040364eed859938bf..bf5d04620cf46f1255b5b4426576dab97635efa0 100644
+index 67b7b90..bf5d046 100644
 --- a/ps2xRecomp/include/ps2recomp/Emitters/function_table_emitter.h
 +++ b/ps2xRecomp/include/ps2recomp/Emitters/function_table_emitter.h
 @@ -5,6 +5,7 @@
@@ -38,7 +38,7 @@ index 67b7b9041c1a6a7f37cdb17040364eed859938bf..bf5d04620cf46f1255b5b4426576dab9
      private:
          CodeGenerator &m_codeGenerator;
 diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
-index b82b25974770903644b7afdf9b3c95343cc44c03..4484196e4fecce65fa7f8bb38bc60943b6671d1d 100644
+index b82b259..4484196 100644
 --- a/ps2xRecomp/src/lib/function_table_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
 @@ -158,13 +158,21 @@ namespace ps2recomp

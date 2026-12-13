@@ -1,5 +1,5 @@
 diff --git a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
-index aa2c32f44b978cbdc0e6c028c0ae9be665fa0aad..e04ed90706ac1fa40e59c9907a06a094b20bc26e 100644
+index aa2c32f..e04ed90 100644
 --- a/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/mmi_translation_helpers.cpp
 @@ -81,7 +81,7 @@ namespace ps2recomp
@@ -113,7 +113,7 @@ index aa2c32f44b978cbdc0e6c028c0ae9be665fa0aad..e04ed90706ac1fa40e59c9907a06a094
  
  
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index 509fd07b0a2f07788e9f62e961001f79fd649c23..dde2763f22ec15763605790109191092ba89b766 100644
+index 9c734d8..63a6cde 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 @@ -75,21 +75,24 @@ namespace ps2recomp
@@ -144,7 +144,7 @@ index 509fd07b0a2f07788e9f62e961001f79fd649c23..dde2763f22ec15763605790109191092
      }
  
      std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
-@@ -755,7 +758,7 @@ namespace ps2recomp
+@@ -756,7 +759,7 @@ namespace ps2recomp
  
          return fmt::format("{{ __m128 src = ctx->vu0_vf[{}]; "
                             "src = _mm_mul_ps(src, _mm_set1_ps({})); "
@@ -154,10 +154,10 @@ index 509fd07b0a2f07788e9f62e961001f79fd649c23..dde2763f22ec15763605790109191092
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index 32fac7482b773084dc9af22aeb0a15337d19524e..5f514c35b3f63fe5a98106e68f81f47e5559736e 100644
+index 4cb6bd5..b65894e 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
-@@ -1023,9 +1023,13 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+@@ -1038,9 +1038,13 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
  }
  #define PS2_QFSRV(rs, rt, sa) ps2_qfsrv((__m128i)(rs), (__m128i)(rt), (uint32_t)(sa))
  #define PS2_PCPYLD(rs, rt) _mm_unpacklo_epi64(rt, rs)

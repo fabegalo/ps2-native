@@ -1,9 +1,10 @@
 perf(recompiler): raw EE image branch targets stay labels, not function starts
 
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index d4f0441..c244877 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2699,7 +2699,10 @@ namespace ps2recomp
+@@ -2715,7 +2715,10 @@ namespace ps2recomp
                              fallthrough = false;
                          if ((inst.opcode == OPCODE_BNE || inst.opcode == OPCODE_BNEL) && inst.rs == inst.rt)
                              taken = false;

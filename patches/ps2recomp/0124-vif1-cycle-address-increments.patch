@@ -1,9 +1,10 @@
 Advance VIF1 cycle and destination counters without per-vector divisions; preserve skips, fills and VU wrapping.
 
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 9f9a004..aa311c1 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -574,20 +574,22 @@
+@@ -574,20 +574,22 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
              {
                  const uint8_t *srcBase = data + pos;
                  uint32_t srcIndex = 0u;
@@ -22,17 +23,15 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
 -                        destVec = (vuAddr + (writeIndex / wl) * cl + cyclePos) & 0x3FFu;
 -                    }
 -                    else
--                    {
--                        destVec = (vuAddr + writeIndex) & 0x3FFu;
--                    }
 +                    const uint32_t destVec = nextDestVec;
 +                    // Advance once per write, including fill cycles, without dividing per vector.
 +                    ++nextDestVec;
 +                    if (++nextCyclePos == wl)
-+                    {
+                     {
+-                        destVec = (vuAddr + writeIndex) & 0x3FFu;
 +                        nextCyclePos = 0u;
 +                        nextDestVec += cycleSkip;
-+                    }
+                     }
 +                    nextDestVec &= 0x3FFu;
  
                      uint32_t destOff = destVec * 16u;

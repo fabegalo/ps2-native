@@ -1,20 +1,10 @@
 Route the existing test pad state through the native IOP host adapter as well as HLE; preserve packet layout and release the override mutex before querying the host.
 
-diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
---- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
-+++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
-@@ -85,6 +85,7 @@
-     };
- 
-     PadDebugSnapshot getPadDebugSnapshot();
-+    bool getPadOverrideState(uint16_t& buttons, uint8_t& lx, uint8_t& ly, uint8_t& rx, uint8_t& ry);
-     void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
-     void clearPadOverrideState();
- }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index 6509c25..9cd617a 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-@@ -473,13 +473,15 @@
+@@ -473,13 +473,15 @@ namespace ps2_stubs
      {
          (void)rdram;
          bool connected = true;
@@ -35,7 +25,7 @@ diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kern
          }
          std::lock_guard<std::mutex> lock(g_padStateMutex);
          PadPortState *portState = lookupPadPortStateLocked(static_cast<int>(getRegU32(ctx, 4)),
-@@ -1032,6 +1034,18 @@
+@@ -1032,6 +1034,18 @@ namespace ps2_stubs
          return snapshot;
      }
  
@@ -54,7 +44,20 @@ diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kern
      void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
      {
          std::lock_guard<std::mutex> lock(g_padOverrideMutex);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
+index cca90fa..c97c688 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.h
+@@ -85,6 +85,7 @@ namespace ps2_stubs
+     };
+ 
+     PadDebugSnapshot getPadDebugSnapshot();
++    bool getPadOverrideState(uint16_t& buttons, uint8_t& lx, uint8_t& ly, uint8_t& rx, uint8_t& ry);
+     void setPadOverrideState(uint16_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry);
+     void clearPadOverrideState();
+ }
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index b2da24d..7b6098a 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
 @@ -1,5 +1,6 @@
@@ -64,75 +67,36 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
  #include <cstring>
  
  namespace
-@@ -27,96 +28,102 @@
+@@ -27,96 +28,102 @@ namespace
  
  bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
  {
 -    if (!data || size < 32 || port < 0 || port > 1 || slot != 0 || (port != 0 && !IsGamepadAvailable(port)))
 +    if (!data || size < 32 || port < 0 || port > 1 || slot != 0)
          return false;
-+
+ 
 +    uint16_t btns = 0xFFFFu;
 +    uint8_t axes[4] = {kPadStickCenter, kPadStickCenter, kPadStickCenter, kPadStickCenter};
 +    const bool overridden = ps2_stubs::getPadOverrideState(btns, axes[2], axes[3], axes[0], axes[1]);
 +    if (!overridden && port != 0 && !IsGamepadAvailable(port)) return false;
- 
++
      std::memset(data, 0, 32);
      data[0] = 0x01;
      data[1] = kPadAnalogMarker;
      data[2] = 0xFF;
      data[3] = 0xFF;
 -    data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
-+    std::memcpy(data + 4, axes, sizeof axes);
-+    if (!overridden)
-+    {
-+        const int kGamepad = port;
-+        const bool useGamepad = IsGamepadAvailable(kGamepad);
-+        auto clearBit = [&btns](uint16_t mask)
-+        { btns &= ~mask; };
- 
+-
 -    uint16_t btns = 0xFFFFu;
 -    const int kGamepad = port;
 -    const bool useGamepad = IsGamepadAvailable(kGamepad);
 -    auto clearBit = [&btns](uint16_t mask)
 -    { btns &= ~mask; };
-+        if (useGamepad)
-+        {
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
-+                clearBit(PAD_UP);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
-+                clearBit(PAD_DOWN);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
-+                clearBit(PAD_LEFT);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
-+                clearBit(PAD_RIGHT);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
-+                clearBit(PAD_CROSS);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
-+                clearBit(PAD_CIRCLE);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
-+                clearBit(PAD_SQUARE);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
-+                clearBit(PAD_TRIANGLE);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
-+                clearBit(PAD_L1);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
-+                clearBit(PAD_R1);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
-+                clearBit(PAD_L2);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
-+                clearBit(PAD_R2);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
-+                clearBit(PAD_START);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
-+                clearBit(PAD_SELECT);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
-+                clearBit(PAD_L3);
-+            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
-+                clearBit(PAD_R3);
- 
+-
 -    if (useGamepad)
--    {
++    std::memcpy(data + 4, axes, sizeof axes);
++    if (!overridden)
+     {
 -        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
 -            clearBit(PAD_UP);
 -        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
@@ -165,7 +129,11 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 -            clearBit(PAD_L3);
 -        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
 -            clearBit(PAD_R3);
--
++        const int kGamepad = port;
++        const bool useGamepad = IsGamepadAvailable(kGamepad);
++        auto clearBit = [&btns](uint16_t mask)
++        { btns &= ~mask; };
+ 
 -        float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
 -        float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
 -        float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
@@ -205,6 +173,41 @@ diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
 -            clearBit(PAD_START);
 -        if (IsKeyDown(KEY_TAB))
 -            clearBit(PAD_SELECT);
++        if (useGamepad)
++        {
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
++                clearBit(PAD_UP);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
++                clearBit(PAD_DOWN);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
++                clearBit(PAD_LEFT);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
++                clearBit(PAD_RIGHT);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
++                clearBit(PAD_CROSS);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
++                clearBit(PAD_CIRCLE);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
++                clearBit(PAD_SQUARE);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
++                clearBit(PAD_TRIANGLE);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
++                clearBit(PAD_L1);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
++                clearBit(PAD_R1);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
++                clearBit(PAD_L2);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
++                clearBit(PAD_R2);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
++                clearBit(PAD_START);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
++                clearBit(PAD_SELECT);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
++                clearBit(PAD_L3);
++            if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
++                clearBit(PAD_R3);
++
 +            float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
 +            float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
 +            float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);

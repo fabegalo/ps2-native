@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index e024e6f..1ba6696 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -19,6 +19,12 @@
+@@ -19,6 +19,12 @@ namespace { thread_local uint32_t g_lastDispatchedPc = 0u; thread_local uint32_t
  
  namespace
  {
@@ -13,7 +15,7 @@
      constexpr int KE_OK = 0;
      constexpr int KE_ERROR = -1;
      constexpr int KE_ILLEGAL_PRIORITY = -403;
-@@ -636,7 +642,7 @@
+@@ -636,7 +642,7 @@ void EeScheduler::run()
          }
          try
          {
@@ -22,7 +24,7 @@
              m_guestExecuting.store(true, std::memory_order_release);
              function(m_rdram, &context, &m_runtime);
              m_guestExecuting.store(false, std::memory_order_release);
-@@ -674,7 +680,7 @@
+@@ -674,7 +680,7 @@ void EeScheduler::run()
          }
  
          processPendingEvents();
@@ -31,7 +33,7 @@
          {
              GuestThread *preempted = currentThread();
              assert(preempted != nullptr);
-@@ -741,6 +747,11 @@
+@@ -741,6 +747,11 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
      }
  
      const GuestThread *running = currentThread();
@@ -43,7 +45,7 @@
      if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
      {
          m_rescheduleRequested = true;
-@@ -2165,6 +2176,7 @@
+@@ -2168,6 +2179,7 @@ void EeScheduler::applyPendingPreemption()
      }
      GuestThread *self = currentThread();
      assert(self != nullptr);
@@ -51,9 +53,11 @@
      enqueueReady(*self, !m_timeSliceExpired);
      m_currentThreadId = 0;
      m_rescheduleRequested = false;
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+index aaa6e54..73a2178 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
-@@ -184,7 +184,7 @@
+@@ -184,7 +184,7 @@ namespace ps2_syscalls
              return true;
          }
          GuestInvocation invocation{};
@@ -62,7 +66,7 @@
          invocation.context.pc = call.endFunction;
          SET_GPR_U32(&invocation.context, 4, call.endParameter);
          SET_GPR_U32(&invocation.context, 28, call.gp);
-@@ -199,7 +199,7 @@
+@@ -199,7 +199,7 @@ namespace ps2_syscalls
      {
          auto& pending = runtime->memory().transferState()->pendingApiRpc;
          for (const auto& [client, call] : pending) {

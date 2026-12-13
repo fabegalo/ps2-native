@@ -4,7 +4,7 @@ A PS2 card gives no PS1-protocol response (0x81 0x52/0x53/0x57/0x58), as on hard
 so mcman rejects the PS1 probe; truncated-packet errors name the command and sizes.
 
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index d181ae54c9dbfeb50cde6fff4ef6631f27bb4daf..9a5aea3fa15e324b63a1ec0a1962c40ec22267d4 100644
+index d181ae5..9a5aea3 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -109,6 +109,11 @@ namespace ps2x::iop::detail
@@ -99,7 +99,7 @@ index d181ae54c9dbfeb50cde6fff4ef6631f27bb4daf..9a5aea3fa15e324b63a1ec0a1962c40e
          case 0xf0: {
              require(5); const uint8_t mode=input[2]; MgBlock bytes{},output{};
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index 9e7515209ac78084e3f2593e0814e3f2cb4196fb..b020df003671aa348c3b95cb634ad950bc6b9399 100644
+index 9e75152..b020df0 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -36,6 +36,8 @@ namespace ps2x::iop::detail

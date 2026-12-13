@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index 439c2ad09c597f5dc26922016f9d1ad0d82b0f1c..8bf06987b07743859f1c56959b0a064e9c67b252 100644
+index 439c2ad..8bf0698 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -318,6 +318,9 @@ public:
@@ -13,10 +13,10 @@ index 439c2ad09c597f5dc26922016f9d1ad0d82b0f1c..8bf06987b07743859f1c56959b0a064e
      // EE timers advance from the scheduler's emulated EE-cycle clock. The
      // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index fafd57bfd8262ca6eb28c814481452f69e47cb47..3a895f5ea2f8373591163c0e995909d98e9458c7 100644
+index c8665e9..04a7cd0 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1500,8 +1500,12 @@ uint32_t EeScheduler::invocationStackTop()
+@@ -1501,8 +1501,12 @@ uint32_t EeScheduler::invocationStackTop()
      {
          return existing->second;
      }
@@ -30,7 +30,7 @@ index fafd57bfd8262ca6eb28c814481452f69e47cb47..3a895f5ea2f8373591163c0e995909d9
      if (top == 0u)
      {
          throw std::runtime_error("EE invocation stack space exhausted");
-@@ -1585,6 +1589,8 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
+@@ -1586,6 +1590,8 @@ int EeScheduler::setIrqCauseEnabled(bool dmac, uint32_t cause, bool enabled)
  void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
  {
      assertExecutor();
@@ -40,10 +40,10 @@ index fafd57bfd8262ca6eb28c814481452f69e47cb47..3a895f5ea2f8373591163c0e995909d9
      if (cause < 32u && (mask & (1u << cause)) == 0u)
      {
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index caf70fe04f7719edf81d907bad1111f74b12c748..defef18229ea093595676afc6426e39eac52d409 100644
+index 6acc7b5..6c2a2d5 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -1232,6 +1232,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1241,6 +1241,12 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
          return true;
      }
  
@@ -56,7 +56,7 @@ index caf70fe04f7719edf81d907bad1111f74b12c748..defef18229ea093595676afc6426e39e
      if (address == 0x1000E010u)
      {
          const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
-@@ -2675,6 +2681,12 @@ int PS2Memory::pollDmaRegisters()
+@@ -2686,6 +2692,12 @@ int PS2Memory::pollDmaRegisters()
      return progressed;
  }
  

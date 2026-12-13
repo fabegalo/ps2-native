@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index e4c4a4d91a8618b2b57d19e3a39062a3a271e430..b283524c8841fa1e9dbd04aca15dd945245e14f6 100644
+index e4c4a4d..b283524 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -33,7 +33,7 @@ namespace ps2x::iop::detail
@@ -21,7 +21,7 @@ index e4c4a4d91a8618b2b57d19e3a39062a3a271e430..b283524c8841fa1e9dbd04aca15dd945
  
      void IopMemory::attachSpu2(IopSpu2Backend* backend, const uint64_t* cycle)
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index a32d1b0e0a0c4d0952c7776a2f94a9fdcd03969d..c7408dc9418a3bab3758a24ce60c8d9a9c15767e 100644
+index a32d1b0..c7408dc 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -55,7 +55,7 @@ namespace ps2x::iop::detail
@@ -34,7 +34,7 @@ index a32d1b0e0a0c4d0952c7776a2f94a9fdcd03969d..c7408dc9418a3bab3758a24ce60c8d9a
          [[nodiscard]] bool hasSpu2Backend() const noexcept { return m_spu2Backend != nullptr; }
          void attachHost(IopHost* host) { m_host = host; }
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index e254423a8707ed0fcb1c0cc5dbfbabeb1cbb0762..e5507ce9bf01432ea4602eb9f4ae2d5dd99d24fa 100644
+index e254423..e5507ce 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -124,9 +124,10 @@ namespace ps2x::iop::detail
@@ -110,7 +110,7 @@ index e254423a8707ed0fcb1c0cc5dbfbabeb1cbb0762..e5507ce9bf01432ea4602eb9f4ae2d5d
      {
          m_impl->rpc.onSifTransfer(transfer);
 diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
-index fd134aa3b2d38cf1f6b870997bca99c32ce71351..4d68cb8b2e1c032db04e845d1b1705df2138ba81 100644
+index fd134aa..4d68cb8 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
 @@ -5,6 +5,7 @@
@@ -132,7 +132,7 @@ index fd134aa3b2d38cf1f6b870997bca99c32ce71351..4d68cb8b2e1c032db04e845d1b1705df
          [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
          [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
 diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.cpp b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
-index e079455abd9c053cd8d6ec453b90c6d9b5a0be0c..a3d0175c47558b95ebb5f11ae899accc3ac5cf94 100644
+index e079455..a3d0175 100644
 --- a/ps2xIOP/src/emulator/services/iop_module_loader.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_module_loader.cpp
 @@ -7,6 +7,8 @@
@@ -229,7 +229,7 @@ index e079455abd9c053cd8d6ec453b90c6d9b5a0be0c..a3d0175c47558b95ebb5f11ae899accc
      {
          const std::string translated = host.translateGuestPath(guestPath);
 diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.h b/ps2xIOP/src/emulator/services/iop_module_loader.h
-index e3da58f067f47fcfd1929d4041a0724fd2982471..e6962da0a4d7c1c08bd6965b796340c7b1d08662 100644
+index e3da58f..e6962da 100644
 --- a/ps2xIOP/src/emulator/services/iop_module_loader.h
 +++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
 @@ -4,6 +4,7 @@
@@ -249,7 +249,7 @@ index e3da58f067f47fcfd1929d4041a0724fd2982471..e6962da0a4d7c1c08bd6965b796340c7
          [[nodiscard]] static bool readElfFromGuest(IopHost &host, uint32_t guestAddress, std::vector<uint8_t> &bytes);
          [[nodiscard]] static bool readElfFromIopRam(const IopMemory &memory, uint32_t iopAddress, std::vector<uint8_t> &bytes);
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index ac2e65e5a3c78d11fc6b6f8735f302a33fa58ddd..0d22a0724e091975cbc1c6af26d5bd93bcfe9bf2 100644
+index ac2e65e..0d22a07 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -25,6 +25,8 @@ namespace ps2x::iop::detail
@@ -309,7 +309,7 @@ index ac2e65e5a3c78d11fc6b6f8735f302a33fa58ddd..0d22a0724e091975cbc1c6af26d5bd93
          const auto found = m_sifRegisters.find(reg);
          return found == m_sifRegisters.end() ? 0u : found->second;
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index 5ae913085c35ce0ed3cfa59c6db53f43d5c96811..a887bc92435295e182478e8334318221961843e2 100644
+index 5ae9130..a887bc9 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -6,6 +6,8 @@
@@ -340,7 +340,7 @@ index 5ae913085c35ce0ed3cfa59c6db53f43d5c96811..a887bc92435295e182478e8334318221
          uint32_t m_eeCommandBuffer = 0;
          std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
-index 34ba1c5098b1b9ed6e562b2758f910abec0b1ac5..85cef1b8f0f1a9c21136adcb90185f1b5c5b8def 100644
+index 34ba1c5..85cef1b 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -3,10 +3,12 @@

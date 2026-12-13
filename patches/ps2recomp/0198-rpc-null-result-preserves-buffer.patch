@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index ed7034e..7e88c70 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -492,8 +492,6 @@
+@@ -492,8 +492,6 @@ namespace ps2x::iop::detail
                                                            0u,
                                                            server.gp);
          }
@@ -9,7 +11,7 @@
          if (request.receive.address != 0u && request.receive.size != 0u && returnPointer != 0u)
          {
              const uint32_t physical = IopMemory::physicalAddress(returnPointer);
-@@ -608,8 +606,8 @@
+@@ -608,8 +606,8 @@ namespace ps2x::iop::detail
                  const auto pending = m_apiRequests.find(token);
                  if (pending == m_apiRequests.end()) { m_calls.erase(thread); continue; }
                  const auto& api = pending->second;

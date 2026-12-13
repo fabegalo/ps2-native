@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 851c1b9..5d6da6e 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-@@ -664,17 +664,9 @@
+@@ -664,17 +664,9 @@ namespace ps2_stubs
              const auto query=normalizeGuestMcPathLocked(port,path.empty()?".":path);
              auto& cached=g_mcDirEntries; auto& cursor=g_mcDirCursor;
              if(flags==0) {

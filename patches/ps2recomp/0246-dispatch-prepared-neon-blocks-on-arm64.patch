@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+index e586e46..6a1b9d4 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
-@@ -321,9 +321,15 @@
+@@ -321,9 +321,15 @@ namespace pcsx2vu1
          while ((vpuStat & 0x100u) != 0u && vu.cycle < budgetEnd)
          {
              const uint32_t pc = vu.VI[REG_TPC].UL;

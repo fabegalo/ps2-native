@@ -1,6 +1,19 @@
 Cache EE function override lookups per call target
 
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 7f9b8e5..2c5aa43 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -191,6 +191,7 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+     m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
+     m_functionOverrides.swap(overrides);
+     m_activeAotModules.swap(active);
++    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+ 
+ void EeScheduler::setExecutableArguments(std::vector<std::string> arguments)
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 51dce37..e1fa557 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1246,8 +1246,50 @@ namespace
@@ -80,18 +93,8 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      const RecompiledFunction fn = override ? *override :
          (generatedFunctionTableSlot(address, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr);
      if (fn != nullptr) return fn;
-diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
---- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -191,6 +191,7 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
-     m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
-     m_functionOverrides.swap(overrides);
-     m_activeAotModules.swap(active);
-+    g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
- }
- 
- void EeScheduler::setExecutableArguments(std::vector<std::string> arguments)
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 0134409..e8c4e1a 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -24,6 +24,9 @@ struct PS2Memory::TransferState

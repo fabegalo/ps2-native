@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index c8b5975..f18606f 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -1834,6 +1834,26 @@
+@@ -1834,6 +1834,26 @@ namespace
                         firstWord != 0u;
              };
  
@@ -27,7 +29,7 @@
              for (size_t index = 0; index < candidates.size(); ++index)
              {
                  if (candidates[index].hasConservativeShape)
-@@ -1849,7 +1869,8 @@
+@@ -1849,7 +1869,8 @@ namespace
                  }
  
                  const bool hasConservativeAnchor = dedicatedPointerSection || hasClassDescriptorShape(index) ||

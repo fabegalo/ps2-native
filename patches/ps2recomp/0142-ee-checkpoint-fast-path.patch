@@ -1,6 +1,7 @@
 EE checkpoint fast path: the IPU output release clock accumulates lazily and is applied before any IPU access (exact), and the per-block checkpoint only runs fromIPU servicing and the GIF_STAT FQC clear when they have work.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 371a1cf..84b9d38 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -214,13 +214,20 @@ namespace
@@ -24,7 +25,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      std::atomic<uint64_t> g_ioMapGeneration{1u};
      struct HotIoSlots
-@@ -816,7 +823,10 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -825,7 +832,10 @@ bool PS2Memory::initialize(size_t ramSize)
  void PS2Memory::resetEeTimers() noexcept
  {
      if (g_lazyEeTimers.owner == this)
@@ -36,7 +37,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      m_eeTimers = {};
  }
  
-@@ -929,6 +939,32 @@ namespace
+@@ -938,6 +948,32 @@ namespace
          lazy.pending = 0u;
          lazy.budget = 0u;
      }
@@ -69,7 +70,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  }
  
  uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
-@@ -937,28 +973,42 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -946,28 +982,42 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      {
          return 0u;
      }
@@ -127,7 +128,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      if (lazy.pending < lazy.budget)
          return 0u;
      const uint32_t interruptMask = stepEeTimers(m_eeTimers, lazy.pending);
-@@ -1318,6 +1368,7 @@ uint64_t PS2Memory::read64(uint32_t address)
+@@ -1327,6 +1377,7 @@ uint64_t PS2Memory::read64(uint32_t address)
      // libmpeg polls IPU_CMD/IPU_TOP with ld: DATA in the low word, BUSY in bit 63.
      if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
      {
@@ -135,7 +136,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          serviceIpuDma();
          return static_cast<uint64_t>(m_ipu.readRegister(address)) |
                 (static_cast<uint64_t>(m_ipu.readRegister(address + 4u)) << 32);
-@@ -1347,6 +1398,7 @@ __m128i PS2Memory::read128(uint32_t address)
+@@ -1356,6 +1407,7 @@ __m128i PS2Memory::read128(uint32_t address)
      if (!scratch && physAddr == 0x10007000u) // IPU_out_FIFO
      {
          alignas(16) uint8_t fifoData[16];
@@ -143,7 +144,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_ipu.readOutputFifo(fifoData);
          serviceIpuDma();
          return _mm_loadu_si128(reinterpret_cast<const __m128i *>(fifoData));
-@@ -1601,6 +1653,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1610,6 +1662,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
      {
          alignas(16) uint8_t fifoData[16];
          _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
@@ -151,7 +152,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_ipu.writeInputFifo(fifoData);
          return;
      }
-@@ -1644,6 +1697,8 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1653,6 +1706,8 @@ void PS2Memory::write128(uint32_t address, __m128i value)
  
  bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  {
@@ -160,7 +161,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      if (g_vif1Worker &&
          ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
           ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u) && (value & 0x100u) &&
-@@ -1716,6 +1771,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1725,6 +1780,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  
      if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
      {
@@ -168,7 +169,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_ipu.writeRegister(address, value);
          return true;
      }
-@@ -2394,6 +2450,7 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
+@@ -2405,6 +2461,7 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
  
      // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
      m_toIpuLastTag = false;
@@ -176,7 +177,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      m_ipu.inputAvailable();
      return true;
  }
-@@ -2515,6 +2572,7 @@ void PS2Memory::serviceIpuDma()
+@@ -2526,6 +2583,7 @@ void PS2Memory::serviceIpuDma()
      static constexpr uint32_t kFromIpu = 0x1000B000u;
      if ((*hotIoSlots(this, m_ioRegisters).fromIpuChcr & 0x100u) == 0u)
          return;
@@ -184,7 +185,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
      uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
      // fromIPU stays active until the decoder has produced the requested quadwords.
-@@ -2584,6 +2642,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2595,6 +2653,7 @@ void PS2Memory::processPendingTransfers()
          constexpr uint32_t kGifFqcMask = 0x1F000000u;
          uint32_t &gifStat = m_ioRegisters[kGifStat];
          gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
@@ -192,7 +193,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      }
  
      const bool gifDeferred = hadGif && !inlineGifVif1 && postTransfers(*this, m_pendingGifTransfers, true);
-@@ -3362,6 +3421,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -3373,6 +3432,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
      if (address >= Ps2Ipu::kRegCmd && address < Ps2Ipu::kRegTop + 0x10u)
      {
          // Pollers wait for BUSY to clear, which needs fromIPU to keep draining output.

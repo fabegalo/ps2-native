@@ -1,28 +1,8 @@
-diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
---- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
-+++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
-@@ -31,7 +31,7 @@
-         ~GSCommandFpScope() { std::fesetenv(&previous); }
-     };
- 
--    inline void pause()
-+    inline void spinPause()
-     {
- #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
-         _mm_pause();
-@@ -73,7 +73,7 @@
-             const auto spinEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
-             while (m_queuedCount.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < spinEnd)
-                 for (int i = 0; i < 64; ++i)
--                    pause();
-+                    spinPause();
-             lock.lock();
-             m_workerSleeping = true;
-             m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index 458f4ae..1db6f2b 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
-@@ -257,8 +257,12 @@
+@@ -257,8 +257,12 @@ elseif(WIN32)
      include(ExternalProject)
  
      set(FFMPEG_PREBUILT_TAG "n7.1-241205")
@@ -36,3 +16,25 @@ diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
  
      set(FFMPEG_PREFIX_DIR "${CMAKE_BINARY_DIR}/ThirdParty/ffmpeg-prefix")
      set(FFMPEG_SOURCE_DIR "${FFMPEG_PREFIX_DIR}/src/ffmpeg_external")
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index de5f5e0..cbd7f07 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -31,7 +31,7 @@ namespace
+         ~GSCommandFpScope() { std::fesetenv(&previous); }
+     };
+ 
+-    inline void pause()
++    inline void spinPause()
+     {
+ #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+         _mm_pause();
+@@ -73,7 +73,7 @@ void GSAsyncBackend::worker()
+             const auto spinEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+             while (m_queuedCount.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < spinEnd)
+                 for (int i = 0; i < 64; ++i)
+-                    pause();
++                    spinPause();
+             lock.lock();
+             m_workerSleeping = true;
+             m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });

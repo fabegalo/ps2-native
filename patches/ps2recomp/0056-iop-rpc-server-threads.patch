@@ -1,8 +1,8 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_kernel.cpp b/ps2xIOP/src/emulator/core/iop_kernel.cpp
-index 7a8f8560f252c86733dd05f48ae34117cf51e250..4b2a70ecda17202ea25f33c509dbd1cbc5d27d51 100644
+index bed5106..e17c382 100644
 --- a/ps2xIOP/src/emulator/core/iop_kernel.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_kernel.cpp
-@@ -297,6 +297,9 @@ namespace ps2x::iop::detail
+@@ -304,6 +304,9 @@ namespace ps2x::iop::detail
          case 41:
              setV0(0);
              return true;
@@ -13,7 +13,7 @@ index 7a8f8560f252c86733dd05f48ae34117cf51e250..4b2a70ecda17202ea25f33c509dbd1cb
              return false;
          }
 diff --git a/ps2xIOP/src/emulator/core/iop_kernel.h b/ps2xIOP/src/emulator/core/iop_kernel.h
-index 96a5dd2aae32095c2d978d126bf534f2421ac24f..0a77e481a6f412da410e2a11d01ec5934d49d634 100644
+index 96a5dd2..0a77e48 100644
 --- a/ps2xIOP/src/emulator/core/iop_kernel.h
 +++ b/ps2xIOP/src/emulator/core/iop_kernel.h
 @@ -87,6 +87,12 @@ namespace ps2x::iop::detail
@@ -37,7 +37,7 @@ index 96a5dd2aae32095c2d978d126bf534f2421ac24f..0a77e481a6f412da410e2a11d01ec593
      };
  }
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 8431a2107c13ba7fd12fd0e41936951db1f7198a..820ba8d6387154a471e4520e35e8c47690a3e171 100644
+index 8431a21..820ba8d 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -458,6 +458,11 @@ namespace ps2x::iop::detail
@@ -72,7 +72,7 @@ index 8431a2107c13ba7fd12fd0e41936951db1f7198a..820ba8d6387154a471e4520e35e8c476
                      if (totalCycles == before)
                          ++totalCycles;
 diff --git a/ps2xIOP/src/emulator/iop_emulator_const.h b/ps2xIOP/src/emulator/iop_emulator_const.h
-index 700459740dd51ae1d979d9845ee6016840388b02..84468a3d88c56252c2ce0a2acb439c17c8730d93 100644
+index 7004597..84468a3 100644
 --- a/ps2xIOP/src/emulator/iop_emulator_const.h
 +++ b/ps2xIOP/src/emulator/iop_emulator_const.h
 @@ -3,6 +3,7 @@
@@ -84,7 +84,7 @@ index 700459740dd51ae1d979d9845ee6016840388b02..84468a3d88c56252c2ce0a2acb439c17
  // NTSC field cadence (approximately 59.94 Hz).  VBlank imports are
  // scheduler waits, not no-op timing hints: returning immediately lets
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index d5ad6d28688a369f27fb5f304dc3e493184978c3..ac2e65e5a3c78d11fc6b6f8735f302a33fa58ddd 100644
+index d5ad6d2..ac2e65e 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -3,6 +3,7 @@
@@ -203,7 +203,7 @@ index d5ad6d28688a369f27fb5f304dc3e493184978c3..ac2e65e5a3c78d11fc6b6f8735f302a3
      {
          for (auto server = m_servers.begin(); server != m_servers.end();)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index 9f055944bc14ce452a6d85cec765d98e6beacd10..5ae913085c35ce0ed3cfa59c6db53f43d5c96811 100644
+index 9f05594..5ae9130 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -1,6 +1,7 @@

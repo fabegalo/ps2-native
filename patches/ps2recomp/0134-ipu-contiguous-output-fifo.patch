@@ -1,6 +1,7 @@
 Retain IPU output in contiguous storage, consuming by cursor while preserving FIFO release latency, BUSY and command rollback.
 
 diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime/ps2_ipu.h
+index bfa385c..bd14dc9 100644
 --- a/ps2xRuntime/include/runtime/ps2_ipu.h
 +++ b/ps2xRuntime/include/runtime/ps2_ipu.h
 @@ -4,7 +4,6 @@
@@ -11,7 +12,7 @@ diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime
  #include <functional>
  #include <vector>
  
-@@ -42,7 +41,7 @@
+@@ -42,7 +41,7 @@ public:
      void feedDmaInput(const uint8_t *data, size_t size);
      size_t takeOutput(uint8_t *destination, size_t maxBytes);
      // Decoded data becomes visible after a hardware-like latency; games re-arm fromIPU expecting the IPU to lag.
@@ -20,7 +21,7 @@ diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime
      void advance(uint64_t eeCycles);
      // Latency before output becomes visible: games re-arm fromIPU right after starting a command and
      // expect no data yet. Keep it short; movie players busy-wait on the drain.
-@@ -51,9 +50,11 @@
+@@ -51,9 +50,11 @@ public:
      // A command is only finished once its output fits in the 8-quadword OUT FIFO; until fromIPU drains
      // the rest it stays BUSY, which is what callers wait on before using the decoded data.
      static constexpr size_t kOutputFifoBytes = 8u * 16u;
@@ -33,7 +34,7 @@ diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime
      struct Snapshot
      {
          uint32_t bitPos = 0;
-@@ -111,7 +112,8 @@
+@@ -111,7 +112,8 @@ private:
      InputSource m_inputSource;
      std::vector<uint8_t> m_dmaInput;
      size_t m_dmaCursor = 0;
@@ -44,9 +45,10 @@ diff --git a/ps2xRuntime/include/runtime/ps2_ipu.h b/ps2xRuntime/include/runtime
      uint64_t m_releaseCycles = 0;
  
 diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
+index 238edd3..58c10d4 100644
 --- a/ps2xRuntime/src/lib/ps2_ipu.cpp
 +++ b/ps2xRuntime/src/lib/ps2_ipu.cpp
-@@ -272,6 +272,7 @@
+@@ -272,6 +272,7 @@ void Ps2Ipu::reset()
      m_dmaInput.clear();
      m_dmaCursor = 0;
      m_output.clear();
@@ -54,7 +56,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
      m_releasedBytes = 0;
      m_releaseCycles = 0;
      m_intraMatrix.fill(16u);
-@@ -358,7 +359,7 @@
+@@ -358,7 +359,7 @@ void Ps2Ipu::writeInputFifo(const uint8_t *quadword)
  
  void Ps2Ipu::advance(uint64_t eeCycles)
  {
@@ -63,7 +65,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
      {
          m_releaseCycles = 0;
          return;
-@@ -369,7 +370,7 @@
+@@ -369,7 +370,7 @@ void Ps2Ipu::advance(uint64_t eeCycles)
      if (m_releaseCycles < kEeCyclesPerMacroblock)
          return;
      m_releaseCycles = 0;
@@ -72,7 +74,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
  }
  
  bool Ps2Ipu::readOutputFifo(uint8_t *quadword)
-@@ -409,8 +410,16 @@
+@@ -409,8 +410,16 @@ void Ps2Ipu::inputAvailable()
  size_t Ps2Ipu::takeOutput(uint8_t *destination, size_t maxBytes)
  {
      const size_t count = std::min(maxBytes, outputBytes());
@@ -91,7 +93,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_ipu.cpp b/ps2xRuntime/src/lib/ps2_ipu.cpp
      m_releasedBytes -= count;
      return count;
  }
-@@ -427,11 +436,17 @@
+@@ -427,11 +436,17 @@ void Ps2Ipu::restore(const Snapshot &state)
      m_dcPred = state.dcPred;
      m_quantizerScale = state.quantizerScale;
      m_output.resize(state.outputSize);

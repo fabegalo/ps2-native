@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_cpu.cpp b/ps2xIOP/src/emulator/core/iop_cpu.cpp
-index cada3b5aa407daef546ea14caba67650242180eb..072085260a753152ae5230c027c269ae0c76d09b 100644
+index cada3b5..0720852 100644
 --- a/ps2xIOP/src/emulator/core/iop_cpu.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_cpu.cpp
 @@ -323,9 +323,9 @@ namespace ps2x::iop::detail
@@ -15,7 +15,7 @@ index cada3b5aa407daef546ea14caba67650242180eb..072085260a753152ae5230c027c269ae
              {
                  const uint32_t status = cpu.cop0[12];
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
-index 85cef1b8f0f1a9c21136adcb90185f1b5c5b8def..e1249c223507522a60374d82d93c0a27aa7a89c9 100644
+index 85cef1b..e1249c2 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -277,9 +277,14 @@ namespace ps2x::iop
@@ -36,7 +36,7 @@ index 85cef1b8f0f1a9c21136adcb90185f1b5c5b8def..e1249c223507522a60374d82d93c0a27
          }
          // EESYNC must actually publish BOOTEND; a loaded-module count is not completion.
 diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
-index 388298a2fb7d73e522a38fa9a086a0b48ec21d7f..28c54f292a19d49cfcd5410a4f7f6c4a4cc8e4bf 100644
+index 388298a..28c54f2 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -62,8 +62,8 @@ else {{ cpu.lo = uint32_t(a / b); cpu.hi = uint32_t(a % b); }}'''

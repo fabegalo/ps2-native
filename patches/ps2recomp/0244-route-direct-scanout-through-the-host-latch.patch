@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/runtime/gs/gs_frontend.h
+index 0222b3d..faf71f3 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_frontend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_frontend.h
-@@ -130,7 +130,7 @@
+@@ -130,7 +130,7 @@ public:
      bool isDebugHistoryPaused() const;
      void setDebugHistoryPaused(bool paused);
      bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
@@ -11,9 +12,10 @@ diff --git a/ps2xRuntime/include/runtime/gs/gs_frontend.h b/ps2xRuntime/include/
                                            uint32_t &outWidth,
                                            uint32_t &outHeight,
 diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
+index 836a3ff..187a26f 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_types.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_types.h
-@@ -288,6 +288,9 @@
+@@ -288,6 +288,9 @@ struct GSPresentationRequest
      GSFrameReg preferredSource{};
      uint32_t preferredDestFbp = 0;
      bool hasPreferredSource = false;
@@ -23,7 +25,7 @@ diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/run
  };
  
  struct PresentationFrame
-@@ -298,6 +301,7 @@
+@@ -298,6 +301,7 @@ struct PresentationFrame
      uint32_t displayFbp = 0;
      uint32_t sourceFbp = 0;
      bool usedPreferred = false;
@@ -32,9 +34,10 @@ diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/run
      explicit operator bool() const
      {
 diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index 38b4eff..d0189a2 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-@@ -541,7 +541,7 @@
+@@ -541,7 +541,7 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
      return request;
  }
  
@@ -43,7 +46,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
  {
      GSPresentationRequest request{};
      PresentationFrame frame{};
-@@ -555,9 +555,12 @@
+@@ -555,9 +555,12 @@ void GS::latchHostPresentationFrame()
              m_hostPresentationFrame.clear();
              m_hasHostPresentationFrame = false;
              m_hostPresentationWidth = m_hostPresentationHeight = 0u;
@@ -57,7 +60,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
          std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
          if (m_backend)
          {
-@@ -584,11 +587,12 @@
+@@ -584,11 +587,12 @@ void GS::latchHostPresentationFrame()
          m_hasHostPresentationFrame = hasFrame;
      }
  
@@ -72,9 +75,10 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_
  
  bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index d53d1fe..f4c9fa1 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -408,6 +408,7 @@
+@@ -408,6 +408,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
  {
      static uint64_t s_lastPresentationTick = std::numeric_limits<uint64_t>::max();
      static bool s_hasLatchedInitialFrame = false;
@@ -82,7 +86,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      static uint32_t s_lastDisplayFbp = std::numeric_limits<uint32_t>::max();
      static uint32_t s_lastSourceFbp = std::numeric_limits<uint32_t>::max();
      static bool s_lastPreferred = false;
-@@ -474,11 +475,18 @@
+@@ -474,11 +475,18 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
      if (needsLatch)
      {
@@ -103,7 +107,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
      {
          outWidth = (s_lastWidth != 0u) ? s_lastWidth : FB_WIDTH;
          outHeight = (s_lastHeight != 0u) ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
-@@ -2919,7 +2927,8 @@
+@@ -2919,7 +2927,8 @@ void PS2Runtime::run(bool initializeSystem)
              (screenHeight - dstHeight) * 0.5f,
              dstWidth,
              dstHeight};

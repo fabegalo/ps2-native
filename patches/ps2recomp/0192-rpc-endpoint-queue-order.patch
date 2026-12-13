@@ -1,26 +1,8 @@
---- a/ps2xIOP/src/emulator/services/iop_rpc.h
-+++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -7,6 +7,7 @@
- #include <array>
- #include <cstdint>
- #include <deque>
-+#include <map>
- #include <optional>
- #include <string>
- #include <vector>
-@@ -109,7 +110,8 @@
-         IopHost &m_host;
-         IopMemory &m_memory;
-         IopKernel &m_kernel;
--        std::unordered_map<uint32_t, RpcServer> m_servers;
-+        std::multimap<uint32_t, RpcServer> m_servers;
-+        std::vector<uint32_t> m_queueOrder;
-         uint32_t m_nextDmaId = 1u;
-         bool m_sifInitialized = false;
-         bool m_holdBootEnd = false;
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index f080a57..faf984e 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -44,6 +44,7 @@
+@@ -44,6 +44,7 @@ namespace ps2x::iop::detail
          m_pendingCommands.clear();
          m_pendingRpc.clear();
          m_queueThreads.clear();
@@ -28,7 +10,7 @@
          m_calls.clear();
      }
  
-@@ -306,7 +307,16 @@
+@@ -306,7 +307,16 @@ namespace ps2x::iop::detail
              server.callbackBuffer = m_memory.read32(stackPointer + 20u);
              server.queue = m_memory.read32(stackPointer + 24u);
              server.priority = m_kernel.currentPriority();
@@ -46,7 +28,7 @@
              if (server.serverData != 0u)
              {
                  m_memory.write32(server.serverData + 0x20u, server.sid);
-@@ -320,6 +330,8 @@
+@@ -320,6 +330,8 @@ namespace ps2x::iop::detail
              setV0(0);
              return true;
          case 19: // SetRpcQueue(queue, thread)
@@ -55,7 +37,7 @@
              m_queueThreads[cpu.gpr[4]] = static_cast<int>(cpu.gpr[5]);
              setV0(cpu.gpr[4]);
              return true;
-@@ -328,6 +340,8 @@
+@@ -328,6 +340,8 @@ namespace ps2x::iop::detail
              setV0(0);
              return true;
          case 22: // RpcLoop: the thread now serves this queue's requests
@@ -64,7 +46,7 @@
              if (const IopThread *thread = m_kernel.currentThread())
                  m_queueThreads[cpu.gpr[4]] = thread->id;
              m_kernel.sleepCurrent(cpu);
-@@ -778,14 +792,16 @@
+@@ -778,14 +792,16 @@ namespace ps2x::iop::detail
  
      void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
      {
@@ -89,3 +71,25 @@
      }
  
      int IopRpcBridge::serverPriority(uint32_t sid) const noexcept
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 763e4cf..9296f70 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <deque>
++#include <map>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -109,7 +110,8 @@ namespace ps2x::iop::detail
+         IopHost &m_host;
+         IopMemory &m_memory;
+         IopKernel &m_kernel;
+-        std::unordered_map<uint32_t, RpcServer> m_servers;
++        std::multimap<uint32_t, RpcServer> m_servers;
++        std::vector<uint32_t> m_queueOrder;
+         uint32_t m_nextDmaId = 1u;
+         bool m_sifInitialized = false;
+         bool m_holdBootEnd = false;

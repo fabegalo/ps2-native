@@ -1,9 +1,10 @@
 Use read-only register lookups for inactive fromIPU DMA and avoid duplicate GIF status lookups; keep output latency, empty-DMA completion and FIFO status timing.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 682f483..c009c3b 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2040,8 +2040,8 @@
+@@ -2051,8 +2051,8 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
  void PS2Memory::serviceIpuDma()
  {
      static constexpr uint32_t kFromIpu = 0x1000B000u;
@@ -14,7 +15,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          return;
      uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
      uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
-@@ -2863,9 +2863,13 @@
+@@ -2874,9 +2874,13 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
  
      if (address == 0x10003020u) // GIF_STAT
      {

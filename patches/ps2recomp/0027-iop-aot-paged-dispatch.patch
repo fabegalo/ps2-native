@@ -2,7 +2,7 @@ Use direct paged IOP AOT lookup; preserve byte validation and console-local life
 Avoid tree traversal for each instruction and allocate only populated code pages.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 8f6e938926293f1f71710021dc96aee69d5b98b0..27f7d1a7ffa4725d4a65c11448a1b4820f56f569 100644
+index 8f6e938..27f7d1a 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -463,7 +463,7 @@ namespace ps2x::iop::detail
@@ -15,7 +15,7 @@ index 8f6e938926293f1f71710021dc96aee69d5b98b0..27f7d1a7ffa4725d4a65c11448a1b482
                  cpu.stopped = true;
                  lastError = error.what();
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
-index b9a82734d9385366dcb35d52c827341628ca4287..1f1abaf16224ced690f52281c72c7135a048f2d5 100644
+index b9a8273..1f1abaf 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 @@ -53,33 +53,44 @@ size_t IopAotRegistry::bind(std::span<const uint8_t> image, uint32_t base,
@@ -74,7 +74,7 @@ index b9a82734d9385366dcb35d52c827341628ca4287..1f1abaf16224ced690f52281c72c7135
  }
  }
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
-index 9a2e2952754f52640a257bfeef723cb18c62188b..51ea1548e8a2ed411fa43feae796e82853eb4310 100644
+index 9a2e295..51ea154 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_registry.h
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
 @@ -1,9 +1,9 @@

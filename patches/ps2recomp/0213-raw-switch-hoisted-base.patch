@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index f3d3c02..f6b5628 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2680,9 +2680,11 @@
+@@ -2696,9 +2696,11 @@ namespace ps2recomp
          R5900Decoder decoder;
          // A bounds-checked switch: SLTIU/BEQZ/LUI/SLL/ADDIU/ADDU/LW/JR. The branch delay slot
          // either constructs the table base or (independentDelay) is an unrelated ALU instruction
@@ -15,7 +17,7 @@
              if (pc < base + span) return;
              std::array<Instruction, 8> pattern{};
              Instruction delay{};
-@@ -2692,7 +2694,7 @@
+@@ -2708,7 +2710,7 @@ namespace ps2recomp
                  const Instruction decoded = decoder.decodeInstruction(address, readWord(address), false);
                  if (independentDelay && slot == 2u) delay = decoded;
                  else {
@@ -24,7 +26,7 @@
                      pattern[i++] = decoded;
                  }
              }
-@@ -2700,6 +2702,35 @@
+@@ -2716,6 +2718,35 @@ namespace ps2recomp
              const auto& high = pattern[2]; const auto& shift = pattern[3];
              const auto& low = pattern[4]; const auto& sum = pattern[5];
              const auto& load = pattern[6]; const auto& jump = pattern[7];
@@ -60,7 +62,7 @@
              if (hoistedShift) {
                  if (high.opcode != OPCODE_LUI || !high.rt ||
                      sum.opcode != OPCODE_SPECIAL || sum.function != SPECIAL_ADDU) return;
-@@ -2736,13 +2767,15 @@
+@@ -2752,13 +2783,15 @@ namespace ps2recomp
              }
              if (bound.opcode != OPCODE_SLTIU || !bound.rt || !bound.rs || bound.rt == bound.rs ||
                  !bound.immediate || bound.immediate > 1000u ||
@@ -79,7 +81,7 @@
                  load.opcode != OPCODE_LW || load.rs != sum.rd || !load.rt ||
                  jump.opcode != OPCODE_SPECIAL || jump.function != SPECIAL_JR || jump.rs != load.rt)
                  return;
-@@ -2769,7 +2802,7 @@
+@@ -2785,7 +2818,7 @@ namespace ps2recomp
                      return;
                  }
                  if (written && (written == bound.rs || written == bound.rt || written == high.rt ||
@@ -88,7 +90,7 @@
                      return;
              }
              const uint32_t fallback = decoder.getBranchTarget(guard);
-@@ -2786,6 +2819,7 @@
+@@ -2802,6 +2835,7 @@ namespace ps2recomp
              matchWordTable(pc, false);
              matchWordTable(pc, true);
              matchWordTable(pc, false, true);

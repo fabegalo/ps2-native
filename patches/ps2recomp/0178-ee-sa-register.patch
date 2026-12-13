@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/special_translator.cpp b/ps2xRecomp/src/lib/special_translator.cpp
+index 6de85ed..ff73f7b 100644
 --- a/ps2xRecomp/src/lib/special_translator.cpp
 +++ b/ps2xRecomp/src/lib/special_translator.cpp
-@@ -124,10 +124,11 @@
+@@ -125,10 +125,11 @@ namespace ps2recomp
              return fmt::format("if (GPR_U64(ctx, {}) == 0) SET_GPR_U64(ctx, {}, GPR_U64(ctx, {}));", inst.rt, inst.rd, inst.rs);
          case SPECIAL_MOVN:
              return fmt::format("if (GPR_U64(ctx, {}) != 0) SET_GPR_U64(ctx, {}, GPR_U64(ctx, {}));", inst.rt, inst.rd, inst.rs);

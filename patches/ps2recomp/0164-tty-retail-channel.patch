@@ -1,6 +1,7 @@
 fix(runtime): sceTty* behave as a retail console without a DECI2 host
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
+index 6eb35d9..0d7fedc 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/TTY.cpp
 @@ -37,23 +37,38 @@ namespace ps2_stubs

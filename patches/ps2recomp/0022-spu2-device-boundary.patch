@@ -2,7 +2,7 @@ Connect SPU2 registers, DMA and interrupts to the console-owned audio device on 
 Preserve AOT-visible layouts and generated headers.
 
 diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
-index da2bcbf281b1c62c9a725dd81811ef9af019459f..218aa38c20b2fe4d77089f3cece24c719c7a1510 100644
+index da2bcbf..218aa38 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
 @@ -1,6 +1,7 @@
@@ -23,7 +23,7 @@ index da2bcbf281b1c62c9a725dd81811ef9af019459f..218aa38c20b2fe4d77089f3cece24c71
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
 diff --git a/ps2xIOP/include/ps2x/iop/iop_spu2.h b/ps2xIOP/include/ps2x/iop/iop_spu2.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5080e03aaf57d265962b42d3197812b6fd255174
+index 0000000..5080e03
 --- /dev/null
 +++ b/ps2xIOP/include/ps2x/iop/iop_spu2.h
 @@ -0,0 +1,17 @@
@@ -45,7 +45,7 @@ index 0000000000000000000000000000000000000000..5080e03aaf57d265962b42d3197812b6
 +};
 +}
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index 0d18a03572dd2dc62ff693c6f0ae79d28c0a88e8..d4061a498c77a29473aa944476ef11927ff8bfbd 100644
+index 0d18a03..d4061a4 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -2,6 +2,8 @@
@@ -194,7 +194,7 @@ index 0d18a03572dd2dc62ff693c6f0ae79d28c0a88e8..d4061a498c77a29473aa944476ef1192
          const uint32_t blockControlAddress = address - sizeof(uint32_t);
          const uint32_t madrAddress = address - 2u * sizeof(uint32_t);
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index 370dad2d3482d7a5d30b738a34cc5667b42bfc15..bf71cb14b6f07220fd83b98794bc316813e2ba5a 100644
+index 370dad2..bf71cb1 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -6,6 +6,7 @@
@@ -227,7 +227,7 @@ index 370dad2d3482d7a5d30b738a34cc5667b42bfc15..bf71cb14b6f07220fd83b98794bc3168
          std::vector<uint8_t> m_owned;
          std::vector<uint8_t> m_scratch;
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 0352071826e04272143b6d2e83f0983d530406ed..c63c8959b64205828980046d4adb2db5acb34b6e 100644
+index 0352071..c63c895 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -195,6 +195,15 @@ namespace ps2x::iop::detail
@@ -287,7 +287,7 @@ index 0352071826e04272143b6d2e83f0983d530406ed..c63c8959b64205828980046d4adb2db5
                      }
 diff --git a/ps2xRuntime/include/runtime/host_devices.h b/ps2xRuntime/include/runtime/host_devices.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f01f1beda6da86780dfe9619eabba3ce388cc3da
+index 0000000..f01f1be
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/host_devices.h
 @@ -0,0 +1,21 @@
@@ -313,7 +313,7 @@ index 0000000000000000000000000000000000000000..f01f1beda6da86780dfe9619eabba3ce
 + return it == ps2HostDevicesMap.end() ? nullptr : it->second;
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index 113b1b291f861c46e86e420cd955acf4b21c3812..df2a980e2590e823fb9983248ced32eabf0b6265 100644
+index 113b1b2..df2a980 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -1,4 +1,10 @@
@@ -328,7 +328,7 @@ index 113b1b291f861c46e86e420cd955acf4b21c3812..df2a980e2590e823fb9983248ced32ea
  #include "ps2_runtime.h"
  #include "ps2_stubs.h"
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
-index ebe81e73a856f4ed45e44a32dbeca5dfab0ead7c..eab33c6295c215331db77211632d9013544021fe 100644
+index ebe81e7..eab33c6 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
 @@ -45,6 +45,7 @@ public:

@@ -1,5 +1,5 @@
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index dd44312..b974e67 100644
+index 238dfdf..4ba637d 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 @@ -97,8 +97,10 @@ namespace ps2recomp
@@ -90,16 +90,7 @@ index dd44312..b974e67 100644
      }
  
      std::string CodeGenerator::translateVU_VCALLMS(const Instruction &inst)
-@@ -193,7 +205,7 @@ namespace ps2recomp
-     std::string CodeGenerator::translateVU_VCALLMSR(const Instruction &inst)
-     {
-         // VCALLMSR calls a VU0 microprogram at address stored in integer register
--        uint8_t vis_reg_idx = inst.rd; // Source integer register (vis)
-+        uint8_t vis_reg_idx = inst.rd & 15; // Source integer register (vis)
- 
-         return fmt::format(
-             "{{ "
-@@ -792,7 +804,7 @@ namespace ps2recomp
+@@ -793,7 +805,7 @@ namespace ps2recomp
      std::string CodeGenerator::translateVU_VLQI(const Instruction &inst)
      {
          // LQI.dest ft, (is++)
@@ -108,7 +99,7 @@ index dd44312..b974e67 100644
          std::string out = "{ ";
          if (ft != 0)
              out += fmt::format("ctx->vu0_vf[{0}] = _mm_blendv_ps(ctx->vu0_vf[{0}], _mm_castsi128_ps(READ128({1})), {2}); ", ft,
-@@ -805,7 +817,7 @@ namespace ps2recomp
+@@ -806,7 +818,7 @@ namespace ps2recomp
      std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
      {
          // SQI.dest fs, (it++): fs is the rd field, the address register it is the rt field.
@@ -117,7 +108,7 @@ index dd44312..b974e67 100644
          std::string out = fmt::format("{{ const uint32_t addr = {}; "
                                        "WRITE128(addr, _mm_castps_si128(_mm_blendv_ps(_mm_castsi128_ps(READ128(addr)), ctx->vu0_vf[{}], {}))); ",
                                        vu0MemAddr(fmt::format("ctx->vi[{}]", it)), fs, vuDestMask(inst.vectorInfo.vectorField));
-@@ -817,7 +829,7 @@ namespace ps2recomp
+@@ -818,7 +830,7 @@ namespace ps2recomp
      std::string CodeGenerator::translateVU_VLQD(const Instruction &inst)
      {
          // LQD.dest ft, (--is)
@@ -126,7 +117,7 @@ index dd44312..b974e67 100644
          std::string out = "{ ";
          if (is != 0)
              out += fmt::format("ctx->vi[{0}] = static_cast<uint16_t>(ctx->vi[{0}] - 1); ", is);
-@@ -830,7 +842,7 @@ namespace ps2recomp
+@@ -831,7 +843,7 @@ namespace ps2recomp
      std::string CodeGenerator::translateVU_VSQD(const Instruction &inst)
      {
          // SQD.dest fs, (--it): fs is the rd field, the address register it is the rt field.
@@ -136,10 +127,10 @@ index dd44312..b974e67 100644
          if (it != 0)
              out += fmt::format("ctx->vi[{0}] = static_cast<uint16_t>(ctx->vi[{0}] - 1); ", it);
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
-index 894cb88..f60b5b3 100644
+index 2cc5c62..0119b53 100644
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -2225,6 +2225,20 @@ void register_code_generator_tests()
+@@ -2395,6 +2395,20 @@ void register_code_generator_tests()
              t.IsTrue(ilwr.find("ctx->vi[3]) & 0xFFu) << 4)) + 4u") != std::string::npos, "ILWR.y should read word 1 of quadword VI[is]");
          });
  

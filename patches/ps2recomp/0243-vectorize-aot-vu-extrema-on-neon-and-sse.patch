@@ -1,4 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
+index 884a580..3d142e7 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h
 @@ -13,6 +13,11 @@
@@ -13,7 +14,7 @@ diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src
  #include <cfenv>
  #include <cmath>
  #include <float.h>
-@@ -148,6 +153,35 @@
+@@ -148,6 +153,35 @@ namespace pcsx2vu1_aot_ops
          return result;
      }
  
@@ -49,7 +50,7 @@ diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src
      template <u32 Upper, u32 Lower>
      inline void step(VURegs *VU)
      {
-@@ -194,7 +228,7 @@
+@@ -194,7 +228,7 @@ namespace pcsx2vu1_aot_ops
                  VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
  
              VU1.code = Upper;
@@ -58,7 +59,7 @@ diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_aot_step.h b/ps2xRuntime/src
  
              VU->VI[REG_I].UL = Lower;
              memset(&lregs, 0, sizeof(lregs));
-@@ -243,7 +277,7 @@
+@@ -243,7 +277,7 @@ namespace pcsx2vu1_aot_ops
              }
  
              VU1.code = Upper;

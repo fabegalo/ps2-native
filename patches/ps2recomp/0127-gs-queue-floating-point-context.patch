@@ -1,25 +1,7 @@
 Preserve floating-point control for every queued GS operation, including deferred Flush, image transfers and raster callbacks.
 
-diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
---- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
-+++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
-@@ -1,6 +1,7 @@
- #pragma once
- #include "runtime/gs/gs_backend.h"
- #include <condition_variable>
-+#include <cfenv>
- #include <cstddef>
- #include <cstdint>
- #include <deque>
-@@ -45,6 +46,7 @@
-     {
-         std::function<void()> run;
-         size_t bytes;
-+        std::fenv_t environment;
-     };
- 
- protected:
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index 5f52d0f..cbb1414 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 @@ -7,6 +7,22 @@
@@ -45,7 +27,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
      // Bound how far the EE may run ahead of rasterization.
      constexpr size_t kMaxQueuedCommands = 65536u;
      constexpr size_t kMaxQueuedBytes = 64u * 1024u * 1024u;
-@@ -44,6 +60,7 @@
+@@ -44,6 +60,7 @@ void GSAsyncBackend::worker()
          {
              try
              {
@@ -53,7 +35,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
                  command.run();
              }
              catch (...)
-@@ -69,7 +86,11 @@
+@@ -69,7 +86,11 @@ void GSAsyncBackend::post(std::function<void()> run, size_t bytes)
      });
      if (m_error)
          std::rethrow_exception(m_error);
@@ -66,7 +48,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
      m_queuedBytes += bytes;
      ++m_posted;
      lock.unlock();
-@@ -184,22 +205,6 @@
+@@ -184,22 +205,6 @@ GSTransferSnapshot GSAsyncBackend::GetTransferSnapshot() const
  
  namespace
  {
@@ -89,7 +71,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
      class GSAsyncCommandBackend final : public GSAsyncBackend, public GSCommandBackend
      {
      public:
-@@ -210,20 +215,20 @@
+@@ -210,20 +215,20 @@ namespace
          {
              if (!size) return;
              std::vector<uint8_t> bytes(data, data + size);
@@ -113,7 +95,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
                  if (mirrored)
                  {
                      GSCommandPacketScope scope(inner);
-@@ -234,17 +239,6 @@
+@@ -234,17 +239,6 @@ namespace
              }, size);
          }
      private:
@@ -131,3 +113,23 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
          GSCommandBackend* m_commands;
      };
  }
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+index 140bba5..f14e2f9 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "runtime/gs/gs_backend.h"
+ #include <condition_variable>
++#include <cfenv>
+ #include <cstddef>
+ #include <cstdint>
+ #include <deque>
+@@ -45,6 +46,7 @@ private:
+     {
+         std::function<void()> run;
+         size_t bytes;
++        std::fenv_t environment;
+     };
+ 
+ protected:

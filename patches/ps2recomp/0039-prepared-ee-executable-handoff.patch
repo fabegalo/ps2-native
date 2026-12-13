@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index 5fc4b46db14ad85ffc08d5dd8316143a9154fc21..159b2b40bb911fd6a300338318d540a1888cec08 100644
+index 5fc4b46..159b2b4 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -19,6 +19,8 @@
@@ -37,7 +37,7 @@ index 5fc4b46db14ad85ffc08d5dd8316143a9154fc21..159b2b40bb911fd6a300338318d540a1
      bool m_rescheduleRequested = false;
      bool m_timeSliceExpired = false;
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3cb1f019c 100644
+index 3c09a79..96e04f7 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,4 +1,5 @@
@@ -259,7 +259,7 @@ index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3
      {
          m_threads.erase(id);
      }
-@@ -1649,7 +1768,7 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
+@@ -1650,7 +1769,7 @@ void EeScheduler::bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram)
      m_rdram = rdram;
      if (m_currentThreadId == 0)
      {
@@ -268,7 +268,7 @@ index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3
          assert(main != nullptr);
          assert(main->status == EeThreadStatus::Ready);
          removeReady(*main);
-@@ -2293,7 +2412,7 @@ void EeScheduler::renewTimeSlice()
+@@ -2296,7 +2415,7 @@ void EeScheduler::renewTimeSlice()
  
  void EeScheduler::copyMainContextToRuntime()
  {
@@ -277,7 +277,7 @@ index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3
      if (main)
      {
          m_runtime.m_cpuContext = main->context;
-@@ -2313,7 +2432,7 @@ void EeScheduler::publishIdleDebugContext()
+@@ -2316,7 +2435,7 @@ void EeScheduler::publishIdleDebugContext()
      // Temporary IRQ/RPC/alarm invocations deliberately return to PC=0. Once
      // the scheduler is idle, show a real EE thread context instead of leaving
      // the debugger pinned to that completed dispatcher frame.
@@ -287,10 +287,10 @@ index 10732277c21fd7a59316be709efaf5f44e74458c..731bcc7211742d6cc710d72e183136a3
      {
          for (const auto &[id, candidate] : m_threads)
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-index c3400aaa35251c741d8114ca0cd9ad248766c195..3c2a31646a85fb555c4c363a0a7f3adfde1fbdac 100644
+index cf82473..ef81776 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-@@ -181,9 +181,9 @@ namespace ps2_syscalls
+@@ -183,9 +183,9 @@ namespace ps2_syscalls
          setReturnS32(ctx, KE_OK);
      }
  

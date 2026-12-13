@@ -1,6 +1,7 @@
 Cache the hot MMIO slots read at every EE checkpoint, advance power-of-two EE timer clocks by shifts, reuse DMA chain buffers and keep VU1 data in the image so a host JIT can run on it in place.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index c009c3b..2d06455 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -9,6 +9,7 @@
@@ -97,7 +98,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      struct DmaTagView
      {
          uint16_t qwc = 0;
-@@ -258,6 +338,7 @@ PS2Memory::PS2Memory()
+@@ -267,6 +347,7 @@ PS2Memory::PS2Memory()
  
  PS2Memory::~PS2Memory()
  {
@@ -105,7 +106,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      transferState(true);
      if (m_rdram)
      {
-@@ -285,7 +366,7 @@ PS2Memory::~PS2Memory()
+@@ -294,7 +375,7 @@ PS2Memory::~PS2Memory()
      }
      if (m_vu1Data)
      {
@@ -114,7 +115,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_vu1Data = nullptr;
      }
      if (m_vu0Code)
-@@ -317,7 +398,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -326,7 +407,7 @@ bool PS2Memory::initialize(size_t ramSize)
          delete[] m_vu0Code;
          delete[] m_vu0Data;
          delete[] m_vu1Code;
@@ -123,7 +124,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_rdram = nullptr;
          m_scratchpad = nullptr;
          ps2SetScratchpadHostPtr(nullptr);
-@@ -374,6 +455,10 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -383,6 +464,10 @@ bool PS2Memory::initialize(size_t ramSize)
          // Aligned MMIO addresses collided in the hot GIF_STAT lookup during EE timer updates.
          m_ioRegisters.max_load_factor(0.25f);
          m_ioRegisters.reserve(256);
@@ -134,7 +135,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          // The ELF/HLE entry assumes a runnable DMAC; expose the same DMAE value to guest reads.
          m_ioRegisters[0x1000E000u] = 1u;
  
-@@ -398,7 +483,7 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -407,7 +492,7 @@ bool PS2Memory::initialize(size_t ramSize)
          std::memset(m_vu0Data, 0, PS2_VU0_DATA_SIZE);
  
          m_vu1Code = new uint8_t[PS2_VU1_CODE_SIZE];
@@ -143,7 +144,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          std::memset(m_vu1Code, 0, PS2_VU1_CODE_SIZE);
          std::memset(m_vu1Data, 0, PS2_VU1_DATA_SIZE);
          markVU0CodeModified();
-@@ -441,11 +526,8 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -450,11 +535,8 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      {
      }
  
@@ -156,7 +157,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      uint32_t interruptMask = 0u;
      for (size_t index = 0; index < m_eeTimers.size(); ++index)
-@@ -456,12 +538,41 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -465,12 +547,41 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
              continue;
          }
  
@@ -204,16 +205,16 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          if (ticks == 0u)
          {
              continue;
-@@ -1414,7 +1525,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
-                     uint32_t asp = (chcr >> 4) & 0x3u;
-                     const bool tieEnabled = (chcr & (1u << 7)) != 0u;
-                     const int kMaxChainTags = 4096;
+@@ -1425,7 +1536,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     // Only bounds runaway (circular) chains: a frame's display
+                     // list can hold several thousand tags.
+                     const int kMaxChainTags = 1 << 20;
 -                    std::vector<uint8_t> chainBuf;
 +                    std::vector<uint8_t> chainBuf = takeChainBuffer();
  
                      auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                      {
-@@ -2040,8 +2151,7 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
+@@ -2051,8 +2162,7 @@ size_t PS2Memory::pullToIpu(uint8_t *destination, size_t maxQuadwords)
  void PS2Memory::serviceIpuDma()
  {
      static constexpr uint32_t kFromIpu = 0x1000B000u;
@@ -223,7 +224,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          return;
      uint32_t &madr = m_ioRegisters[kFromIpu + 0x10u];
      uint32_t &qwc = m_ioRegisters[kFromIpu + 0x20u];
-@@ -2170,7 +2280,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2181,7 +2291,7 @@ void PS2Memory::processPendingTransfers()
              }
          }
      }
@@ -232,7 +233,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      const bool hadVif0 = !m_pendingVif0Transfers.empty();
      for (auto &p : m_pendingVif0Transfers)
-@@ -2228,7 +2338,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2239,7 +2349,7 @@ void PS2Memory::processPendingTransfers()
              }
          }
      }
@@ -241,7 +242,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
      for (auto &p : m_pendingVif1Transfers)
-@@ -2286,7 +2396,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2297,7 +2407,7 @@ void PS2Memory::processPendingTransfers()
              }
          }
      }

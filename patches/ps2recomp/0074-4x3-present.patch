@@ -2,7 +2,7 @@ Present the GS picture at 4:3 whatever the framebuffer width: the CRTC stretches
 whole display, so pixels are not square.
 
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 6bd0bd5fabcfa4040c050c3d8f35c99e339e76bf..837937a8f0dd9c3f2b555da7848e30eeba8c1861 100644
+index 6bd0bd5..837937a 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -2654,9 +2654,10 @@ void PS2Runtime::run()

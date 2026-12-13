@@ -1,9 +1,10 @@
 VIF1/VU1 thread: submit GIF output from the worker through the arbiter into the (self-locking) GS frontend instead of replaying it on the EE thread, and return its DMA buffers to the EE chain pool.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index cd0399a..98ae686 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -331,17 +331,6 @@ namespace
+@@ -340,17 +340,6 @@ namespace
  {
      struct Vif1Worker
      {
@@ -21,7 +22,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          PS2Memory *owner = nullptr;
          std::thread thread;
          std::mutex mutex;
-@@ -354,9 +343,8 @@ namespace
+@@ -363,9 +352,8 @@ namespace
          std::atomic<bool> busy{false};
          // EE thread only.
          bool completionPending = false;
@@ -33,7 +34,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      };
  
      Vif1Worker *g_vif1Worker = nullptr;
-@@ -395,6 +383,8 @@ namespace
+@@ -404,6 +392,8 @@ namespace
              try
              {
                  worker->owner->processVIF1Data(job.data(), static_cast<uint32_t>(job.size()));
@@ -42,7 +43,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              }
              catch (const std::exception &error)
              {
-@@ -511,45 +501,26 @@ namespace
+@@ -520,45 +510,26 @@ namespace
          memory.m_ioRegisters[kVif1Channel + 0x20u] = 0u;
      }
  
@@ -101,7 +102,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      }
  
      void stopVif1Worker(const PS2Memory &memory)
-@@ -608,10 +579,7 @@ namespace ps2vif1worker
+@@ -617,10 +588,7 @@ namespace ps2vif1worker
      {
          if (Vif1Worker *worker = t_vif1Worker)
          {
@@ -113,7 +114,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              return;
          }
          fn();
-@@ -2807,13 +2775,6 @@ namespace
+@@ -2818,13 +2786,6 @@ namespace
  
  void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
  {
@@ -127,7 +128,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      if (g_vif1Worker)
          ps2vif1worker::sync(*this);
      if (m_path3Masked || m_path3MaskedFifo.empty())
-@@ -2842,20 +2803,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -2853,20 +2814,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
  {
      if (!data || sizeBytes < 16)
          return;
@@ -150,6 +151,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      std::vector<uint8_t> stream;
      if (pathId == GifPathId::Path3)
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index d9ba181..aff7ba0 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -21,14 +21,14 @@ struct PS2Memory::TransferState

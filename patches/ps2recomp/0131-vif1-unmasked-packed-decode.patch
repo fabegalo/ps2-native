@@ -1,11 +1,12 @@
 Decode unmasked packed VIF1 formats directly in SSE2 registers where available; preserve the scalar path, lane replication, bounded V3 reads, ROW feedback and cycles.
 
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index aa311c1..03475d8 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -1,6 +1,9 @@
- // Based on Blackline Interactive implementation
+@@ -2,6 +2,9 @@
  #include "runtime/ps2_memory.h"
+ #include <algorithm>
  #include <cstring>
 +#if defined(_M_X64) || defined(__SSE2__)
 +#include <emmintrin.h>
@@ -13,7 +14,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
  
  enum VIFCmd : uint8_t
  {
-@@ -599,9 +602,6 @@
+@@ -599,9 +602,6 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                          continue;
                      }
  
@@ -23,11 +24,10 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
                      bool decoded = false;
  
                      // Fill cycles (CL < WL) unpack the next source vector without consuming it, like PCSX2's
-@@ -614,6 +614,54 @@
-                             ++srcIndex;
+@@ -615,6 +615,54 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                          decoded = true;
                      }
-+
+ 
 +#if defined(_M_X64) || defined(__SSE2__)
 +                    // Packed unmasked formats define every lane; decode in registers without scalar stack round trips.
 +                    if (srcVec && !maskEnable &&
@@ -75,6 +75,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/
 +                    uint32_t lanes[4] = {0u, 0u, 0u, 0u};
 +                    std::memcpy(lanes, m_vu1Data + destOff, sizeof(lanes));
 +                    uint32_t decompressed[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
- 
++
                      auto extend16 = [&](uint16_t raw) -> uint32_t
                      {
+                         if (zeroExtend)

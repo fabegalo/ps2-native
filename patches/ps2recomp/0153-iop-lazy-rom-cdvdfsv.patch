@@ -1,6 +1,7 @@
 Load the original rom0 CDVDFSV when EE code binds its SIDs
 
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
+index 5a4d35a..2ad06ac 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -143,6 +143,7 @@ namespace ps2x::iop

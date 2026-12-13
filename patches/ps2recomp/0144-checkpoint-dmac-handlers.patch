@@ -1,6 +1,22 @@
 Dispatch DMAC handlers for channels that finish at an EE checkpoint (fromIPU/toIPU), not at the next guest store.
 
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 3eb151a..7f9b8e5 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2110,6 +2110,10 @@ void EeScheduler::processPendingEvents()
+     processDueDeadlines();
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
++    if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
++    {
++        m_runtime.drainCompletedDmacHandlers(m_rdram);
++    }
+     for (uint32_t timer = 0u; timer < 4u; ++timer)
+     {
+         if ((timerInterrupts & (1u << timer)) != 0u)
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 84b9d38..0906ff8 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -225,6 +225,7 @@ namespace
@@ -11,7 +27,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      };
      LazyEeTimers g_lazyEeTimers; // EE executor thread
      void flushLazyIpu(PS2Memory &memory) noexcept;
-@@ -986,7 +987,7 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -995,7 +996,7 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      }
      lazy.pending += eeCycles;
      lazy.ipuPending += eeCycles;
@@ -20,7 +36,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          return 0u;
  
      HotIoSlots &slots = hotIoSlots(this, m_ioRegisters);
-@@ -1008,13 +1009,17 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -1017,13 +1018,17 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
          lazy.gifFqcSet = false;
      }
      lazy.slowPath = (*slots.fromIpuChcr & 0x100u) != 0u;
@@ -40,7 +56,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  }
  
  uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
-@@ -2605,6 +2610,8 @@ void PS2Memory::serviceIpuDma()
+@@ -2616,6 +2621,8 @@ void PS2Memory::serviceIpuDma()
  void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
  {
      static constexpr uint32_t kDStat = 0x1000E010u;
@@ -50,6 +66,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  
      uint32_t dstat = m_ioRegisters.count(kDStat) ? m_ioRegisters[kDStat] : 0u;
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index a798cc1..0134409 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -20,6 +20,10 @@ struct PS2Memory::TransferState
@@ -63,17 +80,3 @@ diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_
  // Optional VIF1/VU1 thread (PS2N_VU1_THREAD=1), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
  // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
  // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
-diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
---- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-+++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -2107,6 +2107,10 @@ void EeScheduler::processPendingEvents()
-     processDueDeadlines();
-     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
-     m_pendingEeTimerInterrupts = 0u;
-+    if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
-+    {
-+        m_runtime.drainCompletedDmacHandlers(m_rdram);
-+    }
-     for (uint32_t timer = 0u; timer < 4u; ++timer)
-     {
-         if ((timerInterrupts & (1u << timer)) != 0u)

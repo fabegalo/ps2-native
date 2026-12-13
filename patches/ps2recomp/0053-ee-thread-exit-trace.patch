@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index cad7b621c8a018ec20fe1079fc0492db24346a36..fafd57bfd8262ca6eb28c814481452f69e47cb47 100644
+index 031c40f..c8665e9 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -12,6 +12,8 @@
@@ -57,7 +57,7 @@ index cad7b621c8a018ec20fe1079fc0492db24346a36..fafd57bfd8262ca6eb28c814481452f6
          {
              m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-index 3c2a31646a85fb555c4c363a0a7f3adfde1fbdac..4d9d174f59ab072288944108783693c474710dda 100644
+index ef81776..5350308 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 @@ -73,6 +73,10 @@ namespace ps2_syscalls

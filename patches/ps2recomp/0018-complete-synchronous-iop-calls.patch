@@ -1,7 +1,7 @@
 Preserve synchronous IOP service execution until its real return; reject exhausted, interrupted or faulting calls before publishing RPC completion.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 09592cc2699ab292168cb38c0ee83c89968cded7..0352071826e04272143b6d2e83f0983d530406ed 100644
+index 09592cc..0352071 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -26,6 +26,7 @@

@@ -2,7 +2,7 @@ Combine repeated relocation masks and guard formats whose decoding fields can ch
 Preserve the existing loader relocation order; never execute a stale opcode or register selection.
 
 diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
-index bb44982aefad8920d821ee0cc2ad01ba47b0d791..31c728a46e08e00cde1e4c7c3feb108992199f38 100644
+index bb44982..31c728a 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -13,6 +13,11 @@ def operation(word, relocation=0):

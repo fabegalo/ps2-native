@@ -4,10 +4,10 @@ The OSD's XDEV9 loader thread entry is only address-taken; StartThread refused i
 the boot waited on its semaphore forever.
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-index 4d9d174f59ab072288944108783693c474710dda..9486de42c89abbcd8a5503613e91aa6d1bbcbd9b 100644
+index 5350308..674aacc 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
-@@ -273,6 +273,11 @@ namespace ps2_syscalls
+@@ -276,6 +276,11 @@ namespace ps2_syscalls
          }
          if (!runtime->hasFunction(target->entry))
          {

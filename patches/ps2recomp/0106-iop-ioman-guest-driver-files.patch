@@ -3,7 +3,7 @@ As ps2sdk ioman.c: a 16-entry iop_io_file_t table in IOP RAM, "dev[unit]:path" p
 fd = table index and -EBADF/-ENODEV/-EMFILE/-EINVAL, replacing the missing-import v0=0.
 
 diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
-index 3eb41190f592d93e98306535754579ce1e1dd5a8..78a99aa1725c0bfbe7191a5eb002548970e9bb73 100644
+index 3eb4119..78a99aa 100644
 --- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
 @@ -16,6 +16,27 @@ namespace ps2x::iop::detail
@@ -162,7 +162,7 @@ index 3eb41190f592d93e98306535754579ce1e1dd5a8..78a99aa1725c0bfbe7191a5eb0025489
          }
      }
 diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
-index 182f786b1763c570e78af60d39dc41584e37d9dc..67189e4adafbf8e57a5b820835de2c9bb9bcb498 100644
+index 182f786..67189e4 100644
 --- a/ps2xIOP/src/emulator/imports/iop_ioman.h
 +++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
 @@ -26,7 +26,15 @@ namespace ps2x::iop::detail

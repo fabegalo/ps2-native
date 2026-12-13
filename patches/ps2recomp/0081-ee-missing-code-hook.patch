@@ -1,6 +1,6 @@
 diff --git a/ps2xRuntime/include/runtime/ee_missing_code.h b/ps2xRuntime/include/runtime/ee_missing_code.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7052eb7381e377264a4fc6512a7af841085b7ee4
+index 0000000..7052eb7
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ee_missing_code.h
 @@ -0,0 +1,14 @@
@@ -19,7 +19,7 @@ index 0000000000000000000000000000000000000000..7052eb7381e377264a4fc6512a7af841
 +void ps2SetEeMissingCodeHook(EeMissingCodeHook hook);
 +bool ps2RunEeMissingCodeHook(PS2Runtime &runtime, uint32_t target);
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index f3dbf725cf7c5ad726b617d7f19a0a4710cf4c8d..9dd536e005cbb50014c154d23222569e956aa562 100644
+index fe07427..716e60c 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,5 +1,6 @@
@@ -39,7 +39,7 @@ index f3dbf725cf7c5ad726b617d7f19a0a4710cf4c8d..9dd536e005cbb50014c154d23222569e
              if (!running->invocations.empty())
              {
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 1bbf48129bbd55c2e4c415c983996f27a59835b3..9f6e3093235b6901a2969015da2a82661300d544 100644
+index 1bbf481..9f6e309 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -8,6 +8,7 @@

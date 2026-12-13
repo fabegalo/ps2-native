@@ -3,7 +3,7 @@ Observed original OSDSYS clears SIFINIT/CMDINIT after EESYNC sets BOOTEND; those
 Reference: PCSX2 pcsx2/IopMem.cpp and pcsx2/HwWrite.cpp (SBUS_F220/F230).
 
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index 58080fcbfc8b72930349b47bbe65264ee74e9352..f1ee2e73ff31486bd2c2729e97d6aebeb8b1c3ad 100644
+index 58080fc..f1ee2e7 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -140,7 +140,7 @@ namespace ps2x::iop::detail

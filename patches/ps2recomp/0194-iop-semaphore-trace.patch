@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index cfded83..d16aa34 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -290,12 +290,15 @@
+@@ -290,12 +290,15 @@ namespace ps2x::iop::detail
              const uint32_t ra = cpu.gpr[31];
              const ImportDisposition disposition = dispatchServiceImport(call, cpu);
              if (trace && !iequals(call.library, "sysclib") && !iequals(call.library, "intrman") &&

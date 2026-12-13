@@ -1,6 +1,8 @@
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index f761cd4..fdffa31 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
-@@ -83,7 +83,7 @@
+@@ -83,7 +83,7 @@ namespace ps2recomp
              {
                  const std::string rest = code.substr(at + 9, 24);
                  if (rest.rfind("memory().", 0) != 0 && rest.rfind("Load", 0) != 0 && rest.rfind("Store", 0) != 0 &&

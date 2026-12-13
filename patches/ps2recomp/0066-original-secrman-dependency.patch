@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index f0ee6c09fb1d998ae48d06411315be92663e232c..e254423a8707ed0fcb1c0cc5dbfbabeb1cbb0762 100644
+index f0ee6c0..e254423 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -153,9 +153,10 @@ namespace ps2x::iop::detail
@@ -76,7 +76,7 @@ index f0ee6c09fb1d998ae48d06411315be92663e232c..e254423a8707ed0fcb1c0cc5dbfbabeb
  
      IopEmulator::IopEmulator(IopHost &host)
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index 68215d5eea64f3bd1cae76c75fdf9a0c09fb0411..d9523ff24514b57e1d1168c2b8082c014c989d65 100644
+index 68215d5..d9523ff 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -106,6 +106,7 @@ PS2IopHostAdapter::~PS2IopHostAdapter()
@@ -165,7 +165,7 @@ index 68215d5eea64f3bd1cae76c75fdf9a0c09fb0411..d9523ff24514b57e1d1168c2b8082c01
      }
      if (stream)
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
-index a97da939fc02676826a018524b5e4f83bb0198c5..9179d469bbb711aa50db8d145c21d9364b6e7cff 100644
+index a97da93..9179d46 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
 @@ -112,7 +112,7 @@ private:

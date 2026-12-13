@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
+index 07741da..caf23ab 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp
-@@ -653,7 +653,15 @@
+@@ -653,7 +653,15 @@ static __fi void _vuSUBAw(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.w); }
  
  static __fi float _vuOpMUL(u32 fs, u32 ft)
  {

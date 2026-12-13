@@ -2,7 +2,7 @@ Restore existing bounded SIF register traces behind PS2N_DEVICE_TRACE, including
 No register behavior or default logging change; retain the existing 128-read/write limits.
 
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
-index a93d083bd5fa62317017d1543bbf5e68b2652067..dc254160def924794fccdf926a26fc082038175d 100644
+index a93d083..dc25416 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 @@ -7,6 +7,7 @@

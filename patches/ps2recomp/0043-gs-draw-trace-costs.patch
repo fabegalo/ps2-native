@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 7b78e67c9588ed5feea95a4155c1a03cb59c46e8..52fe43a9cf887974dc7b7bd49b8ba7e6c5e573ef 100644
+index 44d30fb..d32362c 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 @@ -19,6 +19,8 @@

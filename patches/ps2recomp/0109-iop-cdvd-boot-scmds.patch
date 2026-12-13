@@ -4,7 +4,7 @@ Serve sceCdBootCertify (XCDVDMAN export 70) through mechacon S-command 0x1A, whi
 the 4-byte ROM name as PCSX2 does, instead of the original export polling absent CDVD registers.
 
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
-index 497b5f365b839016516fc65e9d10cd876f4cfd66..55479d30942f335009c0b41b221eb81f1eda5aa0 100644
+index 497b5f3..55479d3 100644
 --- a/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -100,6 +100,10 @@ bool IopMagicGate::mecha(IopHost& host,uint8_t command,std::span<const uint8_t>
@@ -19,7 +19,7 @@ index 497b5f365b839016516fc65e9d10cd876f4cfd66..55479d30942f335009c0b41b221eb81f
          if(command==0x8f) { if(!input.empty() || m.phase<4)return fail();return true; }
          return false;
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-index cc83204a839c614181481478de7695fab3f096bd..aa8057fd2fe7dc9287e59a9d2b6206730034fd02 100644
+index cc83204..aa8057f 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 @@ -197,6 +197,7 @@ namespace ps2x::iop::detail

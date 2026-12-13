@@ -1,8 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index dde2763..75dc346 100644
+index 63a6cde..c80a3e1 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-@@ -182,20 +182,16 @@ namespace ps2recomp
+@@ -183,20 +183,16 @@ namespace ps2recomp
  
      std::string CodeGenerator::translateVU_VRNEXT(const Instruction &inst)
      {
@@ -33,7 +33,7 @@ index dde2763..75dc346 100644
      }
  
      std::string CodeGenerator::translateVU_VMADD_Field(const Instruction &inst)
-@@ -836,54 +832,26 @@ namespace ps2recomp
+@@ -837,54 +833,26 @@ namespace ps2recomp
      {
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          uint8_t ft_reg = inst.rt;
@@ -100,10 +100,10 @@ index dde2763..75dc346 100644
  
  }
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
-index b2daaee..0d8306f 100644
+index 495ca27..d419a6d 100644
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -2182,33 +2182,29 @@ void register_code_generator_tests()
+@@ -2352,33 +2352,29 @@ void register_code_generator_tests()
                       "jalr fallback should not dispatch directly to tail-jump delay slot");
          });
  

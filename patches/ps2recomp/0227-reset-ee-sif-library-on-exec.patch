@@ -1,27 +1,17 @@
-diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
---- a/ps2xRuntime/src/lib/ps2_runtime.cpp
-+++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -2777,6 +2777,7 @@
-     ps2vif1worker::sync(m_memory);
-     m_gs.refreshDisplaySnapshot();
-     ps2_syscalls::cancelIopApiRpc(this);
-+    ps2_stubs::resetSifState();
-     // The old EE kernel's SIF receive buffers and callbacks cannot outlive its address space.
-     m_memory.writeIORegister(0x1000c000u, 0u);
-     PS2IopTransport::writeSifRegister(this, 0x80000000u, 0u);
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 7a96b10..69cf1b1 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -15,6 +15,8 @@
- #include <iostream>
+@@ -16,6 +16,8 @@
  #include <limits>
  #include <stdexcept>
-+
-+namespace ps2_stubs { void resetSifState(); }
  
++namespace ps2_stubs { void resetSifState(); }
++
  namespace { thread_local uint32_t g_lastDispatchedPc = 0u; thread_local uint32_t g_recent[16][2] = {}; thread_local uint32_t g_recentAt = 0u; }
  
-@@ -458,6 +460,7 @@
+ namespace
+@@ -458,6 +460,7 @@ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
      bindAotModule(*module, module->linkedBase, m_rdram);
      setExecutableArguments(std::move(arguments));
      m_runtime.configureGuestHeap(static_cast<uint32_t>(end));
@@ -29,3 +19,15 @@ diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Ke
      PS2IopTransport::writeSifRegister(&m_runtime, 0x80000000u, 0u);
      PS2IopTransport::writeSifRegister(&m_runtime, 0x80000001u, 0u);
      PS2IopTransport::writeSifRegister(&m_runtime, 0x80000002u, 0u);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 6636375..a2893f3 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2777,6 +2777,7 @@ void PS2Runtime::prepareExecutableTransfer()
+     ps2vif1worker::sync(m_memory);
+     m_gs.refreshDisplaySnapshot();
+     ps2_syscalls::cancelIopApiRpc(this);
++    ps2_stubs::resetSifState();
+     // The old EE kernel's SIF receive buffers and callbacks cannot outlive its address space.
+     m_memory.writeIORegister(0x1000c000u, 0u);
+     PS2IopTransport::writeSifRegister(this, 0x80000000u, 0u);

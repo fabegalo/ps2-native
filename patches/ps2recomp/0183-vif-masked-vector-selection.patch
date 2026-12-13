@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 15f566f..8b324e9 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -572,6 +572,19 @@
+@@ -572,6 +572,19 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                  uint32_t nextCyclePos = 0u;
                  uint32_t nextDestVec = vuAddr;
                  const uint32_t cycleSkip = cl >= wl ? cl - wl : 0u;
@@ -20,7 +22,7 @@
                  for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
                  {
                      const uint32_t cyclePos = nextCyclePos;
-@@ -811,6 +824,24 @@
+@@ -811,6 +824,24 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                      const uint32_t colIdx = (cyclePos > 3u) ? 3u : cyclePos;
                      const uint32_t maskCycle = (cyclePos > 3u) ? 3u : cyclePos;
  

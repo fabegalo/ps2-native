@@ -3,7 +3,7 @@ Behavioral reference: ps2dev/ps2sdk iop/system/loadcore/src/loadcore.c (AddReboo
 Maintainer approved completing this existing HLE contract on 2026-11-15.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 489b832159742359f07f84cbbdb038a861bdb2ac..a16c0f2c59f26f1a69a686decda48cda28a0ffc9 100644
+index 489b832..a16c0f2 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -101,6 +101,9 @@ namespace ps2x::iop::detail
@@ -127,7 +127,7 @@ index 489b832159742359f07f84cbbdb038a861bdb2ac..a16c0f2c59f26f1a69a686decda48cda
  
      std::optional<std::string> IopEmulator::takeResetRequest()
 diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
-index 4d68cb8b2e1c032db04e845d1b1705df2138ba81..cc62bc623ce8856d6d7806285344de77f2197158 100644
+index 4d68cb8..cc62bc6 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
 @@ -23,6 +23,7 @@ namespace ps2x::iop::detail
@@ -139,7 +139,7 @@ index 4d68cb8b2e1c032db04e845d1b1705df2138ba81..cc62bc623ce8856d6d7806285344de77
          void holdBootEnd(bool hold);
          void setUsbDisconnectedMode(bool active);
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
-index e1249c223507522a60374d82d93c0a27aa7a89c9..f7d87045025edbcf3e382fb0af430efe1357a1fb 100644
+index e1249c2..f7d8704 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -287,6 +287,7 @@ namespace ps2x::iop

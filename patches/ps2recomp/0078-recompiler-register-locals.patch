@@ -26,7 +26,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
-index 4ce4cf3cb793b2ad3f62d5d4c054fa2d4549f8e7..ade1322e42fbe728b111b598009bbba3f4cb763c 100644
+index 4ce4cf3..ade1322 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
 @@ -7,7 +7,12 @@
@@ -524,7 +524,7 @@ index 4ce4cf3cb793b2ad3f62d5d4c054fa2d4549f8e7..ade1322e42fbe728b111b598009bbba3
          {
 diff --git a/ps2xRuntime/include/ps2_cg.h b/ps2xRuntime/include/ps2_cg.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..76f2403c3d4b273b0fe3d389f54b7828f26dfe96
+index 0000000..76f2403
 --- /dev/null
 +++ b/ps2xRuntime/include/ps2_cg.h
 @@ -0,0 +1,48 @@

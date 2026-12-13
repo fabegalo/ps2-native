@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
-index 90a8403426ed50d882435f350a0678cc618b9ec9..50be848a305a72f2f225579e0e39948e3f9aceea 100644
+index 90a8403..50be848 100644
 --- a/ps2xIOP/CMakeLists.txt
 +++ b/ps2xIOP/CMakeLists.txt
 @@ -11,6 +11,7 @@ add_library(ps2_iop STATIC
@@ -11,7 +11,7 @@ index 90a8403426ed50d882435f350a0678cc618b9ec9..50be848a305a72f2f225579e0e39948e
      src/emulator/core/iop_sio2.cpp
      src/emulator/core/iop_spu2.cpp
 diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
-index 57b572cbefe9c24e339bc27fa0d51d478d91fa24..310f6a1b53280210519833ea21178ff351eaff8e 100644
+index 57b572c..310f6a1 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_host.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_host.h
 @@ -67,6 +67,9 @@ namespace ps2x::iop
@@ -26,7 +26,7 @@ index 57b572cbefe9c24e339bc27fa0d51d478d91fa24..310f6a1b53280210519833ea21178ff3
          virtual bool writeGuest(uint32_t address, const void *source, size_t size) = 0;
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.cpp b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..497b5f365b839016516fc65e9d10cd876f4cfd66
+index 0000000..497b5f3
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.cpp
 @@ -0,0 +1,145 @@
@@ -177,7 +177,7 @@ index 0000000000000000000000000000000000000000..497b5f365b839016516fc65e9d10cd87
 +}
 diff --git a/ps2xIOP/src/emulator/core/iop_magicgate.h b/ps2xIOP/src/emulator/core/iop_magicgate.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d1f2cdcc96dafd0feb58522b48c53c1c0487463
+index 0000000..1d1f2cd
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/core/iop_magicgate.h
 @@ -0,0 +1,36 @@
@@ -218,7 +218,7 @@ index 0000000000000000000000000000000000000000..1d1f2cdcc96dafd0feb58522b48c53c1
 +};
 +}
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index fecefa75fbd866fcab01f993c1657700fa92f323..e4c4a4d91a8618b2b57d19e3a39062a3a271e430 100644
+index fecefa7..e4c4a4d 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -39,6 +39,7 @@ namespace ps2x::iop::detail
@@ -274,7 +274,7 @@ index fecefa75fbd866fcab01f993c1657700fa92f323..e4c4a4d91a8618b2b57d19e3a39062a3
          }
      }
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index 9a3d63b91f9d67e0c9539c15b0dc32887c5b4e08..a32d1b0e0a0c4d0952c7776a2f94a9fdcd03969d 100644
+index 9a3d63b..a32d1b0 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -8,6 +8,7 @@
@@ -313,7 +313,7 @@ index 9a3d63b91f9d67e0c9539c15b0dc32887c5b4e08..a32d1b0e0a0c4d0952c7776a2f94a9fd
          std::array<SerialPad, 2> m_serialPads{};
          struct SerialCard {
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-index 3051be32d7257872ce4ae8b6a2893bf89542040b..cc83204a839c614181481478de7695fab3f096bd 100644
+index 3051be3..cc83204 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 @@ -285,6 +285,20 @@ namespace ps2x::iop::detail
@@ -338,7 +338,7 @@ index 3051be32d7257872ce4ae8b6a2893bf89542040b..cc83204a839c614181481478de7695fa
                  cpu.gpr[2] = kCdvdStatusPause;
                  return true;
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-index 05c8ff66ac7a12d4e1794be42385fed567c5b9d4..851c1b91090d4be956d59c8686daca4357a0a6d9 100644
+index 05c8ff6..851c1b9 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 @@ -545,6 +545,11 @@ namespace ps2_stubs
@@ -354,7 +354,7 @@ index 05c8ff66ac7a12d4e1794be42385fed567c5b9d4..851c1b91090d4be956d59c8686daca43
          std::lock_guard<std::mutex> lock(g_mcStateMutex);
          for(auto& image:g_mcImages) if(image) image->flush();
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
-index 85a3312b5d3a3545486f969de80c7ab6faad8ccd..60690531e2fd95a3255f22a423653530a951f9db 100644
+index 85a3312..6069053 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.h
 @@ -17,6 +17,7 @@ namespace ps2_stubs
@@ -366,7 +366,7 @@ index 85a3312b5d3a3545486f969de80c7ab6faad8ccd..60690531e2fd95a3255f22a423653530
      void mcCloseStorage();
      std::unique_ptr<IPS2OpenFile> mcVfsOpen(int port, std::string_view path, uint32_t flags, const std::filesystem::path& root);
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
-index 3aa6e29a80ca9ed27f86ba5d3fef189403183231..91b69e91653e620c9f82dc5c98d2b4635dca570c 100644
+index 3aa6e29..91b69e9 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
 @@ -1,3 +1,6 @@
@@ -488,7 +488,7 @@ index 3aa6e29a80ca9ed27f86ba5d3fef189403183231..91b69e91653e620c9f82dc5c98d2b463
  }
  }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
-index f93e911491faf9dc9fe4dc3d1d4ba1f60d6ac28d..874241dbd052df61eeba55ca9fd83d77468cccea 100644
+index f93e911..874241d 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.h
 @@ -30,6 +30,8 @@ public:
@@ -501,7 +501,7 @@ index f93e911491faf9dc9fe4dc3d1d4ba1f60d6ac28d..874241dbd052df61eeba55ca9fd83d77
      void format(bool formatted = true);
      void flush();
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-index d9523ff24514b57e1d1168c2b8082c014c989d65..945fd8396022e7335865918cbf14e5cc13619b2d 100644
+index d9523ff..945fd83 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 @@ -17,6 +17,9 @@ void PS2IopHostAdapter::setPadRumble(int port, int slot, uint8_t small, uint8_t
@@ -515,7 +515,7 @@ index d9523ff24514b57e1d1168c2b8082c014c989d65..945fd8396022e7335865918cbf14e5cc
  bool PS2IopHostAdapter::readMemoryCard(int port, uint32_t address, uint8_t* data, size_t size) { return ps2_stubs::mcNandRead(port,address,data,size); }
  bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_t* data, size_t size) { return ps2_stubs::mcNandWrite(port,address,data,size); }
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
-index 9179d469bbb711aa50db8d145c21d9364b6e7cff..37fde3c53766d9365e4dbddc94f73aa596fd8500 100644
+index 9179d46..37fde3c 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.h
 @@ -50,6 +50,8 @@ public:

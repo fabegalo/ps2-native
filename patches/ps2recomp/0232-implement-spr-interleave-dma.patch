@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 804380e..7f5a168 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2311,16 +2311,17 @@
+@@ -2320,16 +2320,17 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
      if (mode == 1u && !fromScratchpad)
          return processToScratchpadChain(chcr);
      // Destination chain exists only on fromSPR: tags live in SPR at SADR (PCSX2 SPR.cpp _dmaSPR0).
@@ -15,15 +16,14 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      uint32_t qwc = m_ioRegisters[channelBase + 0x20u] & 0xFFFFu;
      uint32_t physicalEnd = 0u;
 -    const auto transfer = [&]
--    {
--        const uint32_t byteCount = qwc * 16u;
 +    const auto transfer = [&](uint32_t quadwords)
-+    {
+     {
+-        const uint32_t byteCount = qwc * 16u;
 +        const uint32_t byteCount = quadwords * 16u;
          uint32_t mainOffset = 0u;
          try
          {
-@@ -2351,11 +2352,27 @@
+@@ -2360,11 +2361,27 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          }
          madr = (madr + byteCount) & 0x7FFFFFF0u;
          physicalEnd = mainOffset + byteCount;
@@ -53,7 +53,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          return false;
      if (mode == 1u)
      {
-@@ -2372,7 +2389,7 @@
+@@ -2381,7 +2398,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
              chcr = (chcr & 0xFFFFu) | (tag[0] & 0xFFFF0000u);
              const uint32_t id = (tag[0] >> 28u) & 7u;
              m_ioRegisters[channelBase] = chcr;
@@ -62,7 +62,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
                  return false;
              if (id == 0u) // CNTS
                  advanceDmaStallAddress(kStallSourceFromSpr, physicalEnd);
-@@ -2385,7 +2402,7 @@
+@@ -2394,7 +2411,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
      m_ioRegisters[channelBase + 0x20u] = 0u;
      m_ioRegisters[channelBase + 0x80u] = sadr;
      completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);

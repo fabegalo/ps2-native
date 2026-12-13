@@ -1,18 +1,19 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index f80920e..38b4eff 100644
 --- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
-@@ -544,7 +544,10 @@
+@@ -544,7 +544,10 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
  void GS::latchHostPresentationFrame()
  {
      GSPresentationRequest request{};
--    {
 +    PresentationFrame frame{};
-+    {
+     {
 +        // Keep the sampled display registers and queued draws at one GS boundary.
 +        // Later packets must not overwrite the selected buffer during scanout.
          std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
          if (!m_backend || !m_privRegs)
          {
-@@ -555,10 +558,6 @@
+@@ -555,10 +558,6 @@ void GS::latchHostPresentationFrame()
              return;
          }
          request = buildPresentationRequestUnlocked();

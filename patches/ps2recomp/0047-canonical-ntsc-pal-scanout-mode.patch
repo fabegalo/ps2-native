@@ -1,5 +1,5 @@
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
-index 29ac5d2ca96ec221c6511fe58b44bbe75270dc86..e351500d979a1b1ac64043ee2d6423da83ca800c 100644
+index 29ac5d2..e351500 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
 @@ -6,7 +6,7 @@ namespace ps2_syscalls

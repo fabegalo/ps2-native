@@ -1,5 +1,5 @@
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index 75dc346..dd44312 100644
+index c80a3e1..238dfdf 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 @@ -114,14 +114,39 @@ namespace ps2recomp
@@ -44,7 +44,7 @@ index 75dc346..dd44312 100644
      }
  
      std::string CodeGenerator::translateVU_VIADD(const Instruction &inst)
-@@ -766,66 +791,53 @@ namespace ps2recomp
+@@ -767,66 +792,53 @@ namespace ps2recomp
  
      std::string CodeGenerator::translateVU_VLQI(const Instruction &inst)
      {
@@ -171,10 +171,10 @@ index d0fc95d..e3884d3 100644
                          inst.rd, inst.rt, inst.rt, shuffle_pattern);
                  }
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
-index 0d8306f..894cb88 100644
+index d419a6d..2cc5c62 100644
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -2207,6 +2207,24 @@ void register_code_generator_tests()
+@@ -2377,6 +2377,24 @@ void register_code_generator_tests()
              t.IsTrue(vrxor.find("r = (r & 0x007FFFFFu) | 0x3F800000u") != std::string::npos, "VRXOR should keep R in [1, 2)");
          });
  

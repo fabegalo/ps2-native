@@ -1,6 +1,8 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index faf984e..eeff128 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -445,7 +445,15 @@
+@@ -445,7 +445,15 @@ namespace ps2x::iop::detail
              {
                  std::ostringstream out;
                  out << "[IOP] RPC server thread did not reply: sid=0x" << std::hex << request.sid

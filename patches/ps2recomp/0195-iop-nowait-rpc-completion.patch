@@ -1,16 +1,20 @@
---- a/ps2xIOP/src/emulator/services/iop_rpc.h
-+++ b/ps2xIOP/src/emulator/services/iop_rpc.h
-@@ -124,6 +124,7 @@
-         std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
-         std::deque<std::vector<uint8_t>> m_pendingCommands;
-         std::deque<RpcPacket> m_pendingRpc;
-+        std::unordered_map<uint64_t, RpcRequest> m_apiRequests;
-         std::unordered_map<uint32_t, int> m_queueThreads; // RPC queue -> server thread
-         // Each sceSifRpcLoop thread serves its own queue, so one server may block
-         // (a power-off monitor waits forever) while the others keep replying.
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index d16aa34..f9d67e1 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -1016,6 +1016,7 @@ namespace ps2x::iop::detail
+         // a more urgent thread is still iterating (CRI's PSM thread then calls through a freed vtable).
+         RpcResult handleRpc(const RpcRequest &request)
+         {
++            if (request.mode & 1u) return rpc.handleRpc(request, *this);
+             const int priority = rpc.serverPriority(request.sid);
+             // The request arrives as a SIF interrupt, so a thread stopped inside CpuSuspendIntr also keeps the
+             // server out until it re-enables interrupts, whatever its priority.
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index eeff128..ed7034e 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,7 @@ namespace ps2x::iop::detail
          m_sifRegisters.clear();
          m_pendingCommands.clear();
          m_pendingRpc.clear();
@@ -18,7 +22,7 @@
          m_queueThreads.clear();
          m_queueOrder.clear();
          m_calls.clear();
-@@ -426,6 +427,30 @@
+@@ -426,6 +427,30 @@ namespace ps2x::iop::detail
              }
          }
  
@@ -49,7 +53,7 @@
          // The server function runs on the IOP thread that waits in
          // sceSifRpcLoop, under the IOP priority scheduler, so its semaphores
          // and locks exclude the module's other threads as on the console.
-@@ -577,6 +602,26 @@
+@@ -577,6 +602,26 @@ namespace ps2x::iop::detail
              if (m_pendingCommands.size() >= 64u) return;
              const ServerCall call = m_calls.at(thread);
              const RpcPacket &request = *call.request;
@@ -76,101 +80,23 @@
              if (call.result && request[11]) {
                  if (!m_memory.ownsRamRange(call.result, request[11]) ||
                      !m_host.writeGuest(request[10], m_memory.ram().data() + IopMemory::physicalAddress(call.result), request[11]))
---- a/ps2xIOP/src/emulator/iop_emulator.cpp
-+++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -1016,6 +1016,7 @@
-         // a more urgent thread is still iterating (CRI's PSM thread then calls through a freed vtable).
-         RpcResult handleRpc(const RpcRequest &request)
-         {
-+            if (request.mode & 1u) return rpc.handleRpc(request, *this);
-             const int priority = rpc.serverPriority(request.sid);
-             // The request arrives as a SIF interrupt, so a thread stopped inside CpuSuspendIntr also keeps the
-             // server out until it re-enables interrupts, whatever its priority.
---- a/ps2xRuntime/src/lib/ps2_transfer_state.h
-+++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
-@@ -1,6 +1,7 @@
- #pragma once
- 
- #include "runtime/ps2_memory.h"
-+#include "ps2x/iop/iop_types.h"
- 
- namespace ps2x::iop { class IopSubsystem; }
- class GS;
-@@ -16,12 +17,25 @@
-     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
-     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
-     GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
-+    struct PendingApiRpc {
-+        uint64_t token = 0;
-+        uint32_t gp = 0, endFunction = 0, endParameter = 0, semaphore = 0;
-+        bool completionQueued = false;
-+    };
-+    std::unordered_map<uint32_t, PendingApiRpc> pendingApiRpc;
-     bool eeSifInitialized = false;
-     uint32_t mode = 0;
-     bool consumerActive = false;
-     bool tagLoaded = false;
-     bool endTag = false;
- };
-+
-+// Both dispatch policies are suppressed while the IOP owns an unfinished API call.
-+inline bool ps2IopApiRpcPending(const ps2x::iop::RpcResult& result) {
-+    return result.handled && !result.signalCompletion && !result.signalNowaitCompletion &&
-+           result.callbackPolicy == ps2x::iop::CallbackPolicy::Suppress &&
-+           result.serverDispatchPolicy == ps2x::iop::ServerDispatchPolicy::Suppress;
-+}
- 
- #include <functional>
- 
---- a/ps2xRuntime/src/lib/ps2_runtime.cpp
-+++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -12,6 +12,7 @@
- #include "runtime/ee_missing_code.h"
- #include "ThreadNaming.h"
- #include "Kernel/Stubs/Audio.h"
-+#include "Kernel/Syscalls/RPC.h"
- #include "Kernel/Stubs/GS.h"
- #include "Kernel/Stubs/MPEG.h"
- #include "ps2_host_backend.h"
-@@ -719,7 +720,26 @@
- {
-     auto scope = m_iopHost->enterCall(ctx, rdram);
-     request.callToken = scope.token();
--    return m_iopSubsystem->handleRpc(request);
-+    auto& pending = m_memory.transferState()->pendingApiRpc;
-+    if (const char* trace = std::getenv("PS2N_DEVICE_TRACE"); trace && trace[0] && trace[0] != '0')
-+        std::cerr << "[API-RPC] client=" << std::hex << request.clientAddress << " sid=" << request.sid
-+                  << " function=" << request.function << " mode=" << request.mode << " pc=" << (ctx ? ctx->pc : 0u)
-+                  << " callback=" << request.endFunction << " arg=" << request.endParameter
-+                  << " token=" << request.callToken << std::dec << std::endl;
-+    if (request.clientAddress && pending.contains(request.clientAddress))
-+        throw std::runtime_error("IOP RPC pending client=" + std::to_string(request.clientAddress) +
-+            " sid=" + std::to_string(request.sid) + " function=" + std::to_string(request.function) +
-+            " mode=" + std::to_string(request.mode) + " pc=" + std::to_string(ctx ? ctx->pc : 0u) +
-+            " prior-token=" + std::to_string(pending.at(request.clientAddress).token));
-+    const auto result = m_iopSubsystem->handleRpc(request);
-+    if (ps2IopApiRpcPending(result)) {
-+        PS2Memory::TransferState::PendingApiRpc call{};
-+        call.token = request.callToken;
-+        call.gp = ctx ? getRegU32(ctx, 28) : 0u;
-+        call.endFunction = request.endFunction; call.endParameter = request.endParameter;
-+        pending.emplace(request.clientAddress, call);
-+    }
-+    return result;
- }
- 
- void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer)
-@@ -735,6 +755,7 @@
- 
- void PS2Runtime::resetIop()
- {
-+    ps2_syscalls::cancelIopApiRpc(this);
-     m_memory.transferState()->eeSifInitialized = false;
-     m_iopSubsystem->reset();
- }
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 9296f70..c084e0b 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -124,6 +124,7 @@ namespace ps2x::iop::detail
+         std::unordered_map<uint32_t, uint32_t> m_sifRegisters;
+         std::deque<std::vector<uint8_t>> m_pendingCommands;
+         std::deque<RpcPacket> m_pendingRpc;
++        std::unordered_map<uint64_t, RpcRequest> m_apiRequests;
+         std::unordered_map<uint32_t, int> m_queueThreads; // RPC queue -> server thread
+         // Each sceSifRpcLoop thread serves its own queue, so one server may block
+         // (a power-off monitor waits forever) while the others keep replying.
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 8e91030..f617825 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
-@@ -352,6 +352,7 @@
+@@ -352,6 +352,7 @@ public:
      int setAlarm(uint16_t ticks, uint32_t handler, uint32_t argument, uint32_t gp, uint32_t sp);
      int cancelAlarm(int id);
      void queueInvocation(GuestInvocation invocation);
@@ -178,9 +104,11 @@
      [[noreturn]] void invokeCurrent(GuestInvocation invocation);
      [[noreturn]] void invokeCurrentSequence(std::vector<GuestInvocation> invocations);
      [[nodiscard]] bool hasInvocation(GuestInvocationKind kind, uint64_t tag) const;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index d2239eb..941faee 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1523,6 +1523,14 @@
+@@ -1524,6 +1524,14 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
      throw EeDispatcherTransfer{};
  }
  
@@ -195,17 +123,8 @@
  bool EeScheduler::hasInvocation(GuestInvocationKind kind, uint64_t tag) const
  {
      const GuestThread *owner = currentThread();
---- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h
-+++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h
-@@ -4,6 +4,8 @@
- 
- namespace ps2_syscalls
- {
-+    bool completeIopApiRpc(uint8_t* rdram, PS2Runtime* runtime, const void* packet, size_t size);
-+    void cancelIopApiRpc(PS2Runtime* runtime);
-     void SifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
-     void SifLoadModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
-     void SifInitRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
+index 07fcd29..aaa6e54 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.cpp
 @@ -1,6 +1,7 @@
@@ -216,11 +135,10 @@
  
  namespace ps2_syscalls
  {
-@@ -149,6 +150,61 @@
-         }
+@@ -150,6 +151,61 @@ namespace ps2_syscalls
  
      } // namespace
-+
+ 
 +    bool completeIopApiRpc(uint8_t* rdram, PS2Runtime* runtime, const void* packet, size_t size)
 +    {
 +        if (!packet || size != 64u) return false;
@@ -275,25 +193,41 @@
 +        }
 +        pending.clear();
 +    }
- 
++
      void SifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
-@@ -544,6 +600,12 @@
-             request.endParameter = endParameter;
+         const int32_t moduleId = static_cast<int32_t>(getRegU32(ctx, 4)); // $a0
+@@ -545,6 +601,12 @@ namespace ps2_syscalls
  
              iopResult = PS2IopTransport::handleRpc(runtime, rdram, ctx, request);
-+
+ 
 +            if (ps2IopApiRpcPending(iopResult)) {
 +                runtime->memory().transferState()->pendingApiRpc.at(clientPtr).semaphore = completionSemaphore;
 +                setReturnS32(ctx, 0);
 +                return;
 +            }
- 
++
              if (iopResult.signalNowaitCompletion &&
                  (mode & kSifRpcModeNowait) != 0u)
+             {
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h
+index 5e9a446..a01fe0c 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/RPC.h
+@@ -4,6 +4,8 @@
+ 
+ namespace ps2_syscalls
+ {
++    bool completeIopApiRpc(uint8_t* rdram, PS2Runtime* runtime, const void* packet, size_t size);
++    void cancelIopApiRpc(PS2Runtime* runtime);
+     void SifStopModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     void SifLoadModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     void SifInitRpc(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 51ca666..acb2410 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
 +++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
-@@ -32,6 +32,7 @@
+@@ -32,6 +32,7 @@ bool PS2IopHostAdapter::writeMemoryCard(int port, uint32_t address, const uint8_
  bool PS2IopHostAdapter::eraseMemoryCard(int port, uint32_t page) { return ps2_stubs::mcNandErase(port,page); }
  bool PS2IopHostAdapter::flushMemoryCard(int port) { return ps2_stubs::mcNandFlush(port); }
  #include "Kernel/Syscalls/Common.h"
@@ -301,7 +235,7 @@
  
  #include <algorithm>
  #include <cstring>
-@@ -569,6 +570,10 @@
+@@ -569,6 +570,10 @@ bool PS2IopHostAdapter::sendSifCommand(uint32_t commandId,
      uint8_t *const rdram = m_activeRdram
                                 ? m_activeRdram
                                 : m_runtime.memory().getRDRAM();
@@ -312,3 +246,90 @@
      return ps2_stubs::dispatchSifCommand(rdram,
                                           &m_runtime,
                                           commandId,
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 506601f..ce89580 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -12,6 +12,7 @@
+ #include "runtime/ee_missing_code.h"
+ #include "ThreadNaming.h"
+ #include "Kernel/Stubs/Audio.h"
++#include "Kernel/Syscalls/RPC.h"
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
+ #include "ps2_host_backend.h"
+@@ -719,7 +720,26 @@ ps2x::iop::RpcResult PS2Runtime::handleIopRpc(uint8_t *rdram, R5900Context *ctx,
+ {
+     auto scope = m_iopHost->enterCall(ctx, rdram);
+     request.callToken = scope.token();
+-    return m_iopSubsystem->handleRpc(request);
++    auto& pending = m_memory.transferState()->pendingApiRpc;
++    if (const char* trace = std::getenv("PS2N_DEVICE_TRACE"); trace && trace[0] && trace[0] != '0')
++        std::cerr << "[API-RPC] client=" << std::hex << request.clientAddress << " sid=" << request.sid
++                  << " function=" << request.function << " mode=" << request.mode << " pc=" << (ctx ? ctx->pc : 0u)
++                  << " callback=" << request.endFunction << " arg=" << request.endParameter
++                  << " token=" << request.callToken << std::dec << std::endl;
++    if (request.clientAddress && pending.contains(request.clientAddress))
++        throw std::runtime_error("IOP RPC pending client=" + std::to_string(request.clientAddress) +
++            " sid=" + std::to_string(request.sid) + " function=" + std::to_string(request.function) +
++            " mode=" + std::to_string(request.mode) + " pc=" + std::to_string(ctx ? ctx->pc : 0u) +
++            " prior-token=" + std::to_string(pending.at(request.clientAddress).token));
++    const auto result = m_iopSubsystem->handleRpc(request);
++    if (ps2IopApiRpcPending(result)) {
++        PS2Memory::TransferState::PendingApiRpc call{};
++        call.token = request.callToken;
++        call.gp = ctx ? getRegU32(ctx, 28) : 0u;
++        call.endFunction = request.endFunction; call.endParameter = request.endParameter;
++        pending.emplace(request.clientAddress, call);
++    }
++    return result;
+ }
+ 
+ void PS2Runtime::notifyIopSifTransfer(uint8_t *rdram, const ps2x::iop::SifTransfer &transfer)
+@@ -735,6 +755,7 @@ void PS2Runtime::advanceIopEeCycles(uint64_t eeCycles) noexcept
+ 
+ void PS2Runtime::resetIop()
+ {
++    ps2_syscalls::cancelIopApiRpc(this);
+     m_memory.transferState()->eeSifInitialized = false;
+     m_iopSubsystem->reset();
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index b5f071d..bf45f4d 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "runtime/ps2_memory.h"
++#include "ps2x/iop/iop_types.h"
+ 
+ namespace ps2x::iop { class IopSubsystem; }
+ class GS;
+@@ -16,6 +17,12 @@ struct PS2Memory::TransferState
+     std::vector<uint8_t> path3; // PATH3 bytes of a GIF tag whose payload has not arrived yet
+     ps2x::iop::IopSubsystem* iop = nullptr; // Registers share the runtime IOP state; no duplicate SIF flags.
+     GS* gs = nullptr; // The same GS frontend supplies local-to-host FIFO bytes.
++    struct PendingApiRpc {
++        uint64_t token = 0;
++        uint32_t gp = 0, endFunction = 0, endParameter = 0, semaphore = 0;
++        bool completionQueued = false;
++    };
++    std::unordered_map<uint32_t, PendingApiRpc> pendingApiRpc;
+     bool eeSifInitialized = false;
+     uint32_t mode = 0;
+     bool consumerActive = false;
+@@ -23,6 +30,13 @@ struct PS2Memory::TransferState
+     bool endTag = false;
+ };
+ 
++// Both dispatch policies are suppressed while the IOP owns an unfinished API call.
++inline bool ps2IopApiRpcPending(const ps2x::iop::RpcResult& result) {
++    return result.handled && !result.signalCompletion && !result.signalNowaitCompletion &&
++           result.callbackPolicy == ps2x::iop::CallbackPolicy::Suppress &&
++           result.serverDispatchPolicy == ps2x::iop::ServerDispatchPolicy::Suppress;
++}
++
+ #include <functional>
+ 
+ // Extra bit in PS2Memory::advanceEeTimers' result: a DMA channel completed at that checkpoint

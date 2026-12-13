@@ -3,7 +3,7 @@ The horizon covers thread wakes, timers, DMA, callbacks and SPU2, is capped at 1
 and is cleared by every EE-side entry point; PS2N_IOP_IDLE_SYNC=1 restores per-report polling.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 9bcf74db46944d13690b94c99f48bdef2b9a7746..47334e63a27822fdce8cbe164b0b8f255cd07b3c 100644
+index 9bcf74d..47334e6 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -908,8 +908,15 @@ namespace ps2x::iop::detail
@@ -187,7 +187,7 @@ index 9bcf74db46944d13690b94c99f48bdef2b9a7746..47334e63a27822fdce8cbe164b0b8f25
                 m_impl->memory.zeroRam(address, size);
      }
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index 63ec9d844f3ab7119acac59429486788b529a76a..f2a23dde79dc8d8c85cf98e25faf3974678b7d87 100644
+index 63ec9d8..f2a23dd 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -61,6 +61,8 @@ namespace ps2x::iop::detail

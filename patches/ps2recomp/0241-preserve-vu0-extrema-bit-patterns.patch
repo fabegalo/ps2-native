@@ -1,7 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index 4ba637d..ac65c67 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-@@ -282,7 +282,7 @@
+@@ -283,7 +283,7 @@ namespace ps2recomp
  
          std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
  
@@ -10,7 +11,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs, vft, vft, shuffle_pattern,
-@@ -301,7 +301,7 @@
+@@ -302,7 +302,7 @@ namespace ps2recomp
  
          std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
  
@@ -19,7 +20,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs, vft, vft, shuffle_pattern,
-@@ -362,7 +362,7 @@
+@@ -363,7 +363,7 @@ namespace ps2recomp
          uint8_t vfs = inst.rd;
          uint8_t vft = inst.rt;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
@@ -28,7 +29,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs, vft,
-@@ -376,7 +376,7 @@
+@@ -377,7 +377,7 @@ namespace ps2recomp
          uint8_t vfd = inst.sa;
          uint8_t vfs = inst.rd;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
@@ -37,7 +38,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs,
-@@ -390,7 +390,7 @@
+@@ -391,7 +391,7 @@ namespace ps2recomp
          uint8_t vfd = inst.sa;
          uint8_t vfs = inst.rd;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
@@ -46,7 +47,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs,
-@@ -495,7 +495,7 @@
+@@ -496,7 +496,7 @@ namespace ps2recomp
          uint8_t vfs = inst.rd;
          uint8_t vft = inst.rt;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
@@ -56,14 +57,13 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vfs, vft,
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 17ed0f4..c84c92c 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
-@@ -367,6 +367,21 @@
- inline __m128 ps2_vmul(__m128 a, __m128 b)
- {
+@@ -384,6 +384,21 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
      return ps2_vfinish(a, b, _mm_mul_ps(a, b), Ps2VecOp::Mul);
-+}
-+
+ }
+ 
 +// A VU comparison orders the entire sign/magnitude encoding, including signed zero.
 +// Use integer lanes so host NaN handling and flush-to-zero cannot alter the selected bits.
 +template<bool Maximum>
@@ -77,6 +77,8 @@ diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_
 +    const __m128 selectA = _mm_castsi128_ps(Maximum ? _mm_cmpgt_epi32(key(a), key(b))
 +                                                     : _mm_cmpgt_epi32(key(b), key(a)));
 +    return _mm_or_ps(_mm_and_ps(selectA, a), _mm_andnot_ps(selectA, b));
- }
- 
++}
++
  // PS2 VU (Vector Unit) operations
+ #define PS2_VADD(a, b) ps2_vadd((__m128)(a), (__m128)(b))
+ #define PS2_VSUB(a, b) ps2_vsub((__m128)(a), (__m128)(b))

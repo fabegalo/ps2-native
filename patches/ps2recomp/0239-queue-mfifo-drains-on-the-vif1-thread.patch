@@ -1,10 +1,10 @@
 Queue MFIFO drains on the VIF1/VU1 thread
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 94c8f7b..fc40fe5 100644
+index 6d7098b..47a8b13 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -373,7 +373,8 @@ namespace
+@@ -382,7 +382,8 @@ namespace
          // EE thread only: DMA channels whose completion waits for the worker.
          bool gifPending = false;
          bool vif1Pending = false;
@@ -14,7 +14,7 @@ index 94c8f7b..fc40fe5 100644
          // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
          std::vector<std::function<void()>> eeCalls;
      };
-@@ -456,21 +457,27 @@ namespace
+@@ -465,21 +466,27 @@ namespace
          return worker && worker->owner == &memory && !t_vif1Worker ? worker : nullptr;
      }
  
@@ -49,7 +49,7 @@ index 94c8f7b..fc40fe5 100644
              return false;
  
          std::unique_lock lock(worker->mutex);
-@@ -549,8 +556,8 @@ namespace
+@@ -558,8 +565,8 @@ namespace
      {
          if (!worker.completionPending())
              return;
@@ -60,7 +60,7 @@ index 94c8f7b..fc40fe5 100644
          std::vector<std::function<void()>> calls;
          calls.swap(worker.eeCalls);
          for (auto &call : calls)
-@@ -559,6 +566,11 @@ namespace
+@@ -568,6 +575,11 @@ namespace
              completeDeferredDma(memory, 0x1000A000u, 2u);
          if (vif1)
              completeDeferredDma(memory, 0x10009000u, 1u);
@@ -72,7 +72,7 @@ index 94c8f7b..fc40fe5 100644
          calls.clear();
          worker.eeCalls.swap(calls); // keep the capacity
          // Hand the worker's finished buffers back to the EE's DMA chain pool.
-@@ -645,6 +657,35 @@ namespace ps2vif1worker
+@@ -654,6 +666,35 @@ namespace ps2vif1worker
          g_vif1NotifyOwner = &memory;
          g_vif1Notify = std::move(notify);
      }
@@ -108,7 +108,7 @@ index 94c8f7b..fc40fe5 100644
  }
  
  // Helpers for GS VRAM addressing (PSMCT32 path).
-@@ -1748,9 +1789,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1757,9 +1798,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
      if (g_vif1Worker &&
          ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
           (address == 0x10009000u && (value & 0x101u) == 0x100u) ||
@@ -121,7 +121,7 @@ index 94c8f7b..fc40fe5 100644
      if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
          const auto reg = (address - 0x1000f200u) / 16u + 1u;
          if (reg == 2u) return true; // SMCOM is written by the IOP.
-@@ -3441,7 +3482,8 @@ int PS2Memory::pollDmaRegisters()
+@@ -3450,7 +3491,8 @@ int PS2Memory::pollDmaRegisters()
          {
              ps2vif1worker::poll(*this);
              if (Vif1Worker *worker = vif1WorkerFor(*this);
@@ -196,7 +196,7 @@ index 8b0b9eb..11659db 100644
      return true;
  }
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
-index 8d4d3d6..6e050b6 100644
+index b2fc5e2..7d214fe 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -33,6 +33,7 @@ struct PS2Memory::TransferState

@@ -1,4 +1,5 @@
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 3582c50..9c645a6 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
 @@ -26,6 +26,11 @@
@@ -13,7 +14,7 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
  
  namespace
  {
-@@ -866,6 +871,7 @@
+@@ -866,6 +871,7 @@ namespace
          std::vector<uint32_t> pendingOffsets{startOffset};
          std::unordered_set<uint32_t> visitedOffsets;
          visitedOffsets.reserve(256);
@@ -21,7 +22,7 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
  
          auto isReadableOffset = [&section](uint32_t offset)
          {
-@@ -886,11 +892,29 @@
+@@ -886,11 +892,29 @@ namespace
                  }
  
                  const uint32_t opcode = OPCODE(raw);
@@ -52,7 +53,7 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
                      }
                      break;
                  }
-@@ -945,7 +969,7 @@
+@@ -945,7 +969,7 @@ namespace
              }
          }
  
@@ -61,7 +62,7 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
      }
  
      struct TrackedGprState
-@@ -1235,8 +1259,7 @@
+@@ -1235,8 +1259,7 @@ namespace
          if (!LooksLikeCallableEntry(sections,
                                      target,
                                      materializedAsCodePointer,

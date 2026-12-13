@@ -1,7 +1,7 @@
 Keep native function overrides in the existing per-console EE executor.
 
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index 4e72995989a20c1efe74fe9a2afd6d8e044e2605..8548d5bfd6559bdc4102c712f008f91e0cc42148 100644
+index 4e72995..8548d5b 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -278,6 +278,17 @@ public:
@@ -31,7 +31,7 @@ index 4e72995989a20c1efe74fe9a2afd6d8e044e2605..8548d5bfd6559bdc4102c712f008f91e
      std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
      std::unordered_map<int, GuestThread> m_threads;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 4d4c00c7ac57b8f2fc373b3a1aafa86338838f73..d9d1e03e11e993cf2cc1aea67471f3cb999811e8 100644
+index 4d4c00c..d9d1e03 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1185,7 +1185,7 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)

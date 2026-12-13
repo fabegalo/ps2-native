@@ -4,7 +4,7 @@ Reference: ps2dev/ps2sdk common/include/sifrpc-common.h and iop/system/sifcmd/sr
 Maintainer approved this HLE protocol coverage on 2026-11-15.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 607eb41c96d67997333d3a85e6e4469357a8d535..9bcf74db46944d13690b94c99f48bdef2b9a7746 100644
+index 607eb41..9bcf74d 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -912,6 +912,7 @@ namespace ps2x::iop::detail
@@ -16,7 +16,7 @@ index 607eb41c96d67997333d3a85e6e4469357a8d535..9bcf74db46944d13690b94c99f48bdef
                      if (memory.hasSpu2Backend()) serviceSpu2();
                      else advanceSpu2();
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index ba2ebf0df63d8aae2a194e4f173d84be9e7a485a..c5b4d07f1ab2f445fd15407e8b00dfd25dcd03cd 100644
+index ba2ebf0..c5b4d07 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -42,6 +42,8 @@ namespace ps2x::iop::detail
@@ -269,7 +269,7 @@ index ba2ebf0df63d8aae2a194e4f173d84be9e7a485a..c5b4d07f1ab2f445fd15407e8b00dfd2
          {
              if (bytes < 24 || packet[4] > bytes - 24 || packet[5] != 0)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index 8c19ffb8768cf7f90cb0ce24ba0765f1b1ac11cc..63ec9d844f3ab7119acac59429486788b529a76a 100644
+index 8c19ffb..63ec9d8 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -4,6 +4,7 @@
@@ -311,7 +311,7 @@ index 8c19ffb8768cf7f90cb0ce24ba0765f1b1ac11cc..63ec9d844f3ab7119acac59429486788
          struct ServerCall
          {
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
-index cceb852ea6379b42012b91739c6b9dc14fba0fcc..5a4d35af8ac291935699f74bfa4fdf4a06fff52d 100644
+index cceb852..5a4d35a 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -282,27 +282,6 @@ namespace ps2x::iop
@@ -343,7 +343,7 @@ index cceb852ea6379b42012b91739c6b9dc14fba0fcc..5a4d35af8ac291935699f74bfa4fdf4a
      }
  
 diff --git a/ps2xIOP/tests/iop_compat_test_support.h b/ps2xIOP/tests/iop_compat_test_support.h
-index c6309beeef439fc622d33a2a44e1ed39ce8f9c2d..6de55a83b5d1cc7617716feefdc7664b7fc8478a 100644
+index c6309be..6de55a8 100644
 --- a/ps2xIOP/tests/iop_compat_test_support.h
 +++ b/ps2xIOP/tests/iop_compat_test_support.h
 @@ -22,7 +22,7 @@ namespace iop_test

@@ -1,49 +1,8 @@
-diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
---- a/ps2xIOP/src/emulator/imports/iop_ioman.h
-+++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
-@@ -3,6 +3,7 @@
- #include <cstdint>
- #include <string>
- #include <vector>
-+#include <map>
- 
- namespace ps2x::iop::detail
- {
-@@ -16,7 +17,9 @@
-         explicit IopIoman(IopMemory &memory) noexcept;
- 
-         void reset();
--        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor);
-+        static constexpr uint32_t DriverReturn = 0x1fffff0cu;
-+        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor, int thread = 0);
-+        [[nodiscard]] bool completeDriverCall(IopCpuState& cpu, int thread);
- 
-     private:
-         struct Device
-@@ -25,6 +28,12 @@
-             uint32_t gp = 0u;
-             std::string name;
-         };
-+        enum class ResultKind { Value, Open, Temporary, Close };
-+        struct DriverCall {
-+            uint32_t ra, gp, file, fd;
-+            ResultKind kind;
-+        };
-+        uint32_t finishDriverCall(const DriverCall& call, uint32_t result);
- 
-         // Original IOMAN file table: iop_io_file_t {mode, unit, device, privdata} in IOP RAM,
-         // so the guest drivers own and update the same records as on the console.
-@@ -36,5 +45,6 @@
-         IopMemory &m_memory;
-         std::vector<Device> m_devices;
-         uint32_t m_files = 0u;
-+        std::map<int, std::vector<DriverCall>> m_calls;
-     };
- }
 diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
+index f8a1900..bd8665b 100644
 --- a/ps2xIOP/src/emulator/imports/iop_ioman.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_ioman.cpp
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,7 @@ namespace ps2x::iop::detail
      void IopIoman::reset()
      {
          m_devices.clear();
@@ -51,7 +10,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/i
          m_files = 0u;
      }
  
-@@ -40,7 +41,33 @@
+@@ -40,7 +41,33 @@ namespace ps2x::iop::detail
          return device == m_devices.end() ? nullptr : &*device;
      }
  
@@ -86,7 +45,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/i
      {
          constexpr size_t kMaxDevices = 16u;
          const uint32_t a0 = cpu.gpr[4];
-@@ -133,10 +160,21 @@
+@@ -133,10 +160,21 @@ namespace ps2x::iop::detail
          };
          const auto operation = [&](const Device &device, uint32_t index)
          { return m_memory.read32(m_memory.read32(device.address + 16u) + index * 4u); };
@@ -110,7 +69,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/i
          };
          // An open record: a valid index whose device is still registered (IOMAN get_file).
          const auto openFile = [&](uint32_t fd) -> uint32_t
-@@ -164,17 +202,8 @@
+@@ -164,17 +202,8 @@ namespace ps2x::iop::detail
              m_memory.write32(file + 4u, unit);
              m_memory.write32(file + 8u, device->address);
              m_memory.write32(file + 12u, 0u);
@@ -130,7 +89,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/i
          };
  
          const uint32_t a1 = cpu.gpr[5], a2 = cpu.gpr[6], a3 = cpu.gpr[7];
-@@ -212,30 +241,21 @@
+@@ -212,30 +241,21 @@ namespace ps2x::iop::detail
          case 5:  // close(fd)
          case 14: // dclose(fd)
          {
@@ -167,10 +126,54 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.cpp b/ps2xIOP/src/emulator/i
          default:
              (void)a3;
              return false;
+diff --git a/ps2xIOP/src/emulator/imports/iop_ioman.h b/ps2xIOP/src/emulator/imports/iop_ioman.h
+index 67189e4..f2cdbc5 100644
+--- a/ps2xIOP/src/emulator/imports/iop_ioman.h
++++ b/ps2xIOP/src/emulator/imports/iop_ioman.h
+@@ -3,6 +3,7 @@
+ #include <cstdint>
+ #include <string>
+ #include <vector>
++#include <map>
+ 
+ namespace ps2x::iop::detail
+ {
+@@ -16,7 +17,9 @@ namespace ps2x::iop::detail
+         explicit IopIoman(IopMemory &memory) noexcept;
+ 
+         void reset();
+-        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor);
++        static constexpr uint32_t DriverReturn = 0x1fffff0cu;
++        [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor, int thread = 0);
++        [[nodiscard]] bool completeDriverCall(IopCpuState& cpu, int thread);
+ 
+     private:
+         struct Device
+@@ -25,6 +28,12 @@ namespace ps2x::iop::detail
+             uint32_t gp = 0u;
+             std::string name;
+         };
++        enum class ResultKind { Value, Open, Temporary, Close };
++        struct DriverCall {
++            uint32_t ra, gp, file, fd;
++            ResultKind kind;
++        };
++        uint32_t finishDriverCall(const DriverCall& call, uint32_t result);
+ 
+         // Original IOMAN file table: iop_io_file_t {mode, unit, device, privdata} in IOP RAM,
+         // so the guest drivers own and update the same records as on the console.
+@@ -36,5 +45,6 @@ namespace ps2x::iop::detail
+         IopMemory &m_memory;
+         std::vector<Device> m_devices;
+         uint32_t m_files = 0u;
++        std::map<int, std::vector<DriverCall>> m_calls;
+     };
+ }
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index ea619f0..cbbe0b4 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -505,8 +505,12 @@
+@@ -505,8 +505,12 @@ namespace ps2x::iop::detail
                  setV0(0);
                  return ImportDisposition::Handled;
              }
@@ -185,16 +188,16 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
              if (iequals(call.library, "sifman") && call.ordinal == 5u && rpc.waitForSifInit(cpu))
                  return ImportDisposition::Blocked;
              if (iequals(call.library, "sifman") && call.ordinal == 32u)
-@@ -579,6 +583,12 @@
-             {
+@@ -580,6 +584,12 @@ namespace ps2x::iop::detail
                  cpu.yielded = true; // the RPC server thread finished a request
                  return false;
-+            }
+             }
 +            if (cpu.pc == IopIoman::DriverReturn) {
 +                const auto* thread = kernel.currentThread();
 +                if (!thread || &thread->cpu != &cpu || !ioman.completeDriverCall(cpu, thread->id))
 +                    throw std::runtime_error("IOP driver returned without a matching caller continuation");
 +                return true;
-             }
++            }
              if (physicalAddress(cpu.pc) >= kRamSize)
              {
+                 std::ostringstream out;

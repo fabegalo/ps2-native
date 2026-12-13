@@ -1,7 +1,33 @@
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index 5b86167..bbc530b 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -71,6 +71,8 @@ namespace ps2recomp
+         BootstrapInfo m_bootstrapInfo;
+         std::string m_moduleIdentity;
+         uint32_t m_moduleBase = 0;
++        std::vector<uint8_t> m_moduleImage;
++        bool m_elfModule = false;
+         bool m_relocatable = false;
+         // Words of the module image its loader rewrites (sorted): skipped when binding checks the image.
+         std::vector<uint32_t> m_relocatedWords;
+diff --git a/ps2xRecomp/include/ps2recomp/elf_parser.h b/ps2xRecomp/include/ps2recomp/elf_parser.h
+index 2cf91de..05c308a 100644
+--- a/ps2xRecomp/include/ps2recomp/elf_parser.h
++++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
+@@ -43,6 +43,7 @@ namespace ps2recomp
+                 uint32_t getSectionAddress(const std::string &sectionName) const;
+                 uint32_t getSectionSize(const std::string &sectionName) const;
+                 uint32_t getEntryPoint() const;
++                std::vector<uint8_t> loadImage(uint32_t& base) const;
+                 void setReporter(RecompilerReporter *reporter);
+                 void debugAddress(uint32_t address) const;
+ 
 diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index 65c1680..6c37031 100644
 --- a/ps2xRecomp/include/ps2recomp/types.h
 +++ b/ps2xRecomp/include/ps2recomp/types.h
-@@ -183,6 +183,7 @@
+@@ -183,6 +183,7 @@ namespace ps2recomp
          std::string ghidraMapPath;
          // A caller-verified content identity; flat images retain their linked base.
          std::string moduleIdentity;
@@ -10,9 +36,10 @@ diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp
          uint32_t rawEntry = 0;
          // Linked at rawBase by ps2n; the game may load it anywhere (code addresses add a runtime delta).
 diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index c7b3e7a..8aa251e 100644
 --- a/ps2xRecomp/src/lib/config_manager.cpp
 +++ b/ps2xRecomp/src/lib/config_manager.cpp
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,7 @@ namespace ps2recomp
              config.moduleIdentity = toml::find_or<std::string>(general, "module_id", "");
              if (data.contains("raw_image"))
              {
@@ -20,7 +47,7 @@ diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_m
                  const auto& image = toml::find(data, "raw_image");
                  const auto base = toml::find<int64_t>(image, "load_address");
                  const auto entry = toml::find<int64_t>(image, "entry");
-@@ -55,8 +56,9 @@
+@@ -55,8 +56,9 @@ namespace ps2recomp
                      config.moduleIdentity.find_first_not_of("0123456789abcdef") != std::string::npos)
                      throw std::runtime_error("Raw EE images require a lowercase SHA-256 module_id");
              }
@@ -32,7 +59,7 @@ diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_m
              config.singleFileOutput = toml::find_or<bool>(general, "single_file_output", false);
              config.lowMemoryMode = toml::find_or<bool>(general, "low_memory_mode", config.lowMemoryMode);
              const int64_t configuredOutputWorkers = toml::find_or<int64_t>(
-@@ -337,6 +339,9 @@
+@@ -337,6 +339,9 @@ namespace ps2recomp
          if (!config.moduleIdentity.empty())
          {
              general["module_id"] = config.moduleIdentity;
@@ -42,21 +69,11 @@ diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_m
              toml::table image;
              image["load_address"] = static_cast<int64_t>(config.rawBase);
              image["entry"] = static_cast<int64_t>(config.rawEntry);
-diff --git a/ps2xRecomp/include/ps2recomp/elf_parser.h b/ps2xRecomp/include/ps2recomp/elf_parser.h
---- a/ps2xRecomp/include/ps2recomp/elf_parser.h
-+++ b/ps2xRecomp/include/ps2recomp/elf_parser.h
-@@ -43,6 +43,7 @@
-                 uint32_t getSectionAddress(const std::string &sectionName) const;
-                 uint32_t getSectionSize(const std::string &sectionName) const;
-                 uint32_t getEntryPoint() const;
-+                std::vector<uint8_t> loadImage(uint32_t& base) const;
-                 void setReporter(RecompilerReporter *reporter);
-                 void debugAddress(uint32_t address) const;
- 
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index f6b5628..bab03a0 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2927,6 +2927,29 @@
+@@ -2943,6 +2943,29 @@ namespace ps2recomp
          return true;
      }
  
@@ -86,74 +103,11 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
      void ElfParser::loadSections()
      {
          m_sections.clear();
-diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
---- a/ps2xRecomp/include/ps2recomp/code_generator.h
-+++ b/ps2xRecomp/include/ps2recomp/code_generator.h
-@@ -71,6 +71,8 @@
-         BootstrapInfo m_bootstrapInfo;
-         std::string m_moduleIdentity;
-         uint32_t m_moduleBase = 0;
-+        std::vector<uint8_t> m_moduleImage;
-+        bool m_elfModule = false;
-         bool m_relocatable = false;
-         // Words of the module image its loader rewrites (sorted): skipped when binding checks the image.
-         std::vector<uint32_t> m_relocatedWords;
-diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
---- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
-+++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-@@ -955,7 +955,7 @@
-             m_reporter.progress("parsing ELF");
-             m_elfParser = std::make_unique<ElfParser>(m_config.inputPath);
-             m_elfParser->setReporter(&m_reporter);
--            if (!(m_config.moduleIdentity.empty() ? m_elfParser->parse() :
-+            if (!(!m_config.rawImage ? m_elfParser->parse() :
-                   m_elfParser->parseRaw(m_config.rawBase, m_config.rawEntry, m_entryPointHintStarts)))
-             {
-                 m_reporter.error("elf", "Failed to parse ELF file: " + m_config.inputPath);
-@@ -1055,6 +1055,10 @@
-             m_codeGenerator->setReporter(&m_reporter);
-             m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
-             m_codeGenerator->m_moduleBase = m_config.rawBase;
-+            if (!m_config.moduleIdentity.empty() && !m_config.rawImage) {
-+                m_codeGenerator->m_elfModule = true;
-+                m_codeGenerator->m_moduleImage = m_elfParser->loadImage(m_codeGenerator->m_moduleBase);
-+            }
-             m_codeGenerator->m_relocatable = m_config.rawRelocatable;
-             for (const auto &[address, kind] : m_config.liveImmediates)
-                 m_codeGenerator->m_relocatedWords.push_back(address);
-@@ -1302,7 +1306,7 @@
-                 if (m_config.singleFileOutput)
-                     throw std::runtime_error("EE modules require incremental per-function output");
-                 for (const auto& function : m_functions)
--                    if (function.isStub || function.isSkipped)
-+                    if (function.isSkipped || (m_config.rawImage && function.isStub))
-                         throw std::runtime_error("Raw EE modules require native functions; stub/skip is unsupported");
-             }
-             m_functionRenames.clear();
-@@ -1379,6 +1383,11 @@
-                     stub << "#ifdef _DEBUG\n";
-                     stub << "    PS_LOG_ENTRY(\"" << generatedName << "\");\n";
-                     stub << "#endif\n";
-+                    if (!m_config.moduleIdentity.empty()) {
-+                        Instruction entry{};
-+                        entry.address = function.start;
-+                        stub << m_codeGenerator->instructionGuard(entry);
-+                    }
-                     stub << "    ctx->pc = getRegU32(ctx, 31);\n"
-                          << "    ";
- 
-@@ -1466,6 +1475,7 @@
-                         stubFile << "#include \"ps2_runtime.h\"\n";
-                         stubFile << "#include \"ps2_syscalls.h\"\n";
-                         stubFile << "#include \"ps2_stubs.h\"\n";
-+                        if (!m_config.moduleIdentity.empty()) stubFile << "#include \"runtime/ee_aot.h\"\n";
-                         stubFile << "#ifdef _DEBUG\n";
-                         stubFile << "#include \"ps2_log.h\"\n";
-                         stubFile << "#endif\n";
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index fdffa31..f06158c 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
-@@ -297,7 +297,7 @@
+@@ -297,7 +297,7 @@ namespace ps2recomp
          CodeGenerator &cg = m_codeGenerator;
          std::stringstream ss;
          // EE AOT modules check each instruction against the original image first; they keep the classic form.
@@ -163,9 +117,10 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
  
          if (useHeaders)
 diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/function_table_emitter.cpp
+index 9603b26..3a37f88 100644
 --- a/ps2xRecomp/src/lib/function_table_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_table_emitter.cpp
-@@ -142,11 +142,18 @@
+@@ -142,11 +142,18 @@ namespace ps2recomp
              if (cg.m_sections.empty()) throw std::runtime_error("Missing EE module image");
              const Section* image = nullptr;
              for (const auto& section : cg.m_sections)
@@ -185,3 +140,56 @@ diff --git a/ps2xRecomp/src/lib/function_table_emitter.cpp b/ps2xRecomp/src/lib/
              if (!image || entries.empty()) throw std::runtime_error("Empty EE module image or bindings");
              for (const auto& entry : entries)
                  if (entry.first < image->address || uint64_t(entry.first) + 4 > uint64_t(image->address) + image->size)
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index acb757b..f3d9850 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -955,7 +955,7 @@ namespace ps2recomp
+             m_reporter.progress("parsing ELF");
+             m_elfParser = std::make_unique<ElfParser>(m_config.inputPath);
+             m_elfParser->setReporter(&m_reporter);
+-            if (!(m_config.moduleIdentity.empty() ? m_elfParser->parse() :
++            if (!(!m_config.rawImage ? m_elfParser->parse() :
+                   m_elfParser->parseRaw(m_config.rawBase, m_config.rawEntry, m_entryPointHintStarts)))
+             {
+                 m_reporter.error("elf", "Failed to parse ELF file: " + m_config.inputPath);
+@@ -1055,6 +1055,10 @@ namespace ps2recomp
+             m_codeGenerator->setReporter(&m_reporter);
+             m_codeGenerator->m_moduleIdentity = m_config.moduleIdentity;
+             m_codeGenerator->m_moduleBase = m_config.rawBase;
++            if (!m_config.moduleIdentity.empty() && !m_config.rawImage) {
++                m_codeGenerator->m_elfModule = true;
++                m_codeGenerator->m_moduleImage = m_elfParser->loadImage(m_codeGenerator->m_moduleBase);
++            }
+             m_codeGenerator->m_relocatable = m_config.rawRelocatable;
+             for (const auto &[address, kind] : m_config.liveImmediates)
+                 m_codeGenerator->m_relocatedWords.push_back(address);
+@@ -1302,7 +1306,7 @@ namespace ps2recomp
+                 if (m_config.singleFileOutput)
+                     throw std::runtime_error("EE modules require incremental per-function output");
+                 for (const auto& function : m_functions)
+-                    if (function.isStub || function.isSkipped)
++                    if (function.isSkipped || (m_config.rawImage && function.isStub))
+                         throw std::runtime_error("Raw EE modules require native functions; stub/skip is unsupported");
+             }
+             m_functionRenames.clear();
+@@ -1379,6 +1383,11 @@ namespace ps2recomp
+                     stub << "#ifdef _DEBUG\n";
+                     stub << "    PS_LOG_ENTRY(\"" << generatedName << "\");\n";
+                     stub << "#endif\n";
++                    if (!m_config.moduleIdentity.empty()) {
++                        Instruction entry{};
++                        entry.address = function.start;
++                        stub << m_codeGenerator->instructionGuard(entry);
++                    }
+                     stub << "    ctx->pc = getRegU32(ctx, 31);\n"
+                          << "    ";
+ 
+@@ -1466,6 +1475,7 @@ namespace ps2recomp
+                         stubFile << "#include \"ps2_runtime.h\"\n";
+                         stubFile << "#include \"ps2_syscalls.h\"\n";
+                         stubFile << "#include \"ps2_stubs.h\"\n";
++                        if (!m_config.moduleIdentity.empty()) stubFile << "#include \"runtime/ee_aot.h\"\n";
+                         stubFile << "#ifdef _DEBUG\n";
+                         stubFile << "#include \"ps2_log.h\"\n";
+                         stubFile << "#endif\n";

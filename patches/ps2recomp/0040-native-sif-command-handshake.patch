@@ -1,5 +1,5 @@
 diff --git a/ps2xIOP/include/ps2x/iop/iop_subsystem.h b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
-index 3c39b7eeb480b4b50882482edf3c942e75b4f60e..343f4ec7848cf010c6bd9514e355f1ef485d7c7e 100644
+index 3c39b7e..343f4ec 100644
 --- a/ps2xIOP/include/ps2x/iop/iop_subsystem.h
 +++ b/ps2xIOP/include/ps2x/iop/iop_subsystem.h
 @@ -34,6 +34,8 @@ namespace ps2x::iop
@@ -12,7 +12,7 @@ index 3c39b7eeb480b4b50882482edf3c942e75b4f60e..343f4ec7848cf010c6bd9514e355f1ef
          // Physical IOP RAM access shared by the emulator, SIF DMA, and HLE services. Addresses are IOP addresses.
          [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 27f7d1a7ffa4725d4a65c11448a1b4820f56f569..3dd174897a064b30f8bbc1277d00e447bc826041 100644
+index 27f7d1a..3dd1748 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -662,6 +662,7 @@ namespace ps2x::iop::detail
@@ -41,7 +41,7 @@ index 27f7d1a7ffa4725d4a65c11448a1b4820f56f569..3dd174897a064b30f8bbc1277d00e447
      {
          m_impl->rpc.onSifTransfer(transfer);
 diff --git a/ps2xIOP/src/emulator/iop_emulator.h b/ps2xIOP/src/emulator/iop_emulator.h
-index b66f4fb2b20e4cc490afaa035951beb6a8c2661b..fd134aa3b2d38cf1f6b870997bca99c32ce71351 100644
+index b66f4fb..fd134aa 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.h
 +++ b/ps2xIOP/src/emulator/iop_emulator.h
 @@ -30,6 +30,8 @@ namespace ps2x::iop::detail
@@ -54,7 +54,7 @@ index b66f4fb2b20e4cc490afaa035951beb6a8c2661b..fd134aa3b2d38cf1f6b870997bca99c3
          [[nodiscard]] uint32_t allocateMemory(uint32_t size, uint32_t alignment = 16u);
          [[nodiscard]] bool freeMemory(uint32_t address);
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index a95a4630182fb506f5015f4d668954c315f7380b..d5ad6d28688a369f27fb5f304dc3e493184978c3 100644
+index a95a463..d5ad6d2 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -8,7 +8,10 @@
@@ -187,7 +187,7 @@ index a95a4630182fb506f5015f4d668954c315f7380b..d5ad6d28688a369f27fb5f304dc3e493
  
      void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index 698b3eba6009a6ebbcdbbb8a9e8be227d6c55965..9f055944bc14ce452a6d85cec765d98e6beacd10 100644
+index 698b3eb..9f05594 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -4,6 +4,8 @@
@@ -220,7 +220,7 @@ index 698b3eba6009a6ebbcdbbb8a9e8be227d6c55965..9f055944bc14ce452a6d85cec765d98e
      };
  }
 diff --git a/ps2xIOP/src/iop_subsystem.cpp b/ps2xIOP/src/iop_subsystem.cpp
-index 43bfb670f060c91a45298f02538ea5cfa3b5345d..34ba1c5098b1b9ed6e562b2758f910abec0b1ac5 100644
+index 43bfb67..34ba1c5 100644
 --- a/ps2xIOP/src/iop_subsystem.cpp
 +++ b/ps2xIOP/src/iop_subsystem.cpp
 @@ -236,6 +236,16 @@ namespace ps2x::iop
@@ -241,7 +241,7 @@ index 43bfb670f060c91a45298f02538ea5cfa3b5345d..34ba1c5098b1b9ed6e562b2758f910ab
      {
          for (auto &service : m_impl->coreServices)
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 731bcc7211742d6cc710d72e183136a3cb1f019c..cad7b621c8a018ec20fe1079fc0492db24346a36 100644
+index 96e04f7..031c40f 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -1,5 +1,6 @@
@@ -260,7 +260,7 @@ index 731bcc7211742d6cc710d72e183136a3cb1f019c..cad7b621c8a018ec20fe1079fc0492db
      m_runtime.gs().reset();
      m_runtime.vu0().reset();
      m_runtime.vu1().reset();
-@@ -1565,9 +1568,15 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
+@@ -1566,9 +1569,15 @@ void EeScheduler::dispatchIrq(bool dmac, uint32_t cause)
      for (const auto &[id, handler] : handlers)
      {
          (void)id;
@@ -279,7 +279,7 @@ index 731bcc7211742d6cc710d72e183136a3cb1f019c..cad7b621c8a018ec20fe1079fc0492db
          }
      }
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
-index 8beb7b0198b4927782111301a3afdacad8b0f5f3..a93d083bd5fa62317017d1543bbf5e68b2652067 100644
+index 8beb7b0..a93d083 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
 @@ -65,7 +65,6 @@ namespace ps2_stubs
@@ -398,7 +398,7 @@ index 8beb7b0198b4927782111301a3afdacad8b0f5f3..a93d083bd5fa62317017d1543bbf5e68
              if (shouldLog)
              {
 diff --git a/ps2xRuntime/src/lib/ps2_iop_transport.h b/ps2xRuntime/src/lib/ps2_iop_transport.h
-index 6bd1835ce5786784904ebf6ef49bfa8bb4dfbb73..9afa4fe40f0bdbd8ad6e157b31cb2df3f32865d6 100644
+index 6bd1835..9afa4fe 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_transport.h
 +++ b/ps2xRuntime/src/lib/ps2_iop_transport.h
 @@ -33,6 +33,16 @@ public:
@@ -419,10 +419,10 @@ index 6bd1835ce5786784904ebf6ef49bfa8bb4dfbb73..9afa4fe40f0bdbd8ad6e157b31cb2df3
          PS2Runtime *runtime,
          uint8_t *rdram,
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 2de366dda27ed67c5df782e86b5a4a768047457d..caf70fe04f7719edf81d907bad1111f74b12c748 100644
+index 04951e7..6acc7b5 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -2794,6 +2794,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -2805,6 +2805,8 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
                  return m_ioRegisters[address];
              if ((address & 0xFF) == 0x00)
              {

@@ -1,7 +1,7 @@
 Schedule EE VBlank at the NTSC field rate
 
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index bbad7ed..5ced7f7 100644
+index 69cf1b1..1b855af 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -48,7 +48,8 @@ namespace

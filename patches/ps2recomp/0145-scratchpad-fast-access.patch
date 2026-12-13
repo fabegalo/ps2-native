@@ -1,6 +1,7 @@
 Serve generated-code scratchpad loads and stores directly in PS2Runtime.
 
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index bb2105b..51dce37 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -2270,8 +2270,24 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)

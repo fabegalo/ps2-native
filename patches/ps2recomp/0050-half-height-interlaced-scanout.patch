@@ -1,8 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index 6b3f81093d2b560b6eaebf4762fb719bcc1b87b6..d6cea3159398d38d8ce9ce7a033cd2ea55982e46 100644
+index fa422d3..a8d7c28 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -4277,6 +4277,24 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4288,6 +4288,24 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
      decodeDisplaySize(request.display1, width1, height1);
      decodeDisplaySize(request.display2, width2, height2);
@@ -27,7 +27,7 @@ index 6b3f81093d2b560b6eaebf4762fb719bcc1b87b6..d6cea3159398d38d8ce9ce7a033cd2ea
      const bool valid1 = pmode.enableCrt1 && hasDisplaySetup(request.display1, displayFrame1);
      const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, displayFrame2);
      if (!valid1 && !valid2)
-@@ -4372,6 +4390,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4383,6 +4401,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
              normalizePresentationAlpha(result.pixels, result.width, result.height);
              result.displayFbp = displayFrame1.fbp;
              result.sourceFbp = selected1.fbp;
@@ -35,7 +35,7 @@ index 6b3f81093d2b560b6eaebf4762fb719bcc1b87b6..d6cea3159398d38d8ce9ce7a033cd2ea
              return result;
          }
      }
-@@ -4386,5 +4405,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4397,5 +4416,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      normalizePresentationAlpha(result.pixels, result.width, result.height);
      result.displayFbp = displayFrame.fbp;
      result.sourceFbp = selected.fbp;

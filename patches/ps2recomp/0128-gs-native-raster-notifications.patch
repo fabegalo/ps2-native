@@ -1,21 +1,10 @@
 Avoid queued decoded-raster notifications for native command devices that explicitly do not use them; preserve original GS packets and all transfer and readback operations.
 
-diff --git a/ps2xRuntime/src/lib/gs/gs_command_backend.h b/ps2xRuntime/src/lib/gs/gs_command_backend.h
---- a/ps2xRuntime/src/lib/gs/gs_command_backend.h
-+++ b/ps2xRuntime/src/lib/gs/gs_command_backend.h
-@@ -7,6 +7,8 @@
- {
- public:
-     virtual ~GSCommandBackend() = default;
-+    // Recorders and CPU reference devices still need decoded raster notifications.
-+    virtual bool needsRasterNotifications() const { return true; }
-     virtual void submitGsPacket(const uint8_t* data, uint32_t size) = 0;
-     virtual void writeGsRegister(uint8_t address, uint64_t value) = 0;
-     void notifyGsRegister(uint8_t address, uint64_t value) {
 diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index cbb1414..4aa2955 100644
 --- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
-@@ -209,7 +209,22 @@
+@@ -209,7 +209,22 @@ namespace
      {
      public:
          explicit GSAsyncCommandBackend(std::unique_ptr<GSRasterBackend> inner)
@@ -39,7 +28,7 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
  
          void submitGsPacket(const uint8_t* data, uint32_t size) override
          {
-@@ -240,6 +255,7 @@
+@@ -240,6 +255,7 @@ namespace
          }
      private:
          GSCommandBackend* m_commands;
@@ -47,3 +36,16 @@ diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/g
      };
  }
  
+diff --git a/ps2xRuntime/src/lib/gs/gs_command_backend.h b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+index e3499fa..cbd3d1c 100644
+--- a/ps2xRuntime/src/lib/gs/gs_command_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+@@ -7,6 +7,8 @@ class GSCommandBackend
+ {
+ public:
+     virtual ~GSCommandBackend() = default;
++    // Recorders and CPU reference devices still need decoded raster notifications.
++    virtual bool needsRasterNotifications() const { return true; }
+     virtual void submitGsPacket(const uint8_t* data, uint32_t size) = 0;
+     virtual void writeGsRegister(uint8_t address, uint64_t value) = 0;
+     void notifyGsRegister(uint8_t address, uint64_t value) {

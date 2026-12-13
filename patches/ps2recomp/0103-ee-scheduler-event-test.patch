@@ -3,10 +3,10 @@ Every producer already raises m_checkpointPending or lowers m_nextDeadlineCycle;
 otherwise cost a mutex, a host clock read and a deque allocation per dispatched block.
 
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 9dd536e005cbb50014c154d23222569e956aa562..4399b349661dace0696a5622921942b6770aec51 100644
+index 716e60c..2839d5f 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -2091,6 +2091,17 @@ void EeScheduler::applyPendingPreemption()
+@@ -2094,6 +2094,17 @@ void EeScheduler::applyPendingPreemption()
  void EeScheduler::processPendingEvents()
  {
      assertExecutor();
@@ -24,7 +24,7 @@ index 9dd536e005cbb50014c154d23222569e956aa562..4399b349661dace0696a5622921942b6
      processDueDeadlines();
      const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
      m_pendingEeTimerInterrupts = 0u;
-@@ -2416,6 +2427,9 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
+@@ -2419,6 +2430,9 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
          std::lock_guard lock(m_eventMutex);
          m_deadlines.push_back(ScheduledEvent{deadlineCycle, hostDeadline, event, ++m_eventSequence});
          updateNextDeadline();

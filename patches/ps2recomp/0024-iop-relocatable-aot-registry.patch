@@ -2,7 +2,7 @@ Bind prepared IOP instructions by exact content and module-relative offsets.
 Keep memory, interrupts, DMA and scheduling in the existing executor.
 
 diff --git a/ps2xIOP/CMakeLists.txt b/ps2xIOP/CMakeLists.txt
-index 492bd5b558919385288c2a270d857e5612910048..58f7a2d2695344db099bd5608fe89bc5f1e86ff0 100644
+index 492bd5b..58f7a2d 100644
 --- a/ps2xIOP/CMakeLists.txt
 +++ b/ps2xIOP/CMakeLists.txt
 @@ -15,6 +15,7 @@ add_library(ps2_iop STATIC
@@ -15,7 +15,7 @@ index 492bd5b558919385288c2a270d857e5612910048..58f7a2d2695344db099bd5608fe89bc5
      src/emulator/imports/iop_dmacman.cpp
 diff --git a/ps2xIOP/include/ps2x/iop/iop_aot.h b/ps2xIOP/include/ps2x/iop/iop_aot.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb1835156ec876ab3f4e742ac92cf059af62abe1
+index 0000000..fb18351
 --- /dev/null
 +++ b/ps2xIOP/include/ps2x/iop/iop_aot.h
 @@ -0,0 +1,24 @@
@@ -44,7 +44,7 @@ index 0000000000000000000000000000000000000000..fb1835156ec876ab3f4e742ac92cf059
 +void registerIopAotModule(IopAotModule module);
 +}
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index c63c8959b64205828980046d4adb2db5acb34b6e..07d49af6c9c99fbfb8b7c6d9ee98ce136d364ea9 100644
+index c63c895..07d49af 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -10,6 +10,7 @@
@@ -120,7 +120,7 @@ index c63c8959b64205828980046d4adb2db5acb34b6e..07d49af6c9c99fbfb8b7c6d9ee98ce13
          IopCdvd cdvd;
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.cpp b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0bf3e92482facbe0955d3c06be20a6e339f3b95
+index 0000000..e0bf3e9
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.cpp
 @@ -0,0 +1,81 @@
@@ -207,7 +207,7 @@ index 0000000000000000000000000000000000000000..e0bf3e92482facbe0955d3c06be20a6e
 +}
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_registry.h b/ps2xIOP/src/emulator/services/iop_aot_registry.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a2e2952754f52640a257bfeef723cb18c62188b
+index 0000000..9a2e295
 --- /dev/null
 +++ b/ps2xIOP/src/emulator/services/iop_aot_registry.h
 @@ -0,0 +1,23 @@

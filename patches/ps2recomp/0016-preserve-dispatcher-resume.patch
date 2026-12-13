@@ -4,7 +4,7 @@ Waffle565 and contributors retain their credit. No game overrides or generated g
 https://github.com/Waffle565/God-Of-War-Native-Port/blob/runtime/ps2xRuntime/src/lib/ps2_runtime.cpp
 
 diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
-index 8da0f37ee316f122a14d09b243a42d9580fb7036..4e72995989a20c1efe74fe9a2afd6d8e044e2605 100644
+index 8da0f37..4e72995 100644
 --- a/ps2xRuntime/include/runtime/ee_scheduler.h
 +++ b/ps2xRuntime/include/runtime/ee_scheduler.h
 @@ -285,6 +285,8 @@ public:
@@ -25,7 +25,7 @@ index 8da0f37ee316f122a14d09b243a42d9580fb7036..4e72995989a20c1efe74fe9a2afd6d8e
      mutable std::mutex m_eventMutex;
      std::condition_variable m_eventCv;
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index f97f323be78d6649ffe92b2aeff28228bf3d2d33..8682b7b704ae98af5f92f80efd0b4e24d9958092 100644
+index f97f323..8682b7b 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1445,13 +1445,14 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,

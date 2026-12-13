@@ -2,7 +2,7 @@ IOP sysmem: relocatable modules and the heap share one 2 MB arena (as LOADCORE/S
 and sceSifLoadModuleBuffer reads the image from IOP memory, where the EE DMAs it.
 
 diff --git a/ps2xIOP/src/emulator/services/iop_module_loader.h b/ps2xIOP/src/emulator/services/iop_module_loader.h
-index 3c6eadf71f298cfaf1b0ed705733bd37ba4f7e77..e3da58f067f47fcfd1929d4041a0724fd2982471 100644
+index 3c6eadf..e3da58f 100644
 --- a/ps2xIOP/src/emulator/services/iop_module_loader.h
 +++ b/ps2xIOP/src/emulator/services/iop_module_loader.h
 @@ -1,6 +1,7 @@

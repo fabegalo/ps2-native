@@ -1,6 +1,7 @@
 Advance EE timers lazily up to the next enabled compare/overflow event or timer register access (exact tick arithmetic), and queue GIF PATH3 DMA on the VIF1/VU1 thread in kick order instead of waiting for it.
 
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 98ae686..195c272 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -211,6 +211,17 @@ namespace
@@ -21,7 +22,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      std::atomic<uint64_t> g_ioMapGeneration{1u};
      struct HotIoSlots
      {
-@@ -336,13 +347,20 @@ namespace
+@@ -345,13 +356,20 @@ namespace
          std::mutex mutex;
          std::condition_variable workCv;
          std::condition_variable idleCv;
@@ -45,7 +46,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
          std::vector<std::function<void()>> eeCalls;
      };
-@@ -369,7 +387,7 @@ namespace
+@@ -378,7 +396,7 @@ namespace
          unsigned mxcsr = _mm_getcsr();
          for (;;)
          {
@@ -54,7 +55,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              {
                  std::unique_lock lock(worker->mutex);
                  worker->workCv.wait(lock, [worker] { return worker->stop || !worker->jobs.empty(); });
-@@ -382,20 +400,24 @@ namespace
+@@ -391,20 +409,24 @@ namespace
              }
              try
              {
@@ -83,7 +84,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
                  idle = worker->jobs.empty();
                  if (idle)
                      worker->busy.store(false, std::memory_order_release);
-@@ -421,9 +443,10 @@ namespace
+@@ -430,9 +452,10 @@ namespace
          return worker && worker->owner == &memory && !t_vif1Worker ? worker : nullptr;
      }
  
@@ -96,7 +97,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      {
          if (!vif1WorkerEnabled() || t_vif1Worker)
              return false;
-@@ -473,22 +496,24 @@ namespace
+@@ -482,22 +505,24 @@ namespace
                  }
              }
              if (!job.empty())
@@ -126,7 +127,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          const uint32_t status = dstat & kDmacInterruptMask;
          const uint32_t mask = (dstat >> 16) & kDmacInterruptMask;
          if ((status & mask) != 0u)
-@@ -496,22 +521,26 @@ namespace
+@@ -505,22 +530,26 @@ namespace
          else
              dstat &= ~(1u << 31);
          memory.m_ioRegisters[kDStat] = dstat;
@@ -159,7 +160,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          calls.clear();
          worker.eeCalls.swap(calls); // keep the capacity
          // Hand the worker's finished buffers back to the EE's DMA chain pool.
-@@ -550,7 +579,7 @@ namespace ps2vif1worker
+@@ -559,7 +588,7 @@ namespace ps2vif1worker
      void sync(PS2Memory &memory)
      {
          Vif1Worker *worker = vif1WorkerFor(memory);
@@ -168,7 +169,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              return;
          if (worker->busy.load(std::memory_order_acquire))
          {
-@@ -569,7 +598,7 @@ namespace ps2vif1worker
+@@ -578,7 +607,7 @@ namespace ps2vif1worker
      bool poll(PS2Memory &memory)
      {
          Vif1Worker *worker = vif1WorkerFor(memory);
@@ -177,7 +178,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
              return false;
          applyVif1Worker(*worker, memory);
          return true;
-@@ -613,6 +642,8 @@ PS2Memory::PS2Memory()
+@@ -622,6 +651,8 @@ PS2Memory::PS2Memory()
  PS2Memory::~PS2Memory()
  {
      stopVif1Worker(*this);
@@ -186,7 +187,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      g_ioMapGeneration.fetch_add(1u, std::memory_order_acq_rel);
      transferState(true);
      if (m_rdram)
-@@ -784,9 +815,122 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -793,9 +824,122 @@ bool PS2Memory::initialize(size_t ramSize)
  
  void PS2Memory::resetEeTimers() noexcept
  {
@@ -309,7 +310,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
  uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
  {
      if (eeCycles == 0u)
-@@ -805,95 +949,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -814,95 +958,19 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
      constexpr uint32_t kGifFqcMask = 0x1F000000u;
      *hotIoSlots(this, m_ioRegisters).gifStat &= ~kGifFqcMask;
  
@@ -416,7 +417,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      return interruptMask;
  }
  
-@@ -936,6 +1004,9 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
+@@ -945,6 +1013,9 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
          const uint64_t cycles = (numerator + clockHz - 1u) / clockHz;
          nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));
      }
@@ -426,7 +427,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      return nearest;
  }
  
-@@ -1573,8 +1644,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1582,8 +1653,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
  {
      if (g_vif1Worker &&
          ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
@@ -438,7 +439,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      if (address >= 0x1000f200u && address <= 0x1000f230u && !(address & 0xfu)) {
          const auto reg = (address - 0x1000f200u) / 16u + 1u;
          if (reg == 2u) return true; // SMCOM is written by the IOP.
-@@ -1588,6 +1660,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1597,6 +1669,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
      {
@@ -446,7 +447,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          EeTimer &timer = m_eeTimers[timerIndex];
          switch (timerOffset)
          {
-@@ -2489,8 +2562,12 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
+@@ -2500,8 +2573,12 @@ void PS2Memory::completeDmacChannel(uint32_t channelBase, uint32_t cause)
  void PS2Memory::processPendingTransfers()
  {
      const bool hadGif = !m_pendingGifTransfers.empty();
@@ -461,7 +462,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      uint32_t observedGifQwc = 0u;
      for (const auto &transfer : m_pendingGifTransfers)
      {
-@@ -2507,7 +2584,13 @@ void PS2Memory::processPendingTransfers()
+@@ -2518,7 +2595,13 @@ void PS2Memory::processPendingTransfers()
          gifStat = (gifStat & ~kGifFqcMask) | (observedGifQwc << 24u);
      }
  
@@ -476,7 +477,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      {
          auto &p = m_pendingGifTransfers[idx];
          if (!p.chainData.empty())
-@@ -2630,8 +2713,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2641,8 +2724,7 @@ void PS2Memory::processPendingTransfers()
      recycleChainBuffers(m_pendingVif0Transfers);
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -486,7 +487,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      for (auto &p : m_pendingVif1Transfers)
      {
          if (vif1Deferred)
-@@ -2691,7 +2773,9 @@ void PS2Memory::processPendingTransfers()
+@@ -2702,7 +2784,9 @@ void PS2Memory::processPendingTransfers()
      }
      recycleChainBuffers(m_pendingVif1Transfers);
  
@@ -497,7 +498,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          m_gifArbiter->drain();
  
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000;
-@@ -2714,7 +2798,7 @@ void PS2Memory::processPendingTransfers()
+@@ -2725,7 +2809,7 @@ void PS2Memory::processPendingTransfers()
          m_ioRegisters[D_STAT] = dstat;
      };
  
@@ -506,7 +507,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
      {
          raiseDStatChannel(2u); // GIF channel
          queueCompletedDmacCause(2u);
-@@ -3166,10 +3250,11 @@ int PS2Memory::pollDmaRegisters()
+@@ -3177,10 +3261,11 @@ int PS2Memory::pollDmaRegisters()
      int progressed = 0;
      for (uint32_t channel : {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000D000u, 0x1000D400u})
      {
@@ -520,7 +521,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
                  continue;
          }
          const uint32_t before = m_ioRegisters[channel];
-@@ -3206,6 +3291,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+@@ -3217,6 +3302,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
      uint32_t timerOffset = 0u;
      if (decodeEeTimerRegister(address, timerIndex, timerOffset))
      {
@@ -529,6 +530,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory
          switch (timerOffset)
          {
 diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index aff7ba0..a798cc1 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer_state.h
 +++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
 @@ -20,11 +20,11 @@ struct PS2Memory::TransferState

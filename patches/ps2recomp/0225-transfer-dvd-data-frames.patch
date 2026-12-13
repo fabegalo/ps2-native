@@ -1,7 +1,8 @@
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 9f2f716..c2f7112 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
-@@ -630,7 +630,7 @@
+@@ -630,7 +630,7 @@ namespace ps2x::iop::detail
      {
          auto parameters = std::move(m_ncmdParams);
          m_ncmdParams.clear();
@@ -10,7 +11,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
              throw std::runtime_error("Unsupported CDVD N-command " + std::to_string(command));
          if (!(m_cdvdReady & 0x40u)) {
              m_cdvdError = 0x13u; m_cdvdReady |= 1u; m_cdvdIrq |= 1u;
-@@ -641,6 +641,7 @@
+@@ -641,6 +641,7 @@ namespace ps2x::iop::detail
          if (parameters.size() != 11u) { finishCdvdRead(0x22u); return; }
          const auto media = m_host ? m_host->discMedia() : IopDiscMedia{};
          if (media.trayOpen || !media.type) { finishCdvdRead(media.trayOpen ? 0x11u : 0x12u); return; }
@@ -18,7 +19,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          if (parameters[10] != 0u)
              throw std::runtime_error("Unsupported CDVD raw-sector read format " + std::to_string(parameters[10]));
          const uint8_t speed = parameters[9] & 0x3fu;
-@@ -688,18 +689,20 @@
+@@ -688,18 +689,20 @@ namespace ps2x::iop::detail
          };
          auto& bcr = m_hardware[0x1f8010b4u];
          const uint32_t words = bcr & 0xffffu, blocks = bcr >> 16u;
@@ -48,9 +49,10 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          ++m_cdvdLsn;
          --m_cdvdRemaining;
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 406f03a..d6a9101 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -238,10 +238,37 @@
+@@ -238,10 +238,37 @@ namespace ps2x::iop::detail
          {
              refreshMedia();
              const auto media = host.discMedia();

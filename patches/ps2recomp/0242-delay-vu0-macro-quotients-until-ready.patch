@@ -1,7 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index 5b7bbc0..190c6d1 100644
 --- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
 +++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
-@@ -128,6 +128,7 @@
+@@ -128,6 +128,7 @@ namespace ps2recomp
  
      void ControlFlowEmitter::emitDelaySlot(std::string_view indent, uint32_t continuationPc)
      {
@@ -10,9 +11,10 @@ diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/co
          {
              return;
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index f06158c..485ca3a 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
 +++ b/ps2xRecomp/src/lib/function_emitter.cpp
-@@ -397,6 +397,14 @@
+@@ -397,6 +397,14 @@ namespace ps2recomp
          // Module code is checked against its image once, at the function entry: code replaced between calls
          // (overlays, unloaded modules) stops there without paying a RAM compare per instruction.
          bool entryGuarded = false;
@@ -27,7 +29,7 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
  
          for (size_t i = 0; i < instructions.size(); ++i)
          {
-@@ -405,6 +413,7 @@
+@@ -405,6 +413,7 @@ namespace ps2recomp
  
              if (internalTargets.contains(inst.address))
              {
@@ -35,7 +37,7 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
                  constantRegisters.clear();
                  out(ChunkKind::Label, "label_" + hex(inst.address) + ":\n");
              }
-@@ -428,6 +437,9 @@
+@@ -428,6 +437,9 @@ namespace ps2recomp
                          ss << "    " << guard;
                          entryGuarded = true;
                      }
@@ -46,9 +48,10 @@ diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/functi
                  {
                      const bool hasDecodedDelaySlot =
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index ac65c67..18b35d2 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-@@ -75,14 +75,14 @@
+@@ -75,14 +75,14 @@ namespace ps2recomp
          uint8_t fs_reg = inst.rd;
          uint8_t ft_reg = inst.rt;
  
@@ -65,7 +68,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
      }
  
      std::string CodeGenerator::translateVU_VRSQRT(const Instruction &inst)
-@@ -92,7 +92,7 @@
+@@ -92,7 +92,7 @@ namespace ps2recomp
          uint8_t ftf = inst.vectorInfo.ftf;
          uint8_t fs_reg = inst.rd;
          uint8_t ft_reg = inst.rt;
@@ -75,9 +78,10 @@ diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/
  
      std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
 diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_translator.cpp
+index e3884d3..e76155c 100644
 --- a/ps2xRecomp/src/lib/vu_translator.cpp
 +++ b/ps2xRecomp/src/lib/vu_translator.cpp
-@@ -91,7 +91,7 @@
+@@ -91,7 +91,7 @@ namespace ps2recomp
              case VU0_CR_I:
                  return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_i, &tmp, sizeof(tmp)); }}", rt);
              case VU0_CR_Q:
@@ -86,7 +90,7 @@ diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_transl
              case VU0_CR_CMSAR0:
                  return fmt::format("ctx->vu0_cmsar0 = GPR_U32(ctx, {});", rt);
              case VU0_CR_FBRST:
-@@ -215,7 +215,7 @@
+@@ -215,7 +215,7 @@ namespace ps2recomp
                  case VU0_S2_VRSQRT:
                      return m_codeGenerator.translateVU_VRSQRT(inst);
                  case VU0_S2_VWAITQ:
@@ -96,9 +100,10 @@ diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_transl
                      return m_codeGenerator.translateVU_VMTIR(inst);
                  case VU0_S2_VMFIR:
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index ee9e9ec..e6ebf2d 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
-@@ -144,6 +144,29 @@
+@@ -144,6 +144,29 @@ struct alignas(16) R5900Context
      float f_acc;    // FPU accumulator
      uint32_t fcr31; // Control/status register
  
@@ -129,9 +134,10 @@ diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime
      {
          std::memset(this, 0, sizeof(*this));
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 5fd2310..d53d1fe 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -236,6 +236,7 @@
+@@ -236,6 +236,7 @@ namespace
          ctx->vu0_clip_flags2 = 0;
          ctx->vu0_mac_flags = 0;
          ctx->vu0_status = 0;
@@ -139,7 +145,7 @@ diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runti
          ctx->vu0_q = 1.0f;
          ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
          ctx->vu0_vpu_stat = 0;
-@@ -1702,6 +1703,7 @@
+@@ -1702,6 +1703,7 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
      ps2vif1worker::sync(m_memory);
      // The native runner only uses architectural state, which the import fully initializes.
      if (!pcsx2vu0::hasRunner()) m_vu0.reset();

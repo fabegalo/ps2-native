@@ -2,7 +2,7 @@ Keep one SIO2 device and one memory card storage model: our SIO2 (host pads, con
 owns 0x1F8082xx and SIO2 DMA, so drop the unused upstream IopSio2 card attachment and its tests.
 
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
-index cc7f577bc45e5e849a6f3ff5bc277bc59fb95d69..ff07a7b24610816de2ca521bb1907dd5e5b6b48f 100644
+index cc7f577..ff07a7b 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -23,11 +23,6 @@ namespace ps2x::iop::detail
@@ -73,7 +73,7 @@ index cc7f577bc45e5e849a6f3ff5bc277bc59fb95d69..ff07a7b24610816de2ca521bb1907dd5
      {
          if (size > HeapLimit - HeapBase) return 0u;
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
-index b706304eca741dbf5a0e1f509807d69abe7d4746..90000e2e6d0b354657eabd4e0c685765d24dd321 100644
+index b706304..90000e2 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.h
 +++ b/ps2xIOP/src/emulator/core/iop_memory.h
 @@ -1,6 +1,5 @@
@@ -111,7 +111,7 @@ index b706304eca741dbf5a0e1f509807d69abe7d4746..90000e2e6d0b354657eabd4e0c685765
          mutable IopSpu2 m_spu2;
      };
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 47334e63a27822fdce8cbe164b0b8f255cd07b3c..1ef10fee89b175e2fcdda5c91b243b465150e99a 100644
+index 47334e6..1ef10fe 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -133,7 +133,6 @@ namespace ps2x::iop::detail
@@ -139,10 +139,10 @@ index 47334e63a27822fdce8cbe164b0b8f255cd07b3c..1ef10fee89b175e2fcdda5c91b243b46
          {
              const auto events = memory.advanceSpu2();
 diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
-index 79d53cda83ed05ec291d81ca38e692dee34fcc42..01cb337933775304eb280366f8e5e5fcb1e70993 100644
+index 431ffea..371ff28 100644
 --- a/ps2xIOP/tests/iop_import_tests.cpp
 +++ b/ps2xIOP/tests/iop_import_tests.cpp
-@@ -548,57 +548,6 @@ namespace
+@@ -631,57 +631,6 @@ namespace
          return reply;
      }
  
@@ -200,7 +200,7 @@ index 79d53cda83ed05ec291d81ca38e692dee34fcc42..01cb337933775304eb280366f8e5e5fc
      // Server modules pull EE payloads (memory card writes) with sceSifGetOtherData.
      bool testSifGetOtherData()
      {
-@@ -664,116 +613,6 @@ namespace
+@@ -747,116 +696,6 @@ namespace
          return expect(cpu.gpr[7] == 0x44332211u, "an lwl/lwr pair should load the unaligned word");
      }
  
@@ -317,15 +317,16 @@ index 79d53cda83ed05ec291d81ca38e692dee34fcc42..01cb337933775304eb280366f8e5e5fc
      // Module entries get (argc, argv): CRI ADX reads "spucore=1" from argv and otherwise streams on
      // core 0, where its looping block transfer then blocks every voice transfer on that DMA channel.
      bool testModuleStartArgumentsBuildArgv()
-@@ -878,9 +717,9 @@ namespace
+@@ -961,10 +800,10 @@ namespace
  int main()
  {
      if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdSearchFile() ||
--        !testTimrmanPeriodicCallback() || !testSio2MemoryCard() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
-+        !testTimrmanPeriodicCallback() || !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
+-        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
++        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() ||
+         !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
          !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||
 -        !testDmacmanDrivesSio2Dma() || !testSio2DualShock2() || !testSifGetOtherData() || !testUnalignedLoadPair() ||
 +        !testSifGetOtherData() || !testUnalignedLoadPair() ||
-         !testRpcServerKeepsItsThreadPriority() || !testModuleStartArgumentsBuildArgv() ||
+         !testRpcServerKeepsItsThreadPriority() || !testDeleteThreadOnlyDeletesDormantThreads() || !testModuleStartArgumentsBuildArgv() ||
          !testPrintfAndSprintfExpandArguments() || !testLookCtypeTableClassifiesCharacters())
          return 1;

@@ -3,7 +3,7 @@ removes stale .cpp/.h it did not produce, so a rebuild compiles only what change
 Motivation: gow-native-pc 55-iop-native-part-files (parallel, incremental generated units).
 
 diff --git a/ps2xRecomp/include/ps2recomp/ps2_recompiler.h b/ps2xRecomp/include/ps2recomp/ps2_recompiler.h
-index c74ae517abd5823848f0eced211a77b8f8224185..8955925c9193c79e3e738dab0dcc921b9369676d 100644
+index c74ae51..8955925 100644
 --- a/ps2xRecomp/include/ps2recomp/ps2_recompiler.h
 +++ b/ps2xRecomp/include/ps2recomp/ps2_recompiler.h
 @@ -11,6 +11,7 @@
@@ -32,7 +32,7 @@ index c74ae517abd5823848f0eced211a77b8f8224185..8955925c9193c79e3e738dab0dcc921b
          static std::string clampFilenameLength(const std::string& baseName, const std::string& extension, std::size_t maxLength);
          std::string sanitizeFunctionName(const std::string &name) const;       
 diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
-index c22ad9514f1057b88b1ec3ab8400cf317790e3ec..9130b58992bf2d44ef3f3002de879f6c6edfaffc 100644
+index c22ad95..9130b58 100644
 --- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
 +++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
 @@ -1864,6 +1864,10 @@ namespace ps2recomp

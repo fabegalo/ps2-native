@@ -1,6 +1,7 @@
 fix(runtime): VF0 is (0,0,0,1) in every EE context
 
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index b280683..a3ee387 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -148,7 +148,8 @@ struct alignas(16) R5900Context

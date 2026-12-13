@@ -1,7 +1,7 @@
 Select sse2neon before the MSVC intrinsics header, so Windows ARM64 gets SSE types.
 
 diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
-index d19a015cabf1c77f54274dd93c9e472c98c50ccb..0abd8c33f468b2482669aad98e244a8217b9354b 100644
+index d19a015..0abd8c3 100644
 --- a/ps2xRuntime/include/ps2_runtime.h
 +++ b/ps2xRuntime/include/ps2_runtime.h
 @@ -7,10 +7,10 @@
@@ -19,7 +19,7 @@ index d19a015cabf1c77f54274dd93c9e472c98c50ccb..0abd8c33f468b2482669aad98e244a82
  #include <immintrin.h> // For SSE/AVX instructions
  #include <smmintrin.h> // For SSE4.1 instructions
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index 65be5381550208c509c26c51759bbe80fb87d542..32fac7482b773084dc9af22aeb0a15337d19524e 100644
+index 43c1f73..4cb6bd5 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -4,10 +4,10 @@
@@ -37,7 +37,7 @@ index 65be5381550208c509c26c51759bbe80fb87d542..32fac7482b773084dc9af22aeb0a1533
  #include <immintrin.h> // For SSE/AVX intrinsics
  #endif
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index 8bf06987b07743859f1c56959b0a064e9c67b252..4bc0b05af8e7afc48e7fd21fef6f658778d0871c 100644
+index 8bf0698..4bc0b05 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -13,10 +13,10 @@

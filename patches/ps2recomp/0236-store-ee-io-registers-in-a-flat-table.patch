@@ -97,7 +97,7 @@ index 8847489..49a372d 100644
      // Registers
      GSRegisters gs_regs;
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 68d32ea..94c8f7b 100644
+index 7f5a168..6d7098b 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -249,7 +249,7 @@ namespace
@@ -118,7 +118,7 @@ index 68d32ea..94c8f7b 100644
      {
          HotIoSlots &slots = t_hotIoSlots;
          const uint64_t generation = g_ioMapGeneration.load(std::memory_order_acquire);
-@@ -787,9 +787,6 @@ bool PS2Memory::initialize(size_t ramSize, bool reuseConsoleStorage)
+@@ -796,9 +796,6 @@ bool PS2Memory::initialize(size_t ramSize, bool reuseConsoleStorage)
  
          // Initialize I/O registers
          m_ioRegisters.clear();

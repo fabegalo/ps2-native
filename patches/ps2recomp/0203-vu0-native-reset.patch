@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index ce89580..13f0f82 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -1696,7 +1696,8 @@
+@@ -1696,7 +1696,8 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
  
      // VU0 can address VU1 registers; finish earlier VIF1 work before sharing microVU state.
      ps2vif1worker::sync(m_memory);
@@ -10,9 +12,11 @@
      copyVu0ContextToState(ctx, m_vu0.state());
      if (!pcsx2vu0::run(vu0Code, vu0Data, startPC, m_vu0.state(), m_memory.getVU0CodeGeneration(), 4096))
          m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
+index f5afbb6..e586e46 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp
-@@ -391,6 +391,10 @@
+@@ -391,6 +391,10 @@ namespace pcsx2vu0
      {
          if (s_resetter) s_resetter();
      }
@@ -23,9 +27,11 @@
      bool run(uint8_t *microMem, uint8_t *dataMem, uint32_t startPc, VU1State &state,
               uint64_t codeGeneration, uint32_t maxCycles)
      {
+diff --git a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
+index 36fbc7c..55c4163 100644
 --- a/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
 +++ b/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h
-@@ -36,6 +36,7 @@
+@@ -36,6 +36,7 @@ namespace pcsx2vu0
                              uint64_t codeGeneration, uint32_t maxCycles);
      void setRunner(Runner runner, void (*resetter)());
      void reset(); // new console memory binding: discard the previous console's compiled code

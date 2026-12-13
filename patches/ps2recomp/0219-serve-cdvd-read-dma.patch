@@ -1,45 +1,5 @@
-diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
---- a/ps2xIOP/src/emulator/core/iop_memory.h
-+++ b/ps2xIOP/src/emulator/core/iop_memory.h
-@@ -23,10 +23,14 @@
- namespace ps2x::iop::detail
- {
-     class IopAotRegistry;
-+    class IopCdvd;
-     struct IopCodeOrigin;
-     class IopMemory
-     {
-     public:
-+        static constexpr int CdvdReadEvent = -1; // private scheduler event, not an interrupt number
-+        void attachCdvd(IopCdvd* cdvd) noexcept { m_cdvd = cdvd; }
-+        void serviceCdvdRead();
-         static constexpr uint32_t RamSize = 2u * 1024u * 1024u;
-         static constexpr uint32_t PhysicalMask = 0x1FFFFFFFu;
-         static constexpr uint32_t ScratchBase = 0x1F800000u;
-@@ -192,6 +196,8 @@
-         void startSio2Dma(uint32_t address, uint32_t value);
-         uint8_t readScmd(uint32_t phys) const;
-         void writeScmd(uint32_t phys, uint8_t value);
-+        void writeNcmd(uint8_t command);
-+        void finishCdvdRead(uint8_t error);
- 
-         struct SerialPad {
-             uint8_t mode = 0x41;
-@@ -200,6 +206,13 @@
-         };
-         IopMagicGate m_magicGate;
-         IopHost* m_host = nullptr;
-+        IopCdvd* m_cdvd = nullptr;
-+        std::vector<uint8_t> m_ncmdParams;
-+        uint8_t m_ncmd = 0, m_cdvdReady = 0x40, m_cdvdIrq = 0;
-+        mutable uint8_t m_cdvdError = 0;
-+        uint32_t m_cdvdLsn = 0, m_cdvdRemaining = 0, m_cdvdReadCycles = 0;
-+        uint64_t m_cdvdReadGeneration = 0;
-+        bool m_cdvdSectorReady = false;
-         std::array<SerialPad, 2> m_serialPads{};
-         struct SerialCard {
-             uint32_t address = 0;
 diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 6baee99..9f2f716 100644
 --- a/ps2xIOP/src/emulator/core/iop_memory.cpp
 +++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
 @@ -1,5 +1,6 @@
@@ -49,7 +9,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
  
  #include <algorithm>
  #include <cstring>
-@@ -53,6 +54,11 @@
+@@ -53,6 +54,11 @@ namespace ps2x::iop::detail
          m_scmdParams.clear();
          m_scmdResults.clear();
          m_scmdCommand = 0;
@@ -61,7 +21,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          const auto media = m_host ? m_host->discMedia() : IopDiscMedia{};
          m_cdvdGeneration = media.generation;
          m_cdvdTraySticky = media.trayOpen;
-@@ -110,9 +116,11 @@
+@@ -110,9 +116,11 @@ namespace ps2x::iop::detail
              return m_scratch[phys - ScratchBase];
          if (IopSpu2::contains(phys))
              return static_cast<uint8_t>(m_spu2.read16(phys & ~1u) >> ((phys & 1u) * 8u));
@@ -76,7 +36,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          if (m_host && (phys == 0x1f40200au || phys == 0x1f40200bu || phys == 0x1f40200fu)) {
              const auto media = m_host->discMedia();
              if (media.generation != m_cdvdGeneration) {
-@@ -132,7 +140,7 @@
+@@ -132,7 +140,7 @@ namespace ps2x::iop::detail
                  }
                  return type;
              }
@@ -85,7 +45,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          }
          if (phys >= CdvdScmd && phys < CdvdScmd + 3u)
              return readScmd(phys);
-@@ -190,8 +198,13 @@
+@@ -190,8 +198,13 @@ namespace ps2x::iop::detail
      void IopMemory::write8Slow(uint32_t address, uint8_t value)
      {
          const uint32_t phys = physicalAddress(address);
@@ -101,7 +61,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          if (m_spu2Backend && phys >= Spu2Base && phys < Spu2Base + 0x800u) {
              const auto shift = (phys & 1u) * 8u;
              const auto current = m_spu2Backend->read16(phys & ~1u, *m_spu2Cycle);
-@@ -474,11 +487,15 @@
+@@ -474,11 +487,15 @@ namespace ps2x::iop::detail
  
      void IopMemory::writeHardware32(uint32_t address, uint32_t value)
      {
@@ -118,7 +78,7 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
              return;
          }
          if (address >= 0x1f808200u && address < 0x1f808240u) {
-@@ -521,6 +538,11 @@
+@@ -521,6 +538,11 @@ namespace ps2x::iop::detail
          }
  
          m_hardware[address] = value;
@@ -130,12 +90,10 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          if (address != kDmaSpu0Chcr && address != kDmaSpu1Chcr)
              return;
          if ((value & kDmaStart) == 0u)
-@@ -591,6 +613,99 @@
-     void IopMemory::queueInterrupt(int irq, uint64_t delayCycles)
-     {
+@@ -593,6 +615,99 @@ namespace ps2x::iop::detail
          m_dmaStarts.push_back(DmaStart{irq, delayCycles});
-+    }
-+
+     }
+ 
 +    void IopMemory::finishCdvdRead(uint8_t error)
 +    {
 +        m_cdvdRemaining = 0;
@@ -227,10 +185,12 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
 +        m_cdvdSectorReady = false;
 +        if (!m_cdvdRemaining) finishCdvdRead(0);
 +        else queueInterrupt(CdvdReadEvent, m_cdvdReadCycles);
-     }
- 
++    }
++
      // Register and serial command behavior checked against PCSX2 SIO/Sio2.cpp,
-@@ -838,6 +953,11 @@
+     // Pad/PadDualshock2.cpp and IopDma.cpp (PCSX2 Dev Team, GPL-3.0-or-later).
+     void IopMemory::writeSio2(uint8_t value)
+@@ -838,6 +953,11 @@ namespace ps2x::iop::detail
  
      bool IopMemory::completeSio2Dma(int irq)
      {
@@ -242,29 +202,53 @@ diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/cor
          if (irq == 0x2c || irq == 0x2d) {
              m_hardware[irq == 0x2c ? 0x1f801548u : 0x1f801558u] &= ~kDmaStart;
              const auto bit = irq == 0x2c ? 4u : 5u;
-diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
---- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
-+++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
-@@ -1,6 +1,7 @@
- #pragma once
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index d96097d..eef9710 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -23,10 +23,14 @@
+ namespace ps2x::iop::detail
+ {
+     class IopAotRegistry;
++    class IopCdvd;
+     struct IopCodeOrigin;
+     class IopMemory
+     {
+     public:
++        static constexpr int CdvdReadEvent = -1; // private scheduler event, not an interrupt number
++        void attachCdvd(IopCdvd* cdvd) noexcept { m_cdvd = cdvd; }
++        void serviceCdvdRead();
+         static constexpr uint32_t RamSize = 2u * 1024u * 1024u;
+         static constexpr uint32_t PhysicalMask = 0x1FFFFFFFu;
+         static constexpr uint32_t ScratchBase = 0x1F800000u;
+@@ -192,6 +196,8 @@ namespace ps2x::iop::detail
+         void startSio2Dma(uint32_t address, uint32_t value);
+         uint8_t readScmd(uint32_t phys) const;
+         void writeScmd(uint32_t phys, uint8_t value);
++        void writeNcmd(uint8_t command);
++        void finishCdvdRead(uint8_t error);
  
- #include <cstdint>
-+#include <cstddef>
- #include <memory>
- #include <optional>
- 
-@@ -33,6 +34,7 @@
- 
-         void reset() noexcept;
-         void serviceReady();
-+        [[nodiscard]] bool readHardwareSector(uint32_t lsn, uint8_t* bytes, size_t size);
- 
-         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
-         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
+         struct SerialPad {
+             uint8_t mode = 0x41;
+@@ -200,6 +206,13 @@ namespace ps2x::iop::detail
+         };
+         IopMagicGate m_magicGate;
+         IopHost* m_host = nullptr;
++        IopCdvd* m_cdvd = nullptr;
++        std::vector<uint8_t> m_ncmdParams;
++        uint8_t m_ncmd = 0, m_cdvdReady = 0x40, m_cdvdIrq = 0;
++        mutable uint8_t m_cdvdError = 0;
++        uint32_t m_cdvdLsn = 0, m_cdvdRemaining = 0, m_cdvdReadCycles = 0;
++        uint64_t m_cdvdReadGeneration = 0;
++        bool m_cdvdSectorReady = false;
+         std::array<SerialPad, 2> m_serialPads{};
+         struct SerialCard {
+             uint32_t address = 0;
 diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 42c46a8..406f03a 100644
 --- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
 +++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
-@@ -221,7 +221,7 @@
+@@ -221,7 +221,7 @@ namespace ps2x::iop::detail
                  (void)kernel.setInternalEventFlag(interruptEventFlagId, 4u);
          }
  
@@ -273,7 +257,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/im
          {
              const auto media = host.discMedia();
              if (media.generation != mediaGeneration) {
-@@ -232,6 +232,24 @@
+@@ -232,6 +232,24 @@ namespace ps2x::iop::detail
                  mediaGeneration = media.generation;
                  lastError = kCdvdErrorNone;
              }
@@ -298,7 +282,7 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/im
              const uint32_t a0 = cpu.gpr[4];
              const uint32_t a1 = cpu.gpr[5];
              const uint32_t a2 = cpu.gpr[6];
-@@ -1011,6 +1029,7 @@
+@@ -1011,6 +1029,7 @@ namespace ps2x::iop::detail
      IopCdvd::IopCdvd(IopHost &host, IopMemory &memory, IopKernel &kernel)
          : m_impl(std::make_unique<Impl>(host, memory, kernel))
      {
@@ -306,22 +290,65 @@ diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/im
      }
  
      IopCdvd::~IopCdvd() = default;
-@@ -1028,6 +1047,11 @@
-     void IopCdvd::serviceReady()
-     {
+@@ -1030,6 +1049,11 @@ namespace ps2x::iop::detail
          m_impl->serviceReady();
-+    }
-+
+     }
+ 
 +    bool IopCdvd::readHardwareSector(uint32_t lsn, uint8_t* bytes, size_t size)
 +    {
 +        return m_impl->readHardwareSector(lsn, bytes, size);
-     }
- 
++    }
++
      std::optional<IopCdvd::CompletionCallback> IopCdvd::takeCompletionCallback() noexcept
+     {
+         return m_impl->takeCompletionCallback();
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.h b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+index 31b9b6e..09925bd 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.h
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <cstddef>
+ #include <memory>
+ #include <optional>
+ 
+@@ -33,6 +34,7 @@ namespace ps2x::iop::detail
+ 
+         void reset() noexcept;
+         void serviceReady();
++        [[nodiscard]] bool readHardwareSector(uint32_t lsn, uint8_t* bytes, size_t size);
+ 
+         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);
+         [[nodiscard]] std::optional<CompletionCallback> takeCompletionCallback() noexcept;
+diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.cpp b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+index 81ccca3..65c5c2d 100644
+--- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
+@@ -45,6 +45,8 @@ namespace ps2x::iop::detail
+             m_enabled[static_cast<int>(a0)] = true;
+             if (a0 < 32u)
+                 m_memory.setInterruptMask(m_memory.interruptMask() | (1u << a0));
++            else if (a0 >= 0x20u && a0 <= 0x26u)
++                m_memory.write32(0x1f8010f4u, (m_memory.read32(0x1f8010f4u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x20u)));
+             else if (a0 >= 0x28u && a0 <= 0x2du)
+                 m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x28u)));
+             setV0(0u);
+@@ -54,6 +56,8 @@ namespace ps2x::iop::detail
+                 m_memory.write32(a1, a0);
+             if (a0 < 32u)
+                 m_memory.setInterruptMask(m_memory.interruptMask() & ~(1u << a0));
++            else if (a0 >= 0x20u && a0 <= 0x26u)
++                m_memory.write32(0x1f8010f4u, (m_memory.read32(0x1f8010f4u) & 0xffffffu) & ~(1u << (16u + a0 - 0x20u)));
+             else if (a0 >= 0x28u && a0 <= 0x2du)
+                 m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) & ~(1u << (16u + a0 - 0x28u)));
+             m_enabled[static_cast<int>(a0)] = false;
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index fc3f0e0..ea619f0 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
-@@ -897,7 +897,8 @@
+@@ -897,7 +897,8 @@ namespace ps2x::iop::detail
                      ++it;
                      continue;
                  }
@@ -331,37 +358,15 @@ diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_em
                      earliestDmaInterrupt = std::min(earliestDmaInterrupt, it->second); // still due once unmasked
                      ++it;
                      continue;
-@@ -909,8 +910,10 @@
+@@ -909,8 +910,10 @@ namespace ps2x::iop::detail
              {
                  for (const int irq : completed)
                  {
 -                    if (memory.completeSio2Dma(irq)) (void)intrman.dispatchInterrupt(irq, *this);
--                }
 +                    if (irq == IopMemory::CdvdReadEvent) memory.serviceCdvdRead();
 +                    else if (memory.completeSio2Dma(irq)) (void)intrman.dispatchInterrupt(irq, *this);
-+                }
+                 }
 +                schedulePendingDma();
              }
              catch (...)
              {
-diff --git a/ps2xIOP/src/emulator/imports/iop_intrman.cpp b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
---- a/ps2xIOP/src/emulator/imports/iop_intrman.cpp
-+++ b/ps2xIOP/src/emulator/imports/iop_intrman.cpp
-@@ -45,6 +45,8 @@
-             m_enabled[static_cast<int>(a0)] = true;
-             if (a0 < 32u)
-                 m_memory.setInterruptMask(m_memory.interruptMask() | (1u << a0));
-+            else if (a0 >= 0x20u && a0 <= 0x26u)
-+                m_memory.write32(0x1f8010f4u, (m_memory.read32(0x1f8010f4u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x20u)));
-             else if (a0 >= 0x28u && a0 <= 0x2du)
-                 m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) | (1u << 23u) | (1u << (16u + a0 - 0x28u)));
-             setV0(0u);
-@@ -54,6 +56,8 @@
-                 m_memory.write32(a1, a0);
-             if (a0 < 32u)
-                 m_memory.setInterruptMask(m_memory.interruptMask() & ~(1u << a0));
-+            else if (a0 >= 0x20u && a0 <= 0x26u)
-+                m_memory.write32(0x1f8010f4u, (m_memory.read32(0x1f8010f4u) & 0xffffffu) & ~(1u << (16u + a0 - 0x20u)));
-             else if (a0 >= 0x28u && a0 <= 0x2du)
-                 m_memory.write32(0x1f801574u, (m_memory.read32(0x1f801574u) & 0xffffffu) & ~(1u << (16u + a0 - 0x28u)));
-             m_enabled[static_cast<int>(a0)] = false;

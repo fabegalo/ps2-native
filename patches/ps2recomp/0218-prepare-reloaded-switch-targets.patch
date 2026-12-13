@@ -1,7 +1,8 @@
 diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index bab03a0..392f44b 100644
 --- a/ps2xRecomp/src/lib/elf_parser.cpp
 +++ b/ps2xRecomp/src/lib/elf_parser.cpp
-@@ -2795,8 +2795,9 @@
+@@ -2811,8 +2811,9 @@ namespace ps2recomp
                             delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU ||
                             delay.opcode == OPCODE_LW) {
                      written = delay.rt;
@@ -13,17 +14,10 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
                      written = 0u;
                  } else {
                      return;
-@@ -2808,6 +2809,65 @@
-             const uint32_t fallback = decoder.getBranchTarget(guard);
-             if (fallback >= pc - span && fallback <= pc + 4u) return;
-             const int64_t table = (uint32_t(high.immediate) << 16) + int64_t(int16_t(low.immediate)) + int16_t(load.immediate);
-+            const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
-+            if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
-+            for (uint32_t i = 0; i < bound.immediate; ++i)
-+                if (!valid(readWord(uint32_t(table) + i * 4u))) return;
-+            for (uint32_t i = 0; i < bound.immediate; ++i)
-+                enqueue(readWord(uint32_t(table) + i * 4u), true);
-+        };
+@@ -2831,11 +2832,71 @@ namespace ps2recomp
+             for (uint32_t i = 0; i < bound.immediate; ++i)
+                 enqueue(readWord(uint32_t(table) + i * 4u), true);
+         };
 +        // GCC can test into the index register itself, then reload the same RAM word.
 +        const auto matchReloadedWordTable = [&](uint32_t pc) {
 +            constexpr uint32_t span = 44u;
@@ -76,10 +70,15 @@ diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.c
 +            if (fallback >= pc - span && fallback <= pc + 4u) return;
 +            const int64_t lowValue = low.opcode == OPCODE_ORI ? int64_t(low.immediate) : int64_t(int16_t(low.immediate));
 +            const int64_t table = (uint32_t(high.immediate) << 16u) + lowValue + int16_t(load.immediate);
-             const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
-             if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
-             for (uint32_t i = 0; i < bound.immediate; ++i)
-@@ -2820,6 +2880,7 @@
++            const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
++            if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;
++            for (uint32_t i = 0; i < bound.immediate; ++i)
++                if (!valid(readWord(uint32_t(table) + i * 4u))) return;
++            for (uint32_t i = 0; i < bound.immediate; ++i)
++                enqueue(readWord(uint32_t(table) + i * 4u), true);
++        };
+         const auto enqueueWordTable = [&](uint32_t pc) {
+             matchWordTable(pc, false);
              matchWordTable(pc, true);
              matchWordTable(pc, false, true);
              matchWordTable(pc, true, false, true);

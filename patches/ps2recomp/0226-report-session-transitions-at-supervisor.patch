@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e0dd886..6636375 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -2847,10 +2847,10 @@
+@@ -2847,10 +2847,10 @@ void PS2Runtime::run(bool initializeSystem)
              RUNTIME_LOG("Game thread returned. PC=0x" << std::hex << pc
                        << " RA=0x" << static_cast<uint32_t>(_mm_extract_epi32(m_cpuContext.r[31], 0)) << std::dec << std::endl);
          }

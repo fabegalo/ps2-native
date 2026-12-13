@@ -1,7 +1,8 @@
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 1ba6696..48969cf 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-@@ -1580,9 +1580,27 @@
+@@ -1581,9 +1581,27 @@ uint32_t EeScheduler::invocationStackTop()
      {
          return existing->second;
      }

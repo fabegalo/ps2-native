@@ -1,6 +1,8 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index 9cd617a..a80034c 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
-@@ -556,16 +556,16 @@
+@@ -556,16 +556,16 @@ namespace ps2_stubs
              setReturnS32(ctx, currentId);
              return;
          case 3: // PAD_MODECUROFFS
@@ -11,14 +13,12 @@
              if (index == -1)
              {
 -                setReturnS32(ctx, 1); // one available mode
--            }
--            else if (index == 0)
--            {
--                setReturnS32(ctx, currentId);
 +                setReturnS32(ctx, 2); // digital and DualShock modes
-+            }
+             }
+-            else if (index == 0)
 +            else if (index >= 0 && index < 2)
-+            {
+             {
+-                setReturnS32(ctx, currentId);
 +                setReturnS32(ctx, index == 0 ? kPadTypeDigital : kPadTypeDualShock);
              }
              else

@@ -3,7 +3,7 @@ A server that blocks by design (the CDVD power-off monitor waits for the POFF in
 no longer stalls every later RPC; each server keeps FIFO order for its own requests.
 
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
-index c5b4d07f1ab2f445fd15407e8b00dfd25dcd03cd..f080a57a7ba75c75a57442ba583c35eef795f22f 100644
+index c5b4d07..f080a57 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
 @@ -43,9 +43,8 @@ namespace ps2x::iop::detail
@@ -193,7 +193,7 @@ index c5b4d07f1ab2f445fd15407e8b00dfd25dcd03cd..f080a57a7ba75c75a57442ba583c35ee
      }
  
 diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
-index f2a23dde79dc8d8c85cf98e25faf3974678b7d87..763e4cfd3af9b971058aca4375bcdbe2dba1dd20 100644
+index f2a23dd..763e4cf 100644
 --- a/ps2xIOP/src/emulator/services/iop_rpc.h
 +++ b/ps2xIOP/src/emulator/services/iop_rpc.h
 @@ -62,7 +62,13 @@ namespace ps2x::iop::detail

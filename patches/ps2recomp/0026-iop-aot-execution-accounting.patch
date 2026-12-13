@@ -2,7 +2,7 @@ Keep full-word text relocations as explicit unsupported execution boundaries, no
 Account native/decoded IRX initialization and keep large prepared descriptors off the host stack.
 
 diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
-index 07d49af6c9c99fbfb8b7c6d9ee98ce136d364ea9..8f6e938926293f1f71710021dc96aee69d5b98b0 100644
+index 07d49af..8f6e938 100644
 --- a/ps2xIOP/src/emulator/iop_emulator.cpp
 +++ b/ps2xIOP/src/emulator/iop_emulator.cpp
 @@ -144,6 +144,7 @@ namespace ps2x::iop::detail
@@ -49,7 +49,7 @@ index 07d49af6c9c99fbfb8b7c6d9ee98ce136d364ea9..8f6e938926293f1f71710021dc96aee6
          CpuState *activeCpu = nullptr;
          std::string lastError;
 diff --git a/ps2xIOP/src/emulator/services/iop_aot_frame.h b/ps2xIOP/src/emulator/services/iop_aot_frame.h
-index e3eb943e17815333996716c19d06a64b09611c3d..b6e5cf4db66cea5b9d4aa89a346a0f6e298fa5b0 100644
+index e3eb943..b6e5cf4 100644
 --- a/ps2xIOP/src/emulator/services/iop_aot_frame.h
 +++ b/ps2xIOP/src/emulator/services/iop_aot_frame.h
 @@ -3,6 +3,7 @@
@@ -61,7 +61,7 @@ index e3eb943e17815333996716c19d06a64b09611c3d..b6e5cf4db66cea5b9d4aa89a346a0f6e
  namespace ps2x::iop::detail {
  struct IopAotFrame {
 diff --git a/ps2xIOP/tools/iop_aot.py b/ps2xIOP/tools/iop_aot.py
-index f1805247dbfa9bca22ec92b4c9c2a44b2665cc3a..bad702a098aaac3eeb91850ad017cc438c35ef4b 100644
+index f180524..bad702a 100644
 --- a/ps2xIOP/tools/iop_aot.py
 +++ b/ps2xIOP/tools/iop_aot.py
 @@ -10,6 +10,8 @@ from pathlib import Path
