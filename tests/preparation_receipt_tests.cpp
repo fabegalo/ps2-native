@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
         residentRom.rom0 = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
         residentRom.modules = {{"FILEIO", 0, 4}, {"LOADFILE", 4, 4}, {"CDVDFSV", 8, 4}};
         std::string residentMetadata = "id=fixture\n";
-        append_resident_iop_modules(residentMetadata, residentRom);
+        append_resident_iop_modules(residentMetadata, residentRom, owned / "cd");
         for (const auto& module : residentRom.modules) {
             const auto expected = "iop_rom_module=" + std::to_string(module.offset) + ":4:" +
                 sha256_hex(std::span(residentRom.rom0).subspan(module.offset, 4)) + "\n";
@@ -57,11 +57,11 @@ int main(int argc, char** argv) {
                     "Resident IOP dependency does not identify the selected ROM bytes");
         }
         const auto residentBefore = residentMetadata;
-        append_resident_iop_modules(residentMetadata, residentRom);
+        append_resident_iop_modules(residentMetadata, residentRom, owned / "cd");
         require(residentMetadata == residentBefore, "Resident IOP dependencies were duplicated");
         residentRom.modules.clear();
         residentMetadata = "id=fixture\n";
-        append_resident_iop_modules(residentMetadata, residentRom);
+        append_resident_iop_modules(residentMetadata, residentRom, owned / "cd");
         require(residentMetadata == "id=fixture\n", "Missing ROM modules were invented");
         const std::string currentConfig = "[general]\r\nstubs = [\r\n"
             "  # Keep runtime services\r\n  \"sceSifCallRpc@0x1000\",\r\n"
