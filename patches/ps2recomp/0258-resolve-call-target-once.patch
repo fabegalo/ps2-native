@@ -1,0 +1,33 @@
+Resolve a guest call target with one override-cache and function-table probe; the
+hasFunction + lookupFunction pair did both twice on every JAL/JALR dispatch.
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 59d3d7b..251bc9a 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1648,7 +1648,12 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         return false;
+     }
+ 
+-    if (!hasFunction(targetPc) && !ps2RunEeMissingCodeHook(*this, targetPc))
++    // One override-cache and table probe per call (hasFunction + lookupFunction made two).
++    uint32_t slot = 0u;
++    const auto override = cachedFunctionOverride(*m_eeScheduler, targetPc);
++    RecompiledFunction targetFn = override ? *override :
++        (generatedFunctionTableSlot(targetPc, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr);
++    if (targetFn == nullptr && !ps2RunEeMissingCodeHook(*this, targetPc))
+     {
+         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
+ 
+@@ -1670,7 +1675,10 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         return false;
+     }
+ 
+-    RecompiledFunction targetFn = lookupFunction(targetPc);
++    if (targetFn == nullptr) // bound by the missing-code hook
++        targetFn = lookupFunction(targetPc);
++    else
++        pushDispatchPc(targetPc);
+     const uint32_t entryPc = ctx->pc;
+     const uint64_t controlSerial = m_eeScheduler->controlTransferSerial();
+     targetFn(rdram, ctx, this);

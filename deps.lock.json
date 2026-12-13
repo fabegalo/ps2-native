@@ -3477,6 +3477,17 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "011e1cb64c92bd043496c48c72bac0cc8667f592c5e1afb0da705a4d284a047c"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0258-resolve-call-target-once.patch",
+        "sha256": "d470c45942e4430e3b4103c7258a3049de4d68670ffb6567ba9ba1fd1eba3f2b",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "6266ad9e6d3d5e0a03c8ce57f0e8212b17b785547f4f3c98fdd210c3f77a167d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "b8f7ea6f51c5848f386beb94b84dd8cfde70ab803e8562a9d4398c056aae7c5d"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
