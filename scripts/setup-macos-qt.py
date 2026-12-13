@@ -1,4 +1,4 @@
-"""Install the official Qt 6.8.3 universal SDK used by macOS release runners."""
+"""Install the official Qt 6.12.1 universal SDK used by macOS release runners."""
 import hashlib
 from pathlib import Path
 import shutil
@@ -9,13 +9,13 @@ import urllib.request
 prefix = Path(sys.argv[1]).resolve()
 if shutil.disk_usage(prefix.parent).free < 8 * 1024**3:
     raise RuntimeError('The Qt SDK and native build need at least 8 GiB free')
-repository = 'https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/'
+repository = 'https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/'
 archives = prefix.parent / 'qt-sdk-archives'
 archives.mkdir(exist_ok=True)
 prefix.mkdir(exist_ok=False)
 for module in ['qtbase', 'qtdeclarative', 'qtsvg', 'qtimageformats']:
-    package = 'qt.qt6.683.' + ('addons.qtimageformats.' if module == 'qtimageformats' else '') + 'clang_64'
-    name = '6.8.3-0-202503201723' + module + '-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z'
+    package = 'qt.qt6.6121.' + ('addons.qtimageformats.' if module == 'qtimageformats' else '') + 'clang_64'
+    name = '6.12.1-0-202611180803' + module + '-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z'
     url = repository + package + '/' + name
     expected = urllib.request.urlopen(url + '.sha1', timeout=60).read().decode().split()[0]
     if len(expected) != 40 or any(c not in '0123456789abcdefABCDEF' for c in expected):

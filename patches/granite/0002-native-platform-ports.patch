@@ -12,29 +12,6 @@
  		if (budgets[heap_index].device_usage + size >= budgets[heap_index].budget_size)
  		{
  			LOGW("Even after garbage collection, we will exceed budget ...\n");
-diff --git a/util/timer.cpp b/util/timer.cpp
---- a/util/timer.cpp
-+++ b/util/timer.cpp
-@@ -138,6 +138,19 @@
- 		_mm_pause();
- #endif
- 	}
-+#elif defined(__APPLE__)
-+	// Darwin lacks clock_nanosleep; recheck the same monotonic deadline after interruptions.
-+	for (;;)
-+	{
-+		const int64_t remaining = timepoint - get_current_time_nsecs();
-+		if (remaining <= 0)
-+			return;
-+		struct timespec ts = {};
-+		ts.tv_sec = remaining / 1000000000ll;
-+		ts.tv_nsec = remaining % 1000000000ll;
-+		if (nanosleep(&ts, nullptr) != 0 && errno != EINTR)
-+			return;
-+	}
- #else
- 	constexpr auto timebase = CLOCK_MONOTONIC;
- 	struct timespec ts = {};
 diff --git a/math/muglm/muglm.cpp b/math/muglm/muglm.cpp
 --- a/math/muglm/muglm.cpp
 +++ b/math/muglm/muglm.cpp

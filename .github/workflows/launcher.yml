@@ -97,20 +97,21 @@ jobs:
             echo "QT_PREFIX=$(brew --prefix qt)" >> "$GITHUB_ENV"
           fi
 
-      - name: Install Qt 6.8.3 (official archives, SHA-1 verified)
+      - name: Install Qt 6.12.1 (official archives, SHA-1 verified)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $ProgressPreference = "SilentlyContinue"
           $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683"
-          $version = "6.8.3-0-202503201308"
+          # Since 6.9 the online repository is split per toolchain.
+          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121"
+          $version = "6.12.1-0-202611180427"
           $root = Join-Path $env:RUNNER_TEMP "qt"
-          function Get-QtPackage([string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
+          function Get-QtPackage([string]$toolchain, [string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
             foreach ($module in $modules) {
-              $name = "$version$module-Windows-Windows_11_23H2-MSVC2022-Windows-Windows_11_23H2-$suffix.7z"
-              $url = "$repo/$package/$name"
+              $name = "$version$module-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-$suffix.7z"
+              $url = "$repo/qt6_6121_$toolchain/$package/$name"
               $file = Join-Path $env:RUNNER_TEMP "$module-$suffix.7z"
               Invoke-WebRequest -Uri $url -OutFile $file
               # The server returns binary Content; read the checksum as text.
@@ -131,11 +132,11 @@ jobs:
           $x64 = Join-Path $root "msvc2022_64"
           $arm64 = Join-Path $root "msvc2022_arm64"
           # x64 Qt: the target on x64, the host tools (moc, qmlcachegen...) on ARM64.
-          Get-QtPackage "qt.qt6.683.win64_msvc2022_64" "X86_64" $modules $x64
-          Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
+          Get-QtPackage "msvc2022_64" "qt.qt6.6121.win64_msvc2022_64" "X86_64" $modules $x64
+          Get-QtPackage "msvc2022_64" "qt.qt6.6121.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
           if ("${{ matrix.arch }}" -eq "ARM64") {
-            Get-QtPackage "qt.qt6.683.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
-            Get-QtPackage "qt.qt6.683.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
+            Get-QtPackage "msvc2022_arm64_cross_compiled" "qt.qt6.6121.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
+            Get-QtPackage "msvc2022_arm64_cross_compiled" "qt.qt6.6121.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
             "QT_PREFIX=$arm64" >> $env:GITHUB_ENV
             "QT_HOST=$x64" >> $env:GITHUB_ENV
           } else {

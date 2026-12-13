@@ -3407,25 +3407,25 @@
   "pcsx2_devices": [
     {
       "name": "pcsx2",
-      "url": "https://codeload.github.com/PCSX2/pcsx2/tar.gz/646df006a4688063e56c0826e7ea4b8bb0c112c4",
-      "sha256": "9cafebd6e706d53402cd5405300f93dfc42f9d00921ca7cc89f3e3113276f366",
-      "archive_bytes": 22936103,
-      "source_bytes": 128637601,
-      "files": 2812,
+      "url": "https://codeload.github.com/PCSX2/pcsx2/tar.gz/cf68d519363259a07ac114a8aecb4bf9080fcd50",
+      "sha256": "38fb47c4ea52b7887e9e2b118e4adb26d36844aa1464aba37fd193d5b845e7fd",
+      "archive_bytes": 23025068,
+      "source_bytes": 129143157,
+      "files": 2818,
       "directory": "external/pcsx2",
       "archive": "out/dependencies/pcsx2.tar.gz",
-      "tree_sha256": "8957c9d72cde57309d8fd5e3c9e9fc2a65962806eb377de8cbfcb20b9fa3e7cd",
+      "tree_sha256": "7b91eaca5feb82d4b0a0596196d35a9d258c78519d5e90ab0bf964604d811bf2",
       "patch": {
         "file": "patches/pcsx2/0001-enable-vu-debug-stops.patch",
         "sha256": "b602397024aaf3306ef0d769faf2bb59ec4b159b601d1829ebbdebc8ebce7b0f",
-        "base_tree_sha256": "474d9827c0c7749d671581026de3a186b77ed678ee393befb7bfdf86e67d4b36"
+        "base_tree_sha256": "6cad1e5a26a42692de9938ce1a39473242df2ae71be02ab026523a95b62c3e26"
       }
     },
     {
       "name": "components",
-      "url": "https://codeload.github.com/drakolordx7/KillzoneRecomp/tar.gz/a81c3309c846e12e54883295a871a95fc020b6fe",
-      "sha256": "b2896edd7777ef831b380d002658316a5a0bcc8164e783d7e377b80f97292603",
-      "archive_bytes": 827302,
+      "url": "https://codeload.github.com/drakolordx7/KillzoneRecomp/tar.gz/23bcab5777f8192a96552f5013057a2730b80c27",
+      "sha256": "3b08525e782885f66a72a48c6de1800482284b551d42f60b9c07b000f550dffd",
+      "archive_bytes": 827325,
       "source_bytes": 1510088,
       "files": 41,
       "directory": "external/pcsx2-components",
@@ -3436,15 +3436,15 @@
   "graphics_devices": [
     {
       "name": "parallel-gs",
-      "url": "https://codeload.github.com/Arntzen-Software/parallel-gs/tar.gz/cc6184af7e0c03da603045ca371ffa5dae9b0655",
-      "commit": "cc6184af7e0c03da603045ca371ffa5dae9b0655",
-      "sha256": "fe3829c8f08915fada0e838a5f482c7bc66137c7c0e713e4b7a5490def754966",
-      "archive_bytes": 593545,
+      "url": "https://codeload.github.com/Arntzen-Software/parallel-gs/tar.gz/e687f142dfdbe5ce43539528a45496023f74fa2d",
+      "commit": "e687f142dfdbe5ce43539528a45496023f74fa2d",
+      "sha256": "307a69f54d0e6e435fe1e25b25abcb42559812b02e9ac625cdb030727bec69d4",
+      "archive_bytes": 593560,
       "source_bytes": 3595832,
       "files": 81,
       "directory": "external/parallel-gs",
       "archive": "out/dependencies/graphics-parallel-gs.tar.gz",
-      "tree_sha256": "272452aea819f7f4fe467c9fcd7705c1ad3492a5e0f99874bd24372f038e93b9",
+      "tree_sha256": "53b213a48be1568e51aae5eb3d18e085e1b83d1deaba43568b69653e79f0d8c2",
       "excluded_directories": [
         "Granite"
       ],
@@ -3452,36 +3452,36 @@
         {
           "file": "patches/parallel-gs/0001-preserve-field-history-parity.patch",
           "sha256": "e4f6b16b1ae93d96e4ebcd8b4c3446d9ebd958c6027364141a7f878b0a9115db",
-          "base_tree_sha256": "259e17475e91508bc7fff29f6ccfe79aeb32670131b1befcbc64b5ac9a9ee5dd"
+          "base_tree_sha256": "82340ebe6ee647486c53bbf15e1b8fa6e28b3f8eb16870d19929b1f205a6c94a"
         },
         {
           "file": "patches/parallel-gs/0002-refresh-xyoffset-after-register-restore.patch",
           "sha256": "bda5db01db99968a965b629e3f8e9e56207740885c7bdcfb5051020aa29f37d1",
-          "base_tree_sha256": "53e9a223252791b9d95018754bceced48507add1c8445d813ff79e89fd5ee66b"
+          "base_tree_sha256": "2ab5d61c77afb7a787c73bf2976a3d58bee39554b369a47dcfc24f22b7e5dab5"
         },
         {
           "file": "patches/parallel-gs/0003-interpolate-mixed-sign-q.patch",
           "sha256": "88f34f99641cf152d7023cb596fc76c53277e5b12d2fadcd7c36f243960aa9b7",
-          "base_tree_sha256": "df5a20afffa9add5f331bfc37d5e97ad99d03aee03cb767ad6471fe66012ac08"
+          "base_tree_sha256": "090a0f987d1dfa90e45649cda5cc6d7cef3bb14ce25bb3db5eca64d457aef2e8"
         },
         {
           "file": "patches/parallel-gs/0004-expose-read-only-draw-and-scanout-metadata.patch",
           "sha256": "ace3137770d144f677b2d537c3b7400d32110db8b441d21e2ecba21b3e1981a4",
-          "base_tree_sha256": "272452aea819f7f4fe467c9fcd7705c1ad3492a5e0f99874bd24372f038e93b9"
+          "base_tree_sha256": "1d9933c973165cb7e33bfcd011f567a65bb05a37d1218844d395a83ba7a4994d"
         }
       ]
     },
     {
       "name": "granite",
-      "url": "https://codeload.github.com/Themaister/Granite/tar.gz/16e7395f6a4858c1783dbf6f521f90b9d5f82ac5",
-      "commit": "16e7395f6a4858c1783dbf6f521f90b9d5f82ac5",
-      "sha256": "0101aec7322dd3f08e1ab2db36dab5033815e7225ee41d6760391270d82fd366",
-      "archive_bytes": 2490450,
-      "source_bytes": 10472470,
-      "files": 871,
+      "url": "https://codeload.github.com/Themaister/Granite/tar.gz/3b24327a2ab3613b97c8a84c67952aa4907206a1",
+      "commit": "3b24327a2ab3613b97c8a84c67952aa4907206a1",
+      "sha256": "acbc111edcf92780f2e9e09576d8725b566cebd8413f6d61b7da52b321e48156",
+      "archive_bytes": 2553212,
+      "source_bytes": 10743077,
+      "files": 899,
       "directory": "external/parallel-gs/Granite",
       "archive": "out/dependencies/graphics-granite.tar.gz",
-      "tree_sha256": "61318a95681a5c195304011fbc74ccf1c3b51dd4b7fa7d3844dbeeb54fe7e9b7",
+      "tree_sha256": "3b846daa97d44ef2c40e35c22698384e9eca2f2c5d054fa271f7e611ff7d0e4f",
       "excluded_directories": [
         "third_party/volk",
         "third_party/khronos/vulkan-headers",
@@ -3489,8 +3489,8 @@
       ],
       "patch": {
         "file": "patches/granite/0002-native-platform-ports.patch",
-        "sha256": "d5762ee0b4a86eef1e7137c58cbe59376a25e8f9ec4e415e5c6a41c5d86832f6",
-        "base_tree_sha256": "dd669ae7a14a3b7b0fd3d41679bf29f0529506a974d5dc6535c4aa91a2c73393"
+        "sha256": "9af059b5fb4d64759793cff37d9c0e93ef296bb6d26c59b9a13f4d2900f6c8cc",
+        "base_tree_sha256": "2486a5c4c4650dde06601a26f2ad43c45247ab2628e7ecb3fbbfab52059bb0da"
       }
     },
     {
@@ -3507,15 +3507,15 @@
     },
     {
       "name": "vulkan-headers",
-      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/11d6898377797e07dbd543aaaa367e4465074597",
-      "commit": "11d6898377797e07dbd543aaaa367e4465074597",
-      "sha256": "162e7e95e101dfe3118bef4abd0dd2a38f8308e5c61f60bfcef8c0e8783fc48c",
-      "archive_bytes": 3378434,
-      "source_bytes": 41742080,
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/6802bb4733b63ed5efd3adb308a6c885ef180ea1",
+      "commit": "6802bb4733b63ed5efd3adb308a6c885ef180ea1",
+      "sha256": "9044fbb356160e43201dc2094acb44c8a906722a63a35f48fc0f051579db9bb6",
+      "archive_bytes": 3416843,
+      "source_bytes": 42430057,
       "files": 89,
       "directory": "external/parallel-gs/Granite/third_party/khronos/vulkan-headers",
       "archive": "out/dependencies/graphics-vulkan-headers.tar.gz",
-      "tree_sha256": "57d3f4b938e2b0f7c4f85ba48427b714587fe7e271499cf0961c509a02ce57b3"
+      "tree_sha256": "598696ac107491cd0a3364c219e6ef52eb6194bdac9fb73c33ba093cd8e670df"
     },
     {
       "name": "rapidjson",
@@ -3544,14 +3544,14 @@
     },
     {
       "name": "sse2neon",
-      "url": "https://codeload.github.com/DLTcollab/sse2neon/tar.gz/92f6de174717aef09033ad21568d5bb9e5470404",
-      "sha256": "c6b1abea2debdd534a3845e9079a99cac1c585ded4f8822676e6734ff3d55acb",
-      "archive_bytes": 270510,
-      "source_bytes": 1534022,
-      "files": 41,
+      "url": "https://codeload.github.com/DLTcollab/sse2neon/tar.gz/2272251cc3ad9cba8b8c47c4065811cfb396b802",
+      "sha256": "ac1d2bce4d024e30ebc74d7a50b2a5c28534c7ed2f693582833325a05e876a9a",
+      "archive_bytes": 281104,
+      "source_bytes": 1586665,
+      "files": 45,
       "directory": "external/sse2neon",
       "archive": "out/dependencies/sse2neon.tar.gz",
-      "tree_sha256": "92633eefad6b6c43212c62d737abfad192320f8c824036fad77d32396ec3fb77"
+      "tree_sha256": "64b1692038924e8fe949ea0e583d6764accdb8211fbc041dad7dfc74dc4ebe5c"
     }
   ],
   "ps2autotests": {
@@ -3579,28 +3579,28 @@
   },
   "windows_alpha_tools": {
     "python": {
-      "version": "3.15.2",
-      "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip",
-      "sha256": "d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62",
+      "version": "3.15.3",
+      "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip",
+      "sha256": "7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50",
       "license": "PSF-2.0",
-      "source_url": "https://www.python.org/ftp/python/3.15.2/Python-3.15.2.tar.xz"
+      "source_url": "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz"
     },
     "qt_sources": {
       "qtbase": {
-        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz",
-        "sha256": "56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80"
+        "url": "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz",
+        "sha256": "cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53"
       },
       "qtdeclarative": {
-        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtdeclarative-everywhere-src-6.8.3.tar.xz",
-        "sha256": "1f03a2b8f5588b4face7da87926e9b2c1372b3a32157c52df07a75067a9db1af"
+        "url": "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtdeclarative-everywhere-src-6.12.1.tar.xz",
+        "sha256": "91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc"
       },
       "qtsvg": {
-        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtsvg-everywhere-src-6.8.3.tar.xz",
-        "sha256": "35eb516460f00f264eb504baa253432384351cf23fb9980a5857190e8deef438"
+        "url": "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtsvg-everywhere-src-6.12.1.tar.xz",
+        "sha256": "6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1"
       },
       "qtimageformats": {
-        "url": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtimageformats-everywhere-src-6.8.3.tar.xz",
-        "sha256": "049bfb99845e4801672aca07c3c4fc4c140f932a3a33faa899419579e33ef1c8"
+        "url": "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtimageformats-everywhere-src-6.12.1.tar.xz",
+        "sha256": "20a40732228cf0734c5b2335d4a816c1cab97dcdcc6d13073c0b1065e1c6c608"
       }
     },
     "native_sources": {
@@ -3738,11 +3738,11 @@
         "commit": "e5ab13008bb214deb66d5f3e17ca2f8dbff150bf"
       },
       "cmake": {
-        "url": "https://codeload.github.com/Kitware/CMake/tar.gz/refs/tags/v3.31.6",
-        "filename": "cmake-v3.31.6.tar.gz",
-        "sha256": "a325dc0566c1421c611dd7507dabd2706419081af8126273dc436d4b1066873c",
+        "url": "https://codeload.github.com/Kitware/CMake/tar.gz/refs/tags/v4.5.1",
+        "filename": "cmake-v4.5.1.tar.gz",
+        "sha256": "eef5bb9bf924c53eeca8b40b537cb45e3505b358bfeb65e5d628fbfabcda178f",
         "repo": "Kitware/CMake",
-        "commit": "v3.31.6"
+        "commit": "v4.5.1"
       },
       "ninja": {
         "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/v1.12.1",
@@ -3759,15 +3759,15 @@
         "strip_components": 1
       },
       "ninja-arm64": {
-        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.1",
-        "filename": "ninja-v1.13.1.tar.gz",
-        "sha256": "f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23"
+        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
+        "filename": "ninja-v1.13.2.tar.gz",
+        "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17"
       }
     },
     "cmake": {
-      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip",
-      "filename": "cmake-3.31.6-windows-x86_64.zip",
-      "sha256": "d163cd3ab4959b0a53fa8988f2ddbd2e6c501658201e6a154386bad9dbe4f836"
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip",
+      "filename": "cmake-4.5.1-windows-x86_64.zip",
+      "sha256": "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c"
     },
     "ninja": {
       "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
@@ -3776,19 +3776,19 @@
     },
     "arm64": {
       "cmake": {
-        "url": "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-arm64.zip",
-        "filename": "cmake-3.31.6-windows-arm64.zip",
-        "sha256": "fa648fd417f44e6cb08928964a480ade0d18df421f9b623639dba22f9b301e4e"
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-arm64.zip",
+        "filename": "cmake-4.5.1-windows-arm64.zip",
+        "sha256": "6782f11382941bb85c406eb3bd32a702222d8956535ae9cec5ee77395be2cc78"
       },
       "python": {
-        "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-arm64.zip",
-        "filename": "python-3.15.2-embed-arm64.zip",
-        "sha256": "089eae5e8aba8284c2ce59df008c1dc915af46fd9e8b1227e3a7f315211567c9"
+        "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-arm64.zip",
+        "filename": "python-3.15.3-embed-arm64.zip",
+        "sha256": "6f31ac98574250e30522ca0e09fce5b1489ac89857b84091c0ec7955afee87d2"
       },
       "ninja": {
-        "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.1/ninja-winarm64.zip",
-        "filename": "ninja-1.13.1-winarm64.zip",
-        "sha256": "fb959b674970e36a7c9a23191524b80fb5298fc71fc98bfa42456bcc0a8dfb2f"
+        "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-winarm64.zip",
+        "filename": "ninja-1.13.2-winarm64.zip",
+        "sha256": "e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391"
       }
     }
   }
