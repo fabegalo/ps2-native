@@ -40,14 +40,15 @@ index 1b806d1..58643c2 100644
  
 diff --git a/ps2xRuntime/include/runtime/gs/gs_packet_thread.h b/ps2xRuntime/include/runtime/gs/gs_packet_thread.h
 new file mode 100644
-index 0000000..932f262
+index 0000000..c96844b
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/gs/gs_packet_thread.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,26 @@
 +#ifndef PS2_GS_PACKET_THREAD_H
 +#define PS2_GS_PACKET_THREAD_H
 +
 +#include <cstdint>
++#include <vector>
 +
 +class GS;
 +
@@ -59,6 +60,8 @@ index 0000000..932f262
 +{
 +    // Queues a copy of the packet (worker thread). The thread starts on first use.
 +    void post(GS &gs, const uint8_t *data, uint32_t sizeBytes);
++    // The same without the copy: takes packet's buffer and leaves the caller an empty one with capacity.
++    void post(GS &gs, std::vector<uint8_t> &packet);
 +    // Blocks until every queued packet has been processed. No-op on the packet thread or with nothing queued.
 +    void wait(const GS &gs);
 +    bool onPacketThread();
@@ -67,6 +70,33 @@ index 0000000..932f262
 +}
 +
 +#endif
+diff --git a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
+index 689ce11..9e3efcb 100644
+--- a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
++++ b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h
+@@ -25,11 +25,14 @@ class GifArbiter
+     friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
+     using ProcessPacketFn = std::function<void(const uint8_t *, uint32_t)>;
++    // Optional, used by drain instead of the process function: may take the packet's buffer (swapping in another).
++    using TakePacketFn = std::function<void(std::vector<uint8_t> &)>;
+ 
+     GifArbiter() = default;
+     explicit GifArbiter(ProcessPacketFn processFn);
+ 
+     void setProcessPacketFn(ProcessPacketFn fn) { m_processFn = std::move(fn); }
++    void setTakePacketFn(TakePacketFn fn) { m_takeFn = std::move(fn); }
+ 
+     void submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl = false);
+ 
+@@ -38,6 +41,7 @@ public:
+ 
+ private:
+     ProcessPacketFn m_processFn;
++    TakePacketFn m_takeFn;
+     std::vector<GifArbiterPacket> m_queue;
+ 
+     static bool isImagePacket(const uint8_t *data, uint32_t sizeBytes);
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
 index 7a353a0..eb6e214 100644
 --- a/ps2xRuntime/include/runtime/ps2_vu1.h
@@ -519,10 +549,10 @@ index 0000000..fbfbf65
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
 new file mode 100644
-index 0000000..c158213
+index 0000000..ed6a84c
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,293 @@
 +// The kernels of compiled VU programs (runtime/ps2_vu_aot.h) on registers held in host registers: generated code
 +// includes this header, keeps every VF register and ACC a block uses in an __m128 and every VI in an int32_t, and
 +// each common instruction becomes a few SIMD instructions with its DEST mask, source form and flag writes known
@@ -770,11 +800,18 @@ index 0000000..c158213
 +}
 +
 +// CLIP: vs against the w of vt.
++// ps2x::vu::clip on registers: the same signed compares of the x, y, z bits against |w| (a denormal w as the largest
++// denormal), all three lanes at once; kSpread puts lane c's result at bit 2c.
 +PS2_VU_INLINE uint32_t clip(__m128 vs, __m128 vt)
 +{
-+    alignas(16) float values[4];
-+    _mm_store_ps(values, vs);
-+    return VuAot::clip(values, lane<3>(vt));
++    static constexpr uint8_t kSpread[8] = {0u, 1u, 4u, 5u, 16u, 17u, 20u, 21u};
++    const uint32_t wBits = VuAot::bits(lane<3>(vt));
++    const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
++    const __m128i bits = _mm_castps_si128(vs), bound = _mm_set1_epi32(limit);
++    const uint32_t above = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bits, bound)))) & 7u;
++    const uint32_t below = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(
++                               _mm_cmpgt_epi32(_mm_xor_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u))), bound)))) & 7u;
++    return kSpread[above] | (static_cast<uint32_t>(kSpread[below]) << 1u);
 +}
 +
 +PS2_VU_INLINE float efu(uint32_t code, __m128 vs, uint32_t component)
@@ -2566,10 +2603,10 @@ index d0189a2..a3bea81 100644
          m_backend->WriteVram(psm, base, bw, x, y, value);
 diff --git a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
 new file mode 100644
-index 0000000..2634943
+index 0000000..2535fad
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,223 @@
 +#include "runtime/gs/gs_packet_thread.h"
 +#include "runtime/gs/gs_frontend.h"
 +
@@ -2672,6 +2709,51 @@ index 0000000..2634943
 +
 +namespace ps2gspackets
 +{
++    static PacketThread *postingThread(GS &gs)
++    {
++        PacketThread *self = threadFor(gs);
++        if (!self)
++        {
++            std::lock_guard lock(g_threadMutex);
++            if (!g_thread)
++            {
++                g_thread = new PacketThread();
++                g_thread->gs = &gs;
++                g_thread->thread = std::thread(packetLoop, g_thread);
++            }
++            self = threadFor(gs);
++        }
++        return self;
++    }
++
++    void post(GS &gs, std::vector<uint8_t> &packet)
++    {
++        PacketThread *self = postingThread(gs);
++        if (!self) // another GS owns the thread: process here
++        {
++            gs.processGIFPacket(packet.data(), static_cast<uint32_t>(packet.size()));
++            return;
++        }
++        bool wake = false;
++        {
++            std::lock_guard lock(self->mutex);
++            PacketThread::Packet queued;
++            queued.data.swap(packet);
++            if (!self->freeBuffers.empty())
++            {
++                packet.swap(self->freeBuffers.back());
++                self->freeBuffers.pop_back();
++            }
++            queued.mxcsr = _mm_getcsr();
++            self->queue.push_back(std::move(queued));
++            self->pending.fetch_add(1u, std::memory_order_release);
++            wake = self->sleeping;
++        }
++        packet.clear();
++        if (wake)
++            self->workCv.notify_one();
++    }
++
 +    void post(GS &gs, const uint8_t *data, uint32_t sizeBytes)
 +    {
 +        PacketThread *self = threadFor(gs);
@@ -2748,6 +2830,22 @@ index 0000000..2634943
 +        delete self;
 +    }
 +}
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+index 9e01302..4123a21 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+@@ -72,7 +72,10 @@ void GifArbiter::drain()
+         auto &pkt = m_queue[i];
+         if (!pkt.data.empty())
+         {
+-            m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
++            if (m_takeFn)
++                m_takeFn(pkt.data);
++            else
++                m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
+         }
+     }
+     for (auto &pkt : m_queue)
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
 index 318088e..e884502 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
@@ -2779,7 +2877,7 @@ index 318088e..e884502 100644
              {
                  std::lock_guard lock(worker->mutex);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 67e5a06..741befd 100644
+index 67e5a06..e08a80c 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -1,12 +1,12 @@
@@ -2817,7 +2915,7 @@ index 67e5a06..741befd 100644
          ps2vif1worker::setIdleNotify(m_memory, nullptr);
          m_memory.transferState()->iop = nullptr;
          m_memory.transferState()->gs = nullptr;
-@@ -836,8 +831,17 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -836,8 +831,25 @@ bool PS2Runtime::syncCoreSubsystems()
      }
  
      m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
@@ -2834,10 +2932,18 @@ index 67e5a06..741befd 100644
 +                                        else
 +                                            m_gs.processGIFPacket(data, size);
 +                                    });
++    // The arbiter's own packet buffers go to the GS packet thread as they are, not copied.
++    m_gifArbiter.setTakePacketFn([this, gsThread](std::vector<uint8_t> &packet)
++                                 {
++                                     if (gsThread && ps2vif1worker::onWorkerThread())
++                                         ps2gspackets::post(m_gs, packet);
++                                     else
++                                         m_gs.processGIFPacket(packet.data(), static_cast<uint32_t>(packet.size()));
++                                 });
      m_memory.setGifArbiter(&m_gifArbiter);
      m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
                                   {
-@@ -850,18 +854,6 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -850,18 +862,6 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -2856,7 +2962,7 @@ index 67e5a06..741befd 100644
                                       m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                     m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                     m_gs, &m_memory, startPC, top, itop, 65536);
-@@ -882,18 +874,6 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -882,18 +882,6 @@ bool PS2Runtime::syncCoreSubsystems()
                                           (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                       m_vu1.state().tBitEnabled =
                                           (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
@@ -2875,7 +2981,7 @@ index 67e5a06..741befd 100644
                                       m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, top, itop, 65536);
-@@ -909,7 +889,6 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -909,7 +897,6 @@ bool PS2Runtime::syncCoreSubsystems()
                                           m_eeScheduler->postEvent(EeEvent{EeEventType::Dmac, 1u, 0u});
                                   });
      resetIop();
@@ -2883,7 +2989,7 @@ index 67e5a06..741befd 100644
      m_vu0.reset();
      m_vu1.reset();
  
-@@ -1726,23 +1705,11 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
+@@ -1726,23 +1713,11 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
          return;
      }
  
@@ -12122,10 +12228,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..45abaf3
+index 0000000..78afe1f
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1331 @@
+@@ -0,0 +1,1353 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -12243,6 +12349,7 @@ index 0000000..45abaf3
 +    // same commit, before any reader, is not: the kernel then skips it (@MAC<id>@ in the code until run() ends).
 +    mutable std::vector<uint8_t> m_macLive;
 +    mutable int m_flagVars = 0; // the flag entries in locals of the block being compiled
++    uint32_t m_blockId = 0;     // the node of the block being compiled (Compiler::toNode)
 +    // The upper instruction's VF/ACC write and the components of it that are normalized; applied to Abs::norm
 +    // after the lower instruction, which reads the registers as they were.
 +    int m_upperNormReg = -1; // a VF register, 32 for ACC
@@ -12289,6 +12396,7 @@ index 0000000..45abaf3
 +    void block(const Node &start);
 +    std::string leave(const Abs &s, int at, const std::string &pc, uint32_t offset, const char *status, int pairs);
 +    std::string transfer(Abs s, uint32_t offset, int pairs);
++    std::string toNode(uint32_t id, int now, int pairs) const;
 +    std::string resolveMac(const std::string &body) const;
 +    std::string registerBlock(const std::string &body) const;
 +    bool emitPair(Abs &s, uint32_t offset, const DecodedPair &d, std::string &out);
@@ -12485,8 +12593,20 @@ index 0000000..45abaf3
 +    const uint32_t id = node(offset, state);
 +    if (id == 0xFFFFFFFFu)
 +        return out + leave(s, s.now, std::format("lo + {}u", offset), offset, "Unsupported", pairs);
-+    out += std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return {}u;\n", s.now, pairs, id);
-+    return out;
++    return out + toNode(id, s.now, pairs);
++}
++
++// Control goes to node id after `now` cycles and `pairs` pairs. A block that goes to itself (a loop in one block)
++// jumps back to its start while the budget allows, its registers and flags still in locals: the dispatcher between
++// blocks does nothing else, and the block's own start checks the budget the same way (@LAST@: its last issue).
++std::string Compiler::toNode(uint32_t id, int now, int pairs) const
++{
++    std::string out;
++    if (id == m_blockId)
++        out += std::format("@LOOP@    if (cyc + {0}u + @LAST@u < budgetEnd && !*fr.stopped) {{ cyc += {0}u; pairs += {1}u; "
++                           "taken = false; goto self_loop; }}\n",
++                           now, pairs);
++    return out + std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return {}u;\n", now, pairs, id);
 +}
 +
 +void Compiler::pushFlag(Abs &s, uint8_t writes, const std::string &values, std::string &out, int id) const
@@ -12967,6 +13087,7 @@ index 0000000..45abaf3
 +void Compiler::block(const Node &start)
 +{
 +    m_flagVars = 0;
++    m_blockId = start.id;
 +    EntryState entry;
 +    entry.decode(reinterpret_cast<const uint8_t *>(start.state.data()), start.state.size());
 +    Abs s = fromState(entry);
@@ -13104,7 +13225,7 @@ index 0000000..45abaf3
 +                e.branchOffset = static_cast<int32_t>(t.target) - static_cast<int32_t>(offset);
 +                const uint32_t id = node(offset, e.encode());
 +                takenPath = id == 0xFFFFFFFFu ? leave(takenState, s.now, std::format("lo + {}u", offset), offset, "Unsupported", pairs)
-+                                              : commitCode + std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return {}u;\n", t.now, pairs, id);
++                                              : commitCode + toNode(id, t.now, pairs);
 +            }
 +            body += std::format("    if (taken) {{\n{}    }}\n", takenPath);
 +            Abs notTaken = s;
@@ -13128,7 +13249,7 @@ index 0000000..45abaf3
 +            e.branchOffset = static_cast<int32_t>(t.target) - static_cast<int32_t>(offset);
 +            const uint32_t id = node(offset, e.encode());
 +            body += id == 0xFFFFFFFFu ? leave(s, s.now, std::format("lo + {}u", offset), offset, "Unsupported", pairs)
-+                                      : commitCode + std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return {}u;\n", t.now, pairs, id);
++                                      : commitCode + toNode(id, t.now, pairs);
 +            break;
 +        }
 +    }
@@ -13157,8 +13278,8 @@ index 0000000..45abaf3
 +              "    VU1State &st = *fr.state;\n"
 +              "    uint8_t *const mem = fr.data;\n"
 +              "    const uint32_t dmask = fr.dataMask;\n"
-+              "    const uint64_t cyc = c.cyc;\n"
-+              "    const uint64_t pairs = c.pairs;\n"
++              "    uint64_t cyc = c.cyc;\n"
++              "    uint64_t pairs = c.pairs;\n"
 +              "    bool taken = false;\n"
 +              "    uint32_t &jumpTarget = c.jumpTarget;\n"
 +              "    (void)vu; (void)lo; (void)budgetEnd; (void)mem; (void)dmask; (void)taken; (void)jumpTarget;\n";
@@ -13170,7 +13291,14 @@ index 0000000..45abaf3
 +            m_body << std::format("{0} fm{1} = 0, fs{1} = 0, fk{1} = 0, fc{1} = 0", var ? "," : "", var);
 +        m_body << ";\n";
 +    }
-+    m_body << registerBlock(body);
++    // A loop back to this block (toNode) needs the budget check of its start; without one, it returns instead.
++    const bool loops = lastIssue >= 0 && body.find("@LOOP@") != std::string::npos;
++    if (loops)
++        body = "@SELF@" + replaceAll(replaceAll(body, "@LOOP@", ""), "@LAST@", std::to_string(lastIssue));
++    else
++        for (size_t at; (at = body.find("@LOOP@")) != std::string::npos;)
++            body.erase(at, body.find('\n', at) + 1 - at);
++    m_body << replaceAll(registerBlock(body), "@SELF@", loops ? "self_loop:\n" : "");
 +    m_body << "}\n";
 +    m_result.pairs += static_cast<uint32_t>(pairs);
 +}
