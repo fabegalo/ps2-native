@@ -11000,10 +11000,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..4a2428a
+index 0000000..ab536ab
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1067 @@
+@@ -0,0 +1,1069 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -11759,7 +11759,9 @@ index 0000000..4a2428a
 +        Abs issued = s;
 +        stall(issued, d);
 +        std::string pair;
-+        if (d.fastSync)
++        // A pair adds at most two flag entries. Entries that matured are applied before the queue fills, as the
++        // core does before any reader: long FMAC runs stay compiled instead of leaving at the queue limit.
++        if (d.fastSync || issued.flags.size() + 2u > EntryState::kMaxFlags)
 +            commit(issued, issued.now, pair);
 +        Abs after = issued;
 +        if (!emitPair(after, offset, d, pair))
