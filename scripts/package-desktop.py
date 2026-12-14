@@ -226,7 +226,7 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     lines += ['target_link_libraries(ps2_runtime INTERFACE']
     lines += ['  "' + x + '"' for x in libraries]
     lines += [')', 'add_library(ps2_iop INTERFACE)', 'target_link_libraries(ps2_iop INTERFACE ps2_runtime)']
-    for alias in ['ps2n_pcsx2_audio', 'ps2n_sdl_pad', 'ps2n_pcsx2_microvu', 'ps2n_gs_host_link']:
+    for alias in ['ps2n_pcsx2_audio', 'ps2n_sdl_pad', 'ps2n_gs_host_link']:
         lines += ['add_library(' + alias + ' INTERFACE)']
     lines += ['add_library(ps2n_content STATIC IMPORTED)',
               'set_target_properties(ps2n_content PROPERTIES IMPORTED_LOCATION "' + content + '")']

@@ -3671,24 +3671,7 @@
       "files": 2818,
       "directory": "external/pcsx2",
       "archive": "out/dependencies/pcsx2.tar.gz",
-      "tree_sha256": "6ab16c47bbfc46428bad15e45b1175837b4bfa9cbd612b4a4b1a00b4954f443b",
-      "patches": [
-        {
-          "file": "patches/pcsx2/0001-enable-vu-debug-stops.patch",
-          "sha256": "b602397024aaf3306ef0d769faf2bb59ec4b159b601d1829ebbdebc8ebce7b0f",
-          "base_tree_sha256": "6cad1e5a26a42692de9938ce1a39473242df2ae71be02ab026523a95b62c3e26"
-        },
-        {
-          "file": "patches/pcsx2/0002-microvu-prefer-complete-program.patch",
-          "sha256": "1e4806066ae1c524e8b401ca193e11fa9f527a7d41840acfb77fea7cb59eef37",
-          "base_tree_sha256": "7b91eaca5feb82d4b0a0596196d35a9d258c78519d5e90ab0bf964604d811bf2"
-        },
-        {
-          "file": "patches/pcsx2/0003-microvu-vu0-waits-for-vu1-thread.patch",
-          "sha256": "da66cde75cef0c32447031f86ef394f8a30cf029d2f69cd6d5612cafd9f1138e",
-          "base_tree_sha256": "7281718022fb43d14ad5a3a14dd562117cd81f7ce8a41eca1bb3c29dee443478"
-        }
-      ]
+      "tree_sha256": "6cad1e5a26a42692de9938ce1a39473242df2ae71be02ab026523a95b62c3e26"
     },
     {
       "name": "components",

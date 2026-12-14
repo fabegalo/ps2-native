@@ -202,7 +202,7 @@ function(ps2n_add_game id generated)
     # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
     target_precompile_headers(ps2n-game-${id} PRIVATE <stdexcept> [["ps2_runtime_macros.h"]] [["ps2_runtime.h"]]
         [["ps2_syscalls.h"]] [["ps2_stubs.h"]] [["ps2_cg.h"]])
-    target_link_libraries(ps2n-game-${id} PRIVATE ps2_runtime ps2n_pcsx2_audio ps2n_sdl_pad ps2n_pcsx2_microvu ps2n_gs_host_link)
+    target_link_libraries(ps2n-game-${id} PRIVATE ps2_runtime ps2n_pcsx2_audio ps2n_sdl_pad ps2n_gs_host_link)
     # Link the content archive without exporting its flags/includes to generated EE code.
     target_link_libraries(ps2n-game-${id} PRIVATE "$<TARGET_FILE:ps2n_content>")
     add_dependencies(ps2n-game-${id} ps2n_content)

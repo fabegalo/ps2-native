@@ -46,9 +46,6 @@ void ps2n_register_ee_modules(EeScheduler& scheduler);
 void ps2n_register_vu1_blocks();
 void ps2n_register_vu0_pairs(VU1Interpreter&);
 #include "vu_pcsx2/pcsx2_vu1_aot.h"
-#ifdef PS2N_HAVE_MICROVU
-#include "pcsx2_microvu.h"
-#endif
 #include <vector>
 #include "ps2n_console_session.hpp"
 void ps2n_register_console_iop_modules();
@@ -529,9 +526,6 @@ int run_game(int argc, char** argv) {
         audio.setFailureHandler(&runtime, [](void* owner) noexcept {
             static_cast<PS2Runtime*>(owner)->requestStop();
         });
-#ifdef PS2N_HAVE_MICROVU
-        ps2n_microvu_install();
-#endif
         if (!runtime.initialize(("ps2-native | " + elf.filename().string()).c_str())) {
             std::cerr << "PS2Recomp runtime initialization failed\n";
             return 1;

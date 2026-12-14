@@ -43,7 +43,7 @@ O objetivo é executar os **jogos e a BIOS/Browser originais do PlayStation 2** 
 </tr>
 <tr>
 <td><b>God of War</b> (SCUS-97399): menu, abertura e a fase do navio jogáveis; perto de 60 VBlank/s na maior parte das cenas numa RTX 4070.</td>
-<td>A abertura, renderizada pelo paraLLEl-GS com a VU1 no microVU do PCSX2.</td>
+<td>A abertura, renderizada pelo paraLLEl-GS.</td>
 </tr>
 <tr>
 <td><img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Gameplay do Shadow of the Colossus rodando nativamente" /></td>
@@ -62,7 +62,7 @@ As imagens vêm dos executáveis nativos que o `ps2n` gera a partir dos discos d
 | Subsistema | Hoje | Ainda falta |
 |---|---|---|
 | **EE (R5900)** | Recompilação estática pelo [PS2Recomp](https://github.com/ran-j/PS2Recomp) com ~170 patches versionados; código que o jogo carrega ou religa é capturado e preparado como módulo nativo | Cobrir mais jogos; saída dos ps2autotests para ELF iniciado sem disco |
-| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; VU1 no microVU do PCSX2 (x86-64), em thread própria por padrão (`PS2N_VU1_THREAD=0` para diagnóstico síncrono), com o interpretador do PCSX2 nas demais plataformas | Caminho nativo da VU1 no ARM64 |
+| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; microprogramas VU0/VU1 no interpretador de VU com blocos AOT da VU1, VU1 em thread própria por padrão (`PS2N_VU1_THREAD=0` para diagnóstico síncrono) | Caminho nativo da VU1 no ARM64 |
 | **Gráficos** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) em Vulkan (modos Fidelity e Enhanced), GS em thread própria, PATH1/2/3 e vídeo IPU | D3D12/Metal; ajuste de velocidade por cena |
 | **IOP, som e dispositivos** | ps2xIOP com HLE e módulos originais do disco, SPU2 do PCSX2 a 48 kHz, CDVD/DVD-9, memory cards compartilhados, IPU | Mais serviços do IOP; certificar áudio e saves |
 | **Controle** | DualShock 2 pelo SDL3 (botões, analógicos, pressão, vibração, conectar com o jogo aberto), teclado como reserva | Remapeamento no launcher |

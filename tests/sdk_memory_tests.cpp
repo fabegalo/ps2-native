@@ -29,9 +29,6 @@
 #include <span>
 #include <sstream>
 #include <cfenv>
-#if defined(PS2N_HAVE_MICROVU)
-#include "pcsx2_microvu.h"
-#endif
 #define PS2N_VU0_AOT_TRANSLATION
 #include "vu/ps2_vu1_upper.cpp"
 #include "vu/ps2_vu1_lower.cpp"
@@ -1099,7 +1096,7 @@ void cop0_count_test() {
     require(runtime.readCop0Count() == 7u, "Scheduler reset retained Count offset");
 }
 
-void vu0_call_state_test(bool microvu) {
+void vu0_call_state_test() {
     auto runtime = std::make_unique<PS2Runtime>();
     auto& memory = runtime->memory();
     require(memory.initialize() && runtime->syncCoreSubsystems(), "VU0 call fixture initialization");
@@ -1206,7 +1203,7 @@ void vu0_call_state_test(bool microvu) {
             require(context.vi[2] == 9, "VU0 did not resume after a D/T-bit stop");
         }
     }
-    if (!microvu) {
+    {
         require(vu0.vu0NativePairs >= 40, "Prepared VU0 pairs were not dispatched");
         vu0.registerVu0Pair<0x41e208eb, lowerNop>();
         auto runExtreme = [&](uint32_t upper, uint32_t expected) {
@@ -1227,58 +1224,6 @@ void vu0_call_state_test(bool microvu) {
     }
     require(std::fegetround() == rounding && !std::memcmp(memory.getVU1Data(), vu1.data(), vu1.size()),
             "VU0 execution changed host rounding or VU1 memory");
-}
-
-void vu0_shared_register_test() {
-    auto runtime = std::make_unique<PS2Runtime>();
-    auto& memory = runtime->memory();
-    require(memory.initialize() && runtime->syncCoreSubsystems(), "VU shared-register fixture initialization");
-    const auto pair = [&](uint32_t base, uint32_t pc, uint32_t lower, uint32_t upper = 0x000002ffu) {
-        memory.write64(base + pc, (uint64_t(upper) << 32) | lower);
-    };
-    const auto kickVu1 = [&] {
-        memory.write32(0x6000, 0x14000000); // VIF1 MSCAL 0, followed by NOPs.
-        memory.write32(0x6004, 0);
-        memory.write32(0x6008, 0);
-        memory.write32(0x600c, 0);
-        memory.writeIORegister(0x10009010, 0x6000);
-        memory.writeIORegister(0x10009020, 1);
-        memory.writeIORegister(0x10009000, 0x101);
-    };
-    const float input[]{1.0f, -2.0f, 0.5f, 4.0f};
-    const float doubled[]{2.0f, -4.0f, 1.0f, 8.0f};
-    std::memcpy(memory.getVU1Data() + 64, input, sizeof input);
-    pair(PS2_VU1_CODE_BASE, 0, 0x01e10004); // LQ vf1, 4(vi0).
-    pair(PS2_VU1_CODE_BASE, 8, 0x8000033c, 0x400002ff);
-    pair(PS2_VU1_CODE_BASE, 16, 0x8000033c);
-    pair(PS2_VU0_CODE_BASE, 0, 0x01e40401); // LQ vf4, mapped VU1 vf1.
-    pair(PS2_VU0_CODE_BASE, 8, 0x8000033c, 0x01e42128); // ADD vf4, vf4, vf4.
-    pair(PS2_VU0_CODE_BASE, 16, 0x03e02402); // SQ vf4, mapped VU1 vf2.
-    pair(PS2_VU0_CODE_BASE, 24, 0x8000033c, 0x400002ff);
-    pair(PS2_VU0_CODE_BASE, 32, 0x8000033c);
-    kickVu1(); // Do not join here: the VU0 call must order itself after earlier VIF1 work.
-    R5900Context context{};
-    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
-    alignas(16) float actual[4];
-    _mm_store_ps(actual, context.vu0_vf[4]);
-    require(!std::memcmp(actual, doubled, sizeof actual), "VU0 observed stale VU1 mapped registers");
-    pair(PS2_VU1_CODE_BASE, 0, 0x03e01005); // SQ vf2, 5(vi0): observe the VU0 write in VU1.
-    kickVu1();
-    ps2vif1worker::sync(memory);
-    require(!std::memcmp(memory.getVU1Data() + 80, doubled, sizeof doubled),
-            "VU1 did not observe VU0's mapped register write");
-    pair(PS2_VU0_CODE_BASE, 0, 0x400007ff); // B to itself, with one delay pair.
-    pair(PS2_VU0_CODE_BASE, 8, 0x8000033c);
-    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
-    require(!runtime->vu0().state().ebit && runtime->vu0().state().cycles == 4096,
-            "VU0 infinite loop escaped its cycle budget");
-    pair(PS2_VU0_CODE_BASE, 0, 0x10010063, 0x400002ff); // New program after a bounded exit.
-    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
-    require(context.vi[1] == 0x63 && runtime->vu0().state().ebit, "VU0 retained bounded execution state");
-    context.vu0_fbrst = 4;
-    runtime->executeVU0Microprogram(memory.getRDRAM(), &context, 0);
-    require(context.vi[1] == 0x63 && runtime->vu0().state().ebit,
-            "VU0 enabling D-bit stopped a program without a D-marked instruction");
 }
 
 void disconnected_usb_test() {
@@ -1763,9 +1708,6 @@ static void native_sif_command_test() {
 
 int main(int argc, char** argv) {
     try {
-#if defined(PS2N_HAVE_MICROVU)
-        if (argc > 1) require(ps2n_microvu_install(), "microVU integration installation failed");
-#endif
         if (argc > 2) {
             require(!std::strcmp(argv[2], "--expect-worker") || !std::strcmp(argv[2], "--expect-inline"),
                     "Invalid VIF worker policy expectation");
@@ -1806,10 +1748,7 @@ int main(int argc, char** argv) {
         spr_interleave_test();
         transfer_lifetime_test();
         cop0_count_test();
-        vu0_call_state_test(argc > 1);
-#if defined(PS2N_HAVE_MICROVU)
-        if (argc > 1) vu0_shared_register_test();
-#endif
+        vu0_call_state_test();
         disconnected_usb_test();
         dispatcher_resume_test();
         unsupported_exec_test();
