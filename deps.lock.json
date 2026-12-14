@@ -3635,6 +3635,29 @@
           "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "22baba6538b1b8e90c6ebf13e7d42c02f4f8569fb64748fee5f668d117733a09"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0262-ps2fp-integer-float-reference.patch",
+        "sha256": "664eaf5d97af1401e1c1f4e8c2baf45ae91aac706fe16b98ab404e319974844e",
+        "base_files": {
+          "ps2xRecomp/src/lib/fpu_translator.cpp": "1a992b0c79a396265ded5b6e06ecdb0e496c0731eda450ba6bd28d7691692793",
+          "ps2xRuntime/CMakeLists.txt": "b2eff7e512aba901929bea4939b1bffc11e8908fa2a868348de41d5b4104fe6b",
+          "ps2xRuntime/include/ps2_runtime.h": "7102c42fe342bfb90a2e955be6adff12fd2bc538e3aeba53428f5fccaa31b08d",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "ba5463f52c4db02d3cead96c4187fb04464e7ce2f266bbccb51e9f61c2438550",
+          "ps2xRuntime/include/ps2fp.h": "",
+          "ps2xRuntime/src/lib/ps2fp.cpp": "",
+          "ps2xTest/src/code_generator_tests.cpp": "c545eccf0bf49f63dc2eb9e8d44a546d0ea1daf1053730e8c24091d62fca0b90"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/fpu_translator.cpp": "22a42bb5de4caf83064376eea0b905f9df6cc81c21810152da0a436c676d25b7",
+          "ps2xRuntime/CMakeLists.txt": "3ea633931bf128c41da2287e33473ae3117bc30a00b83547aeffc3d541d7e72e",
+          "ps2xRuntime/include/ps2_runtime.h": "695d9e4454565f534d773838dd99c720014559787e99f4fceabc40ef98f7f2b9",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "55bd60cd28f77866fcb56fec51d5808092e710e17bddae334c8d9e029a5f1fdc",
+          "ps2xRuntime/include/ps2fp.h": "4ae18a297d661611a812e96dd720bc2ea92681f524ab4659943f1155a0aaba4b",
+          "ps2xRuntime/src/lib/ps2fp.cpp": "575593b96124b84373cf8d58cde5b36b3d6976858ee2d4a8bbb534edd0b364e4",
+          "ps2xTest/src/code_generator_tests.cpp": "96b1bbaf3a34923ead8df786a9f8058e9c4a33cdea96337514dd50531d529043"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
@@ -3820,6 +3843,22 @@
       "tests/cpu/ee/muldiv.expected": "6774818b963c6e65abf9ec287d56eb2c79d90127c97d3c60c3023cad8ddbb38e",
       "tests/cpu/ee_simd/funnel.elf": "4f06ab69df1300c7b04d17bb02decfeccbe9d8d35ad85a1eff353cc51b2a52d3",
       "tests/cpu/ee_simd/funnel.expected": "ab2ff94c10c98dc908debbf440598d66cca9a349b118aad537410cbcee412c7e",
+      "tests/cpu/ee_fpu/arithmetic.elf": "8c39cf4b37b3728a7f8502a53cb19cf7c3f850c712a7a8c3c9b5a35fbf712c4b",
+      "tests/cpu/ee_fpu/arithmetic.expected": "7838819381f0339d0edbf5a8796ae893ff657514c8e3a145da85c58b5ced0753",
+      "tests/cpu/ee_fpu/compare.elf": "283ae30e60936a23481a22c2f6b8145d852345ae034219a314c4d08d8a23f0b0",
+      "tests/cpu/ee_fpu/compare.expected": "1e11690f9dcd5f5063df6ea8db7ad2f8252408adae428766192f0ef326489ce4",
+      "tests/cpu/ee_fpu/convert.elf": "2fa53b3d665726df1ed1651607d0fba4cd8723abefe25fae4f67f5d72f92536c",
+      "tests/cpu/ee_fpu/convert.expected": "360e1959ad3d0fb447348cd90795232f5ef9e845154a4e77ca7cd83642205743",
+      "tests/cpu/ee_fpu/fcr.elf": "04e08a3e0ba73ef893f9bb94579b2d8ab2cd53ff2c95eedb699f631af5fd302e",
+      "tests/cpu/ee_fpu/fcr.expected": "78e83ef58a2ddbfd107f38b54d1620a3c6e81d0a1c36d5f94815533f810db546",
+      "tests/cpu/ee_fpu/muldiv.elf": "a3dff0fd53c1e7fa9683ceece3cebb8bfabae5707b8447b3a96d4090e3bae5be",
+      "tests/cpu/ee_fpu/muldiv.expected": "b6fd66aa99dff116f89968f4186180ac86ed673aa5d5a00a13841da8d9fa8da4",
+      "tests/cpu/ee_fpu/sqrt.elf": "ec9760b491a1a46d80949f941b3cedd79d533e28512fabec5ff7799163797c85",
+      "tests/cpu/ee_fpu/sqrt.expected": "05c7a222722b05c894c2ba84c44ebb6afaa4708ea94515055364d4cf1403b6f6",
+      "tests/vu/lower/efu.elf": "f110f3a94d191de75e12814d1128431ee79c107b61559240651ea2bb0332199e",
+      "tests/vu/lower/efu.expected": "f367a82885ccc26bb3217663315afa69678a99bd8bd1eab71a819a41560bc3f6",
+      "tests/vu/lower/fdivdelay.elf": "97f25a391f2bdea83e1983cb8bdfdb600a071f7b9bf3ab146e2f7a551f4dbb53",
+      "tests/vu/lower/fdivdelay.expected": "02997f2947cfbcfc6837b629b2b545568d04a3c31c8d10501717b98913b91974",
       "LICENSE.md": "46d9b612667d324da59b8a7bb0adf3be40f6a3eff68ade1b246d667181564edf"
     }
   },

@@ -68,11 +68,23 @@ def main():
     tests = fetch(lock)
     games = ROOT / "out/build/games"
     failed = 0
-    for name in options.tests:
-        matches = [path for path in lock["files"] if Path(path).name == name + ".elf"]
+    for test in options.tests:
+        # "muldiv" or, where names repeat across folders, "ee_fpu/muldiv".
+        matches = [path for path in lock["files"] if path.endswith("/" + test + ".elf")]
         if len(matches) != 1:
-            parser.error("unknown or ambiguous locked test: " + name)
+            parser.error("unknown or ambiguous locked test: " + test)
         elf = tests / matches[0]
+        name = "".join(c for c in test if c.isalnum())  # prepared game ids keep letters and digits only
+        if "/" in test:
+            # A folder-qualified test gets its own ELF name, so its prepared game does not reuse another's.
+            copy = ROOT / "out/ps2autotests/elf" / (test.replace("/", "_") + ".elf")
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            if not copy.exists() or copy.read_bytes() != elf.read_bytes():
+                copy.write_bytes(elf.read_bytes())
+            expected_path = elf.with_suffix(".expected")
+            elf = copy
+        else:
+            expected_path = elf.with_suffix(".expected")
         game = games / ("elf-" + name + "elf")
         log = ROOT / "out/ps2autotests" / (name + ".prepare.log")
         if not (game / "game.txt").exists():
@@ -86,7 +98,7 @@ def main():
         try:
             # Same arguments as `ps2n run`: the original IOP firmware serves fileio/tty for the program.
             meta = dict(line.split("=", 1) for line in (game / "game.txt").read_text(encoding="utf-8").splitlines() if "=" in line)
-            args = [exe, name + ".elf", game / "disc.iso"]
+            args = [exe, elf.name, game / "disc.iso"]
             if meta.get("rom0"):
                 args += ["--firmware"] + [meta[k] for k in ("rom0", "rom0_sha256", "console_profile", "nvm", "nvm_sha256")]
             args += ["--state-root", ROOT / "out/build/console"]
@@ -97,7 +109,7 @@ def main():
             result = error
         stdout = (result.stdout or b"").decode(errors="replace")
         (ROOT / "out/ps2autotests" / (name + ".stdout")).write_text(stdout, encoding="utf-8")
-        expected = block(elf.with_suffix(".expected").read_text(encoding="utf-8"))
+        expected = block(expected_path.read_text(encoding="utf-8"))
         actual = block(stdout)
         if actual == expected:
             print(f"{name}: PASS ({len(expected)} lines)")
