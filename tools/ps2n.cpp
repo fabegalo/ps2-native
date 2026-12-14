@@ -12,6 +12,8 @@
 #include "ps2native/xff.hpp"
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2n_build_environment.hpp"
+#include "ps2n_vu_programs.h"
+#include "ps2xVu/vu_recompiler.h"
 
 #include <algorithm>
 #include <array>
@@ -742,95 +744,68 @@ std::vector<ExecModule> xff_modules(const Game& game) {
     return modules;
 }
 
-// A VU0 pair is independent of its address. Compile only pairs reached in this revision.
-void generate_vu0_pairs(const Game& game) {
-    const auto directory = game.dir / "vu0";
-    const auto input = directory / "recorded.txt";
-    if (!fs::exists(input)) return;
-    if (fs::file_size(input) > 1024 * 1024) throw std::runtime_error("VU0 record limit exceeded");
-    std::istringstream records(read_text(input));
-    std::set<uint64_t> seen;
-    std::vector<uint64_t> words;
-    for (std::string line; std::getline(records, line);) {
-        if (line.size() != 16 || line.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-            throw std::runtime_error("Invalid VU0 pair record");
-        const uint64_t word = std::stoull(line, nullptr, 16);
-        if (seen.insert(word).second) words.push_back(word);
-        if (words.size() > 8192) throw std::runtime_error("Too many recorded VU0 pairs");
+// VU programs the game executable ran without a translation (vu/programs.txt) are compiled by the offline VU
+// recompiler into vu/programs_<n>.cpp. A program matches by content at run time, so a record that no longer
+// occurs only costs code size.
+void generate_vu_programs(const Game& game) {
+    const auto directory = game.dir / "vu";
+    const auto input = directory / "programs.txt";
+    std::vector<ps2n_vu::Program> programs;
+    if (fs::exists(input)) {
+        if (fs::file_size(input) > 32 * 1024 * 1024) throw std::runtime_error("VU program record limit exceeded");
+        std::istringstream lines(read_text(input));
+        std::vector<ps2n_vu::Record> records;
+        for (std::string line; std::getline(lines, line);)
+            if (!line.empty()) records.push_back(ps2n_vu::parse_line(line));
+        programs = ps2n_vu::group(records);
     }
-    for (size_t first = 0; first < words.size(); first += 128) {
-        const auto name = "pairs_" + std::to_string(first / 128);
-        std::ostringstream code;
-        code << "#define PS2N_VU0_AOT_TRANSLATION\n#include \"vu/ps2_vu1_upper.cpp\"\n"
-                "#include \"vu/ps2_vu1_lower.cpp\"\nvoid ps2n_vu0_" << name << "(VU1Interpreter& vu) {\n" << std::hex;
-        for (size_t i = first; i < std::min(words.size(), first + 128); ++i)
-            code << "    vu.registerVu0Pair<0x" << uint32_t(words[i] >> 32) << "u, 0x"
-                 << uint32_t(words[i]) << "u>();\n";
-        code << "}\n";
-        const auto path = directory / (name + ".cpp");
-        if (!fs::exists(path) || read_text(path) != code.str()) write_text(path, code.str());
-    }
-}
-
-// Translates the VU1 blocks a game session recorded (vu1/recorded.txt, "pc word0 word1 ..." in hex) into
-// vu1/blocks_<n>.cpp: each pair runs PCSX2's VU1 interpreter step with its words as constants. Keys match
-// pcsx2vu1::aot::blockKey; first-recorded order keeps earlier files unchanged when blocks are added.
-void generate_vu1_blocks(const Game& game) {
-    const auto directory = game.dir / "vu1";
-    const auto recorded = directory / "recorded.txt";
-    if (!fs::exists(recorded)) return;
-    struct Block { uint64_t key; uint32_t pc; std::vector<uint32_t> words; };
-    std::vector<Block> blocks;
-    std::set<uint64_t> seen;
-    std::istringstream lines(read_text(recorded));
-    for (std::string line; std::getline(lines, line);) {
-        std::istringstream fields(line);
-        std::string field;
-        std::vector<uint32_t> values;
-        while (fields >> field) {
-            size_t used = 0;
-            const auto value = std::stoull(field, &used, 16);
-            if (used != field.size() || value > UINT32_MAX) throw std::runtime_error("malformed VU1 block record");
-            values.push_back(static_cast<uint32_t>(value));
+    // About one megabyte of C++ per translation unit: the compiler's memory stays bounded.
+    constexpr size_t file_bytes = 1024 * 1024;
+    std::vector<std::string> files;
+    std::string code, registration;
+    size_t compiled = 0, failed = 0, nodes = 0;
+    const auto flush = [&] {
+        if (code.empty()) return;
+        const auto name = "programs_" + std::to_string(files.size());
+        files.push_back(ps2x::vu::translationUnitPrologue() + code + "void ps2n_vu_" + name + "()\n{\n" + registration +
+                        "}\n");
+        code.clear();
+        registration.clear();
+    };
+    for (const auto& program : programs) {
+        ps2x::vu::ProgramSource source;
+        source.unit = program.unit ? ps2x::vu::Unit::VU1 : ps2x::vu::Unit::VU0;
+        source.lo = program.lo;
+        source.words = program.words;
+        for (const auto& [offset, state] : program.entries) source.entries.push_back({program.lo + offset, state});
+        const auto symbol = "vu_" + ps2x::vu::programId(source);
+        const auto result = ps2x::vu::compileProgram(source, symbol);
+        if (!result.ok) {
+            ++failed;
+            continue;
         }
-        if (values.empty()) continue; // a session stopped while appending
-        const uint32_t pc = values[0];
-        std::vector<uint32_t> words(values.begin() + 1, values.end());
-        if (words.empty() || words.size() % 2 || words.size() > 512 || (pc & 7u) || pc + words.size() * 4 > 0x4000u)
-            continue; // incomplete trailing line
-        uint64_t key = 1469598103934665603ull;
-        for (uint32_t i = 0; i < 4; ++i) key = (key ^ ((pc >> (i * 8)) & 0xFFu)) * 1099511628211ull;
-        for (const uint32_t word : words)
-            for (uint32_t i = 0; i < 4; ++i) key = (key ^ ((word >> (i * 8)) & 0xFFu)) * 1099511628211ull;
-        if (seen.insert(key).second) blocks.push_back({key, pc, std::move(words)});
+        ++compiled;
+        nodes += result.nodes;
+        code += result.code;
+        registration += "    VuAot::registerProgram(" + result.program + ");\n";
+        if (code.size() >= file_bytes) flush();
     }
-    constexpr size_t kBlocksPerFile = 128;
-    for (size_t first = 0, file = 0; first < blocks.size(); first += kBlocksPerFile, ++file) {
-        char name[32];
-        std::snprintf(name, sizeof name, "blocks_%03zu", file);
-        std::ostringstream code;
-        code << "// Generated by ps2n from vu1/recorded.txt: PCSX2 VU1 interpreter steps (GPL-3.0+).\n"
-                "#include \"pcsx2_vu1_aot_step.h\"\n\nnamespace {\nnamespace ops = pcsx2vu1_aot_ops;\n" << std::hex;
-        const size_t last = std::min(blocks.size(), first + kBlocksPerFile);
-        for (size_t i = first; i < last; ++i) {
-            const auto& block = blocks[i];
-            const size_t pairs = block.words.size() / 2;
-            code << "uint32_t b" << block.key << "(VURegs* VU, uint64_t end) {\n";
-            for (size_t p = 0; p < pairs; ++p) {
-                code << "    " << (p + 1 < pairs ? "if (!" : "") << "ops::pair<0x" << block.pc + p * 8 << "u, 0x"
-                     << block.words[p * 2 + 1] << "u, 0x" << block.words[p * 2] << "u>(VU, end)"
-                     << (p + 1 < pairs ? ") return " + std::to_string(p + 1) + ";\n" : ";\n");
-            }
-            code << "    return " << std::dec << pairs << std::hex << ";\n}\n";
-        }
-        code << "const pcsx2vu1::aot::Block kBlocks[] = {\n";
-        for (size_t i = first; i < last; ++i)
-            code << "    {0x" << blocks[i].key << "ull, 0x" << blocks[i].pc << "u, " << std::dec
-                 << blocks[i].words.size() / 2 << std::hex << "u, &b" << blocks[i].key << "},\n";
-        code << "};\n} // namespace\n\nvoid ps2n_vu1_" << name
-             << "() { pcsx2vu1::aot::registerBlocks(kBlocks, std::size(kBlocks)); }\n";
-        const auto path = directory / (std::string(name) + ".cpp");
-        if (!fs::exists(path) || read_text(path) != code.str()) write_text(path, code.str());
+    flush();
+    if (!programs.empty())
+        std::cout << "VU programs: " << compiled << " compiled (" << nodes << " blocks), " << failed << " left to the core\n";
+    if (!files.empty()) ps2native::create_directories(directory);
+    for (size_t index = 0; index < files.size(); ++index) {
+        const auto path = directory / ("programs_" + std::to_string(index) + ".cpp");
+        if (!fs::exists(path) || read_text(path) != files[index]) write_text(path, files[index]);
+    }
+    if (!fs::exists(directory)) return;
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        const auto file = path_utf8(entry.path().filename());
+        // Sources of an earlier layout or of programs no longer recorded.
+        const bool stale_program = file.rfind("programs_", 0) == 0 && entry.path().extension() == ".cpp" &&
+            std::stoul(file.substr(9)) >= files.size();
+        const bool old_block = file.rfind("blocks_", 0) == 0 && entry.path().extension() == ".cpp";
+        if (stale_program || old_block) fs::remove(entry.path());
     }
 }
 
@@ -913,8 +888,7 @@ void ensure_prepared(Game& game, bool configure = false) {
     run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");
     if (!generation_current(game)) recompile(game);
-    generate_vu0_pairs(game);
-    generate_vu1_blocks(game);
+    generate_vu_programs(game);
     build(game, configure);
 }
 

@@ -61,7 +61,7 @@ endforeach()
 configure_file(cmake/templates/build_environment.hpp.in generated/ps2n_build_environment.hpp @ONLY)
 add_executable(ps2n tools/ps2n.cpp)
 target_include_directories(ps2n PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${PS2N_PS2RECOMP_DIR}/ps2xIOP/include")
-target_link_libraries(ps2n PRIVATE ps2n_content)
+target_link_libraries(ps2n PRIVATE ps2n_content ps2xVu)
 add_dependencies(ps2n ps2recomp_tools)
 target_compile_definitions(ps2n PRIVATE
     PS2N_VERSION="${PS2N_VERSION_LABEL}"
@@ -126,17 +126,6 @@ if(BUILD_TESTING)
     target_link_libraries(ps2n-sdk-gs-presentation-tests PRIVATE ps2_runtime)
     add_test(NAME sdk-gs-presentation COMMAND ps2n-sdk-gs-presentation-tests)
     add_executable(ps2n-sdk-gs-thread-tests tests/sdk_gs_thread_tests.cpp)
-    set(_vu1_bridge_sources
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VUops.cpp"
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VUflags.cpp"
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/VU1microInterp.cpp"
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.cpp")
-    add_executable(ps2n-sdk-vu1-aot-tests tests/sdk_vu1_aot_tests.cpp
-        tests/sdk_vu1_aot_linkage.cpp ${_vu1_bridge_sources})
-    target_include_directories(ps2n-sdk-vu1-aot-tests PRIVATE
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/vu_pcsx2"
-        "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib")
-    add_test(NAME sdk-vu1-aot COMMAND ps2n-sdk-vu1-aot-tests)
     target_link_libraries(ps2n-sdk-gs-thread-tests PRIVATE ps2_runtime)
     target_include_directories(ps2n-sdk-gs-thread-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/gs")
     add_test(NAME sdk-gs-thread COMMAND ps2n-sdk-gs-thread-tests)
@@ -271,6 +260,33 @@ if(BUILD_TESTING)
     target_include_directories(ps2n-sdk-ipu-fifo-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/include")
     add_test(NAME sdk-ipu-fifo COMMAND ps2n-sdk-ipu-fifo-tests)
     set_tests_properties(sdk-ipu-fifo PROPERTIES TIMEOUT 30)
+    add_executable(ps2n-sdk-vu-fast-tests tests/sdk_vu_fast_tests.cpp)
+    target_link_libraries(ps2n-sdk-vu-fast-tests PRIVATE ps2_runtime)
+    ps2x_stage_ffmpeg_runtime_dlls(ps2n-sdk-vu-fast-tests)
+    add_test(NAME sdk-vu-fast COMMAND ps2n-sdk-vu-fast-tests)
+    # Offline VU recompiler: the emitter records random programs the core runs without a translation and
+    # compiles them as ps2n would; the test links that C++ and runs the programs both ways.
+    add_executable(ps2n-sdk-vu-aot-emit tests/sdk_vu_aot_tests.cpp)
+    target_compile_definitions(ps2n-sdk-vu-aot-emit PRIVATE PS2N_VU_AOT_EMIT)
+    target_link_libraries(ps2n-sdk-vu-aot-emit PRIVATE ps2_runtime ps2xVu)
+    ps2x_stage_ffmpeg_runtime_dlls(ps2n-sdk-vu-aot-emit)
+    set(_vu_aot_programs "")
+    foreach(_index RANGE 7)
+        list(APPEND _vu_aot_programs "${CMAKE_CURRENT_BINARY_DIR}/generated/sdk-vu-aot-programs-${_index}.cpp")
+    endforeach()
+    add_custom_command(OUTPUT ${_vu_aot_programs}
+        COMMAND ps2n-sdk-vu-aot-emit "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        DEPENDS ps2n-sdk-vu-aot-emit
+        COMMENT "Compiling VU test programs")
+    add_executable(ps2n-sdk-vu-aot-tests tests/sdk_vu_aot_tests.cpp ${_vu_aot_programs})
+    set_source_files_properties(${_vu_aot_programs} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+        COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/bigobj>")
+    target_link_libraries(ps2n-sdk-vu-aot-tests PRIVATE ps2_runtime)
+    # Large generated functions: a few compilers at a time keep the build's memory bounded.
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS ps2n_vu_aot=2)
+    set_property(TARGET ps2n-sdk-vu-aot-tests PROPERTY JOB_POOL_COMPILE ps2n_vu_aot)
+    ps2x_stage_ffmpeg_runtime_dlls(ps2n-sdk-vu-aot-tests)
+    add_test(NAME sdk-vu-aot COMMAND ps2n-sdk-vu-aot-tests)
     add_executable(ps2n-sdk-memory-tests tests/sdk_memory_tests.cpp
         "${PS2N_PS2RECOMP_DIR}/ps2xTest/src/test_function_table.cpp")
     target_link_libraries(ps2n-sdk-memory-tests PRIVATE ps2_runtime)

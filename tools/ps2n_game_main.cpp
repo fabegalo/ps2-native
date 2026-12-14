@@ -24,6 +24,7 @@
 #include "ps2native/io.hpp"
 #include "ps2native/sha256.hpp"
 #include "ps2native/xff.hpp"
+#include "ps2n_vu_programs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +35,8 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <unordered_set>
 #include <filesystem>
 #include <iostream>
@@ -43,9 +46,7 @@
 
 void ps2n_register_iop_modules();
 void ps2n_register_ee_modules(EeScheduler& scheduler);
-void ps2n_register_vu1_blocks();
-void ps2n_register_vu0_pairs(VU1Interpreter&);
-#include "vu_pcsx2/pcsx2_vu1_aot.h"
+void ps2n_register_vu_programs();
 #include <vector>
 #include "ps2n_console_session.hpp"
 void ps2n_register_console_iop_modules();
@@ -449,40 +450,48 @@ int run_game(int argc, char** argv) {
         paths.cdImage = browser ? std::filesystem::path{} : std::filesystem::absolute(path(argv[2]));
         PS2Runtime::setIoPaths(paths);
         std::cerr << "[storage] console=" << ps2native::path_utf8(stateRoot) << "\n";
-        // VU1 blocks without a translation are recorded for the next `ps2n play` to translate.
-        ps2n_register_vu1_blocks();
-        if (elf.parent_path().filename() == "cd") {
-            const auto vu1 = elf.parent_path().parent_path() / "vu1";
-            ps2native::create_directories(vu1);
-            pcsx2vu1::aot::setRecordPath(ps2native::path_utf8(vu1 / "recorded.txt").c_str());
-        }
         std::unique_ptr<ps2native::PersistentNvm> persistentNvm;
         PCSX2Audio audio;
         PS2Runtime runtime;
-#ifdef USE_SSE2NEON
-        const char* vu0Mode = std::getenv("PS2N_VU0_AOT");
-        if (!vu0Mode || std::strcmp(vu0Mode, "0")) {
-            ps2n_register_vu0_pairs(runtime.vu0());
+        // VU programs compiled by ps2n; a program started without a translation runs in the VU core and is
+        // recorded (vu/programs.txt) for the next build.
+        auto vuRecordMutex = std::make_shared<std::mutex>();
+        const char* vuAot = std::getenv("PS2N_VU_AOT");
+        if (!vuAot || std::strcmp(vuAot, "0")) {
+            ps2n_register_vu_programs();
             if (elf.parent_path().filename() == "cd") {
-                const auto dir = elf.parent_path().parent_path() / "vu0";
+                const auto dir = elf.parent_path().parent_path() / "vu";
                 ps2native::create_directories(dir);
-                const auto log = dir / "recorded.txt";
-                if (std::filesystem::exists(log) && std::filesystem::file_size(log) > 1024 * 1024)
-                    throw std::runtime_error("VU0 recording exceeds limit");
-                std::unordered_set<uint64_t> known;
+                const auto log = dir / "programs.txt";
+                constexpr uintmax_t limit = 32 * 1024 * 1024;
+                if (std::filesystem::exists(log) && std::filesystem::file_size(log) > limit)
+                    throw std::runtime_error("VU program recording exceeds limit");
+                auto known = std::make_shared<std::unordered_set<std::string>>();
+                auto bytes = std::make_shared<uintmax_t>(0);
                 std::ifstream input(log);
-                for (uint64_t pair; input >> std::hex >> pair;) known.insert(pair);
-                runtime.vu0().recordVu0Miss = [log, known = std::move(known)](uint64_t pair) mutable {
-                    if (known.size() >= 8192 || !known.insert(pair).second) return;
-                    char text[20];
-                    std::snprintf(text, sizeof text, "%016llx\n", static_cast<unsigned long long>(pair));
-                    if (!std::ofstream(log, std::ios::app | std::ios::binary).write(text, 17).flush())
-                        throw std::runtime_error("Cannot append VU0 pair");
-                    if (known.size() == 8192) std::cerr << "[vu0-aot] recording limit reached\n";
+                for (std::string line; std::getline(input, line);) {
+                    *bytes += line.size() + 1;
+                    known->insert(line + '\n');
+                }
+                const auto record = [log, known, bytes, vuRecordMutex](VU1Interpreter::Unit unit, uint32_t pc, uint32_t lo,
+                                                                        const uint8_t* words, uint32_t size,
+                                                                        const std::string& state) {
+                    const auto line = ps2n_vu::record_line(unit == VU1Interpreter::Unit::VU1 ? 1u : 0u, lo, pc, state,
+                        words, size);
+                    const std::lock_guard lock(*vuRecordMutex);
+                    if (*bytes + line.size() > limit || !known->insert(line).second) return;
+                    if (!std::ofstream(log, std::ios::app | std::ios::binary).write(line.data(), line.size()).flush())
+                        throw std::runtime_error("Cannot append VU program");
+                    *bytes += line.size();
+                    if (*bytes + 64 * 1024 > limit) std::cerr << "[vu-aot] recording limit reached\n";
                 };
+                runtime.vu0().recordProgramMiss = record;
+                runtime.vu1().recordProgramMiss = record;
             }
+        } else {
+            runtime.vu0().setAotEnabled(false);
+            runtime.vu1().setAotEnabled(false);
         }
-#endif
         PS2HostDevices devices{&audio};
         if (sourceFirmware) {
             const auto& nvm = sourceFirmware->nvm;
@@ -652,9 +661,10 @@ int run_game(int argc, char** argv) {
         bool initializeSystem = true;
         for (;;) try {
             runtime.run(initializeSystem);
-            if (runtime.vu0().vu0NativePairs || runtime.vu0().vu0ReferencePairs)
-                std::cerr << "[vu0-aot] native=" << runtime.vu0().vu0NativePairs
-                          << " reference=" << runtime.vu0().vu0ReferencePairs << '\n';
+            for (const auto* vu : {&runtime.vu0(), &runtime.vu1()})
+                std::cerr << "[vu-aot] " << (vu == &runtime.vu0() ? "vu0" : "vu1") << " programs=" << vu->aotPrograms
+                          << " compiled pairs=" << vu->aotPairs << " interpreted pairs=" << vu->interpretedPairs
+                          << " slice-end pairs=" << vu->budgetPairs << '\n';
             break;
         } catch (const ps2native::host::ConsoleResetRequest&) {
             if (!console) throw;
