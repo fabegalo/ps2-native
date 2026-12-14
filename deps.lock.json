@@ -3661,7 +3661,7 @@
       },
       {
         "file": "patches/ps2recomp/0263-own-vu-fast-mode.patch",
-        "sha256": "5c2a366c656c47b4660f8ac4bf09850abf33841e60705b700d509ff2242153c6",
+        "sha256": "13178b282494a21edd51a27772a491d64185ceb7f472cd4e5b2af4a4e4a7dc4b",
         "base_files": {
           "ps2xRuntime/CMakeLists.txt": "3ea633931bf128c41da2287e33473ae3117bc30a00b83547aeffc3d541d7e72e",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "",
@@ -3708,20 +3708,20 @@
         "files": {
           "ps2xRuntime/CMakeLists.txt": "31316d0894effb49d274bdf2ab64833f80693a5cd88dfb8c70b70ec2e9168b4b",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "2c8bec5cc9e30fbf36f4716a6ca091af96a0326113b2855ef7bf0d09be1c9c39",
-          "ps2xRuntime/include/runtime/ps2_vu1.h": "de3097561151cb9745e46b950065a051bb1fae368d4263706541031b8d2130ac",
+          "ps2xRuntime/include/runtime/ps2_vu1.h": "1f29a7d12261b66d395b2808d04af72602445b12f47afdb6e108a9b9aef69c01",
           "ps2xRuntime/include/runtime/ps2_vu_aot.h": "d5da08667106293dedca82e6322e709aa5e74c40d86693b970af4321bc6b5824",
-          "ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h": "8eacc31450e8653ab0dc659fd6a077b2a8df14f298580c7631139633faa362c2",
+          "ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h": "b3a78ed73bc00730971007449a3d813b0647056efee03c33b1f916d0de4ebf63",
           "ps2xRuntime/include/runtime/ps2_vu_capture.h": "7e94a253b43ab87e80752e14fbc8f934e2fc0c112eb2b17c533fa434f027ea45",
           "ps2xRuntime/include/runtime/ps2_vu_isa.h": "128b79059571672a6064830b76525eb11038fb321843ffd3fce742aa75b8b872",
-          "ps2xRuntime/include/runtime/ps2_vu_ops.h": "08532a5e8af4262017b6cf122001a0b1fc2579052c68ccc5a67ddc3cd43a838b",
+          "ps2xRuntime/include/runtime/ps2_vu_ops.h": "f2b6ee6ba6b5678eecc347ae3696ef421b6b773eb48c8dbe59c3f55dd80fa4cd",
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "4b2bc4d3617b99aa12c5183f10c27f0d500a8ef704e0247d83f93b17e6473056",
           "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "6aef7d52501ffeb404545b97d454ad478bea253bff37bea4bf4643fe881a1e42",
           "ps2xRuntime/src/lib/ps2_memory.cpp": "c99d0ff2c39274ae4f8365da4365902067a23ab6cdf18586d31c07112df91a05",
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "c27e4db506baf9274755a47a25d5ffa5953b79565401c898a4e82bf38b5ccd5d",
-          "ps2xRuntime/src/lib/ps2_savestate.cpp": "e6fc5fae950db621eca1108ed2ebb30d9e2bc33b1faab6d3a422d12980c158af",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "6e8d5e7b948a456109d1cb25486cceca51508f20d5b271616231a7d388584779",
           "ps2xRuntime/src/lib/ps2_transfer.cpp": "b41d7e362f7e33afc3d50aa69c8ab5b5d8ab6588d37752df18c43d124c84649b",
           "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "2be1135a2d3bf3e67fda925a10154d3fb3c1c0a03100d5f797fb9a32627615ae",
-          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "8b90d3ae530b0c7ff820136af4180a641d639cd336bbaa512dfe26f75b0cb7bd",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "edaaec7d656157a20468d60fbaab72ea6230442b4801949da856d5c86436dce1",
           "ps2xRuntime/src/lib/vu/ps2_vu1_detail.h": "4339bc0b4e04e3884344c31bf76e579d544fb5e59749de2938e96db0e9e69b02",
           "ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl": "1110f3114c232a5433d362d09c718eb041ca68ec6475fc7661c70ce2a89bc670",
           "ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp": "597201530e41740e262618ed03516fde6d0530f215c6eda2e0e833e90fa2a38f",
@@ -3746,7 +3746,7 @@
           "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "",
           "ps2xVu/CMakeLists.txt": "e35f22318f99ebbc9d45d1b0f510e5cb6d704e353579f64a9c71173af62fe383",
           "ps2xVu/include/ps2xVu/vu_recompiler.h": "88dd53df246bd0f802a1811700cbcdc98508d63e77fd61e90a9d9c40f75ca240",
-          "ps2xVu/src/vu_recompiler.cpp": "8d363a0f25a4c7f51495261f0f7740ea85558edf475a0ee1956dc6fdbc7f45ff"
+          "ps2xVu/src/vu_recompiler.cpp": "7f85bab5ac84768058c76d6906a023525b83d791b961ea38c4fb1ae3b003d294"
         },
         "hash_format": "utf8-lf"
       }
