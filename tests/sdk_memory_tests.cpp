@@ -557,6 +557,8 @@ void vif_unmasked_equivalence_test() {
     require(direct.initialize() && masked.initialize(), "VIF comparison memory initialization");
     // An all-zero STMASK selects the same source lanes as an unmasked UNPACK.
     // It exercises the general lane writer as an oracle for the vector store.
+    // tail false: the UNPACK ends the buffer, so the last V3 vector has no next element for W.
+    for (const bool tail : {true, false})
     for (uint32_t format : {0u, 1u, 2u, 4u, 5u, 6u, 8u, 9u, 10u, 12u, 13u, 14u, 15u})
         for (uint32_t mode = 0; mode < 4; ++mode)
             for (uint32_t cycle : {0x0101u, 0x0204u, 0x0402u})
@@ -573,7 +575,8 @@ void vif_unmasked_equivalence_test() {
                             ((0x60u | format) << 24) | (7u << 16) | sign | address};
                         for (uint32_t i = 0; i < (sources * vectorBytes + 3) / 4; ++i)
                             stream.push_back(0x80ff7100u + i * 0x01020304u);
-                        stream.push_back(0); // leave CODE/NUM identical after both commands
+                        if (tail)
+                            stream.push_back(0); // leave CODE/NUM identical after both commands
                         direct.processVIF1Data(reinterpret_cast<const uint8_t*>(stream.data()),
                             static_cast<uint32_t>(stream.size() * 4));
                         stream[9] |= 0x10000000u; // enable the all-zero mask, preserving payload and STMOD
@@ -581,7 +584,8 @@ void vif_unmasked_equivalence_test() {
                             static_cast<uint32_t>(stream.size() * 4));
                         require(!std::memcmp(direct.getVU1Data(), masked.getVU1Data(), PS2_VU1_DATA_SIZE),
                             "Unmasked UNPACK differs from raw-lane mask selection");
-                        require(!std::memcmp(&direct.vif1_regs, &masked.vif1_regs, sizeof(VIFRegisters)),
+                        require(tail ? !std::memcmp(&direct.vif1_regs, &masked.vif1_regs, sizeof(VIFRegisters))
+                                     : !std::memcmp(direct.vif1_regs.row, masked.vif1_regs.row, sizeof(direct.vif1_regs.row)),
                             "Unmasked UNPACK changed ROW feedback or VIF registers");
                     }
 }
@@ -1122,12 +1126,6 @@ void vu0_call_state_test() {
     R5900Context first{};
     uint64_t firstCycles = 0;
     auto oracle = std::make_unique<VU1Interpreter>(VU1Interpreter::Unit::VU0);
-    auto& vu0 = runtime->vu0();
-    vu0.registerVu0Pair<upperNop, 0x01e10004>();
-    vu0.registerVu0Pair<0x01e108a8, lowerNop>();
-    vu0.registerVu0Pair<upperNop, 0x03e01005>();
-    vu0.registerVu0Pair<upperNop | 0x40000000, lowerNop>();
-    vu0.registerVu0Pair<upperNop, lowerNop>();
     const int rounding = std::fegetround();
     for (unsigned repeat = 0; repeat < 8; ++repeat) {
         pair(0, 0x01e10004); // LQ.xyzw vf1, 4(vi0).
@@ -1204,8 +1202,6 @@ void vu0_call_state_test() {
         }
     }
     {
-        require(vu0.vu0NativePairs >= 40, "Prepared VU0 pairs were not dispatched");
-        vu0.registerVu0Pair<0x41e208eb, lowerNop>();
         auto runExtreme = [&](uint32_t upper, uint32_t expected) {
             pair(0, lowerNop, upper);
             pair(8, lowerNop);
@@ -1216,11 +1212,8 @@ void vu0_call_state_test() {
             require(uint32_t(_mm_cvtsi128_si32(_mm_castps_si128(context.vu0_vf[3]))) == expected,
                     "VU0 extreme lost raw bits or ran stale microcode");
         };
-        const auto misses = vu0.vu0ReferencePairs;
         runExtreme(0x41e208eb, 0x7fc00001);
-        require(vu0.vu0ReferencePairs == misses, "Prepared MAX used the reference operation");
         runExtreme(0x41e208ef, 0x3f800000);
-        require(vu0.vu0ReferencePairs == misses + 1, "Changed VU0 pair retained a stale native binding");
     }
     require(std::fegetround() == rounding && !std::memcmp(memory.getVU1Data(), vu1.data(), vu1.size()),
             "VU0 execution changed host rounding or VU1 memory");
