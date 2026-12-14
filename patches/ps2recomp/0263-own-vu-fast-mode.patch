@@ -3032,10 +3032,124 @@ index 11659db..d655e88 100644
  }
  
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-index 9d81ffa..332dcb0 100644
+index 9d81ffa..94fa31e 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 +++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
-@@ -593,7 +593,80 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+@@ -33,6 +33,113 @@ enum VIFCmd : uint8_t
+ 
+ namespace
+ {
++#if defined(_M_X64) || defined(__SSE2__)
++    // Unmasked UNPACK with CL >= WL (PS2Memory::executeVIF1Data): one load and one widening per vector, the format
++    // and mode fixed per instantiation so the loop keeps everything in registers. Vl: 0 32-bit, 1 16-bit, 2 8-bit
++    // elements; Vn: 0 S, 1 V2, 2 V3, 3 V4 (V3 reads its W from the next element like V4). Mode: STMOD.
++    template <uint32_t Vl, uint32_t Vn, bool ZeroExtend, uint32_t Mode>
++    void unpackVectors(const uint8_t *source, uint32_t stride, uint32_t count, uint8_t *vuData, uint32_t *row,
++                       uint32_t &destination, uint32_t &cyclePosition, uint32_t wl, uint32_t skip)
++    {
++        constexpr uint32_t elementBytes = Vl == 0u ? 4u : Vl == 1u ? 2u : 1u;
++        constexpr uint32_t loadBytes = elementBytes * (Vn == 0u ? 1u : Vn == 1u ? 2u : 4u);
++        const __m128i zero = _mm_setzero_si128();
++        __m128i rowValue = _mm_loadu_si128(reinterpret_cast<const __m128i *>(row));
++        uint32_t dest = destination, cycle = cyclePosition;
++        for (uint32_t index = 0; index < count; ++index, source += stride)
++        {
++            __m128i value;
++            if constexpr (loadBytes == 16u)
++                value = _mm_loadu_si128(reinterpret_cast<const __m128i *>(source));
++            else if constexpr (loadBytes == 8u)
++                value = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(source));
++            else if constexpr (loadBytes == 4u)
++            {
++                int32_t raw;
++                std::memcpy(&raw, source, 4);
++                value = _mm_cvtsi32_si128(raw);
++            }
++            else if constexpr (loadBytes == 2u)
++            {
++                uint16_t raw;
++                std::memcpy(&raw, source, 2);
++                value = _mm_cvtsi32_si128(raw);
++            }
++            else
++                value = _mm_cvtsi32_si128(*source);
++            if constexpr (Vl == 1u)
++                value = ZeroExtend ? _mm_unpacklo_epi16(value, zero) : _mm_srai_epi32(_mm_unpacklo_epi16(value, value), 16);
++            else if constexpr (Vl == 2u && ZeroExtend)
++                value = _mm_unpacklo_epi16(_mm_unpacklo_epi8(value, zero), zero);
++            else if constexpr (Vl == 2u)
++            {
++                const __m128i words = _mm_srai_epi16(_mm_unpacklo_epi8(value, value), 8);
++                value = _mm_srai_epi32(_mm_unpacklo_epi16(words, words), 16);
++            }
++            if constexpr (Vn == 0u)
++                value = _mm_shuffle_epi32(value, _MM_SHUFFLE(0, 0, 0, 0));
++            else if constexpr (Vn == 1u)
++                value = _mm_shuffle_epi32(value, _MM_SHUFFLE(1, 0, 1, 0));
++            if constexpr (Mode == 1u || Mode == 2u)
++                value = _mm_add_epi32(value, rowValue);
++            if constexpr (Mode == 2u || Mode == 3u)
++                rowValue = value;
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(vuData + dest * 16u), value);
++            ++dest;
++            if (++cycle == wl)
++            {
++                cycle = 0u;
++                dest += skip;
++            }
++            dest &= 0x3FFu;
++        }
++        if constexpr (Mode == 2u || Mode == 3u)
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(row), rowValue);
++        destination = dest;
++        cyclePosition = cycle;
++    }
++
++    using UnpackVectors = void (*)(const uint8_t *, uint32_t, uint32_t, uint8_t *, uint32_t *, uint32_t &, uint32_t &,
++                                   uint32_t, uint32_t);
++
++    template <uint32_t Vl, uint32_t Vn, bool ZeroExtend>
++    constexpr UnpackVectors unpackForMode(uint32_t mode)
++    {
++        switch (mode & 3u)
++        {
++        case 0: return unpackVectors<Vl, Vn, ZeroExtend, 0u>;
++        case 1: return unpackVectors<Vl, Vn, ZeroExtend, 1u>;
++        case 2: return unpackVectors<Vl, Vn, ZeroExtend, 2u>;
++        default: return unpackVectors<Vl, Vn, ZeroExtend, 3u>;
++        }
++    }
++
++    template <uint32_t Vl, uint32_t Vn>
++    UnpackVectors unpackFor(bool zeroExtend, uint32_t mode)
++    {
++        return zeroExtend ? unpackForMode<Vl, Vn, true>(mode) : unpackForMode<Vl, Vn, false>(mode);
++    }
++
++    UnpackVectors unpackFor(uint32_t vl, uint32_t vn, bool zeroExtend, uint32_t mode)
++    {
++        switch (vl * 4u + vn)
++        {
++        case 0: return unpackFor<0u, 0u>(zeroExtend, mode);
++        case 1: return unpackFor<0u, 1u>(zeroExtend, mode);
++        case 2: return unpackFor<0u, 2u>(zeroExtend, mode);
++        case 3: return unpackFor<0u, 3u>(zeroExtend, mode);
++        case 4: return unpackFor<1u, 0u>(zeroExtend, mode);
++        case 5: return unpackFor<1u, 1u>(zeroExtend, mode);
++        case 6: return unpackFor<1u, 2u>(zeroExtend, mode);
++        case 7: return unpackFor<1u, 3u>(zeroExtend, mode);
++        case 8: return unpackFor<2u, 0u>(zeroExtend, mode);
++        case 9: return unpackFor<2u, 1u>(zeroExtend, mode);
++        case 10: return unpackFor<2u, 2u>(zeroExtend, mode);
++        default: return unpackFor<2u, 3u>(zeroExtend, mode);
++        }
++    }
++#endif
++
+     constexpr uint8_t kGifFmtImage = 2u;
+ 
+     uint32_t pendingGifImageQwc(const uint8_t *data, uint32_t sizeBytes)
+@@ -593,7 +700,27 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
                              laneMasks[cycle][select] = _mm_cmpeq_epi32(selections, _mm_set1_epi32(select));
                      }
  #endif
@@ -3053,62 +3167,9 @@ index 9d81ffa..332dcb0 100644
 +                    const size_t available = static_cast<size_t>(data + sizeBytes - srcBase);
 +                    const uint32_t fastCount = available < loadBytes ? 0u
 +                        : static_cast<uint32_t>(std::min<size_t>(writeVectorCount, (available - loadBytes) / bytesPerVector + 1u));
-+                    const uint32_t mode = vif1_regs.mode & 3u;
-+                    const auto unpackAll = [&](auto load) {
-+                        const __m128i zero = _mm_setzero_si128();
-+                        uint32_t dest = nextDestVec, cycle = nextCyclePos;
-+                        for (uint32_t index = 0; index < fastCount; ++index)
-+                        {
-+                            __m128i value = load(srcBase + index * bytesPerVector);
-+                            if (vl == 1u)
-+                                value = zeroExtend ? _mm_unpacklo_epi16(value, zero)
-+                                                   : _mm_srai_epi32(_mm_unpacklo_epi16(value, value), 16);
-+                            else if (vl == 2u && zeroExtend)
-+                                value = _mm_unpacklo_epi16(_mm_unpacklo_epi8(value, zero), zero);
-+                            else if (vl == 2u)
-+                            {
-+                                const __m128i words = _mm_srai_epi16(_mm_unpacklo_epi8(value, value), 8);
-+                                value = _mm_srai_epi32(_mm_unpacklo_epi16(words, words), 16);
-+                            }
-+                            if (vn == 0u)
-+                                value = _mm_shuffle_epi32(value, _MM_SHUFFLE(0, 0, 0, 0));
-+                            else if (vn == 1u)
-+                                value = _mm_shuffle_epi32(value, _MM_SHUFFLE(1, 0, 1, 0));
-+                            if (mode == 1u || mode == 2u)
-+                                value = _mm_add_epi32(value, _mm_loadu_si128(reinterpret_cast<const __m128i *>(vif1_regs.row)));
-+                            if (mode == 2u || mode == 3u)
-+                                _mm_storeu_si128(reinterpret_cast<__m128i *>(vif1_regs.row), value);
-+                            _mm_storeu_si128(reinterpret_cast<__m128i *>(m_vu1Data + dest * 16u), value);
-+                            ++dest;
-+                            if (++cycle == wl)
-+                            {
-+                                cycle = 0u;
-+                                dest += cycleSkip;
-+                            }
-+                            dest &= 0x3FFu;
-+                        }
-+                        nextDestVec = dest;
-+                        nextCyclePos = cycle;
-+                    };
 +                    static_assert(PS2_VU1_DATA_SIZE >= 0x400u * 16u, "every masked VU1 address is a whole qword");
-+                    if (loadBytes == 16u)
-+                        unpackAll([](const uint8_t *source) { return _mm_loadu_si128(reinterpret_cast<const __m128i *>(source)); });
-+                    else if (loadBytes == 8u)
-+                        unpackAll([](const uint8_t *source) { return _mm_loadl_epi64(reinterpret_cast<const __m128i *>(source)); });
-+                    else if (loadBytes == 4u)
-+                        unpackAll([](const uint8_t *source) {
-+                            int32_t raw;
-+                            std::memcpy(&raw, source, 4);
-+                            return _mm_cvtsi32_si128(raw);
-+                        });
-+                    else if (loadBytes == 2u)
-+                        unpackAll([](const uint8_t *source) {
-+                            uint16_t raw;
-+                            std::memcpy(&raw, source, 2);
-+                            return _mm_cvtsi32_si128(raw);
-+                        });
-+                    else
-+                        unpackAll([](const uint8_t *source) { return _mm_cvtsi32_si128(*source); });
++                    unpackFor(vl, vn, zeroExtend, vif1_regs.mode)(srcBase, bytesPerVector, fastCount, m_vu1Data,
++                                                                  vif1_regs.row, nextDestVec, nextCyclePos, wl, cycleSkip);
 +                    fastWrites = fastCount;
 +                    srcIndex = fastCount;
 +                }
@@ -3118,7 +3179,7 @@ index 9d81ffa..332dcb0 100644
                      const uint32_t cyclePos = nextCyclePos;
                      const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..d2d3954 100644
+index 8c19c37..5b2018d 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,66 +1,30 @@
@@ -3280,8 +3341,7 @@ index 8c19c37..d2d3954 100644
 -        return operand(m_state.vf[fs][lane]);
 -    };
 -    const auto vt = [&](uint32_t lane)
-+    if (m_fast)
-     {
+-    {
 -        return operand(m_state.vf[ft][lane]);
 -    };
 -    const auto acc = [&](uint32_t lane)
@@ -3293,7 +3353,8 @@ index 8c19c37..d2d3954 100644
 -    const long double i = operand(m_state.i);
 -
 -    if (op < 0x3Cu)
--    {
++    if (m_fast)
+     {
 -        if (op <= 0x03u)
 -            result = vs(component) + vt(op & 3u);
 -        else if (op <= 0x07u)
@@ -3368,9 +3429,13 @@ index 8c19c37..d2d3954 100644
 -            default:
 -                return false;
 -            }
--        }
++            reportReservedInstruction(true, 0xFFFFFFFFu);
++            return;
+         }
 -        return true;
--    }
++        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
++        return;
+     }
 -
 -    if (special <= 0x03u)
 -        result = vs(component) + vt(special & 3u);
@@ -3383,7 +3448,9 @@ index 8c19c37..d2d3954 100644
 -    else if (special >= 0x18u && special <= 0x1Bu)
 -        result = vs(component) * vt(special & 3u);
 -    else
--    {
++    m_referenceQueued = true;
++    for (FlagPipelineEntry &candidate : m_flagPipeline)
+     {
 -        switch (special)
 -        {
 -        case 0x1Cu:
@@ -3432,7 +3499,8 @@ index 8c19c37..d2d3954 100644
 -            result = acc(component) - vs(component) * vt(component);
 -            break;
 -        case 0x2Eu:
--        {
++        if (!candidate.valid)
+         {
 -            static constexpr uint8_t left[4] = {1u, 2u, 0u, 3u};
 -            static constexpr uint8_t right[4] = {2u, 0u, 1u, 3u};
 -            result = component == 3u
@@ -3442,11 +3510,9 @@ index 8c19c37..d2d3954 100644
 -        }
 -        default:
 -            return false;
-+            reportReservedInstruction(true, 0xFFFFFFFFu);
++            candidate = entry;
 +            return;
          }
-+        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
-+        return;
      }
 -    return true;
 -}
@@ -3479,10 +3545,12 @@ index 8c19c37..d2d3954 100644
 -    }
 -
 -    return flags;
--}
--
++    reportReservedInstruction(true, 0xFFFFFFFFu);
+ }
+ 
 -uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
--{
++namespace
+ {
 -    uint32_t extraSticky = 0u;
 -    const uint32_t upper = m_currentUpperInstruction;
 -    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
@@ -3500,8 +3568,9 @@ index 8c19c37..d2d3954 100644
 -    const uint8_t fs = FS(upper);
 -    const uint8_t ft = FT(upper);
 -    for (uint32_t component = 0; component < 4u; ++component)
-+    m_referenceQueued = true;
-+    for (FlagPipelineEntry &candidate : m_flagPipeline)
++    // The flag writes already issued in this cycle, in either store.
++    template <typename Entries, typename Visit>
++    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
      {
 -        if ((dest & laneForComponent(component)) == 0u)
 -            continue;
@@ -3523,16 +3592,18 @@ index 8c19c37..d2d3954 100644
 -            right = normalizeOperand(m_state.i);
 -        }
 -        else if (op == 0x2Eu)
--        {
--            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
--        }
--        else
-+        if (!candidate.valid)
++        const uint32_t size = static_cast<uint32_t>(entries.size());
++        for (uint32_t index = 0; index < (ring ? count : size); ++index)
          {
--            right = normalizeOperand(m_state.vf[ft][component]);
-+            candidate = entry;
-+            return;
+-            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
++            auto &entry = entries[ring ? (head + index) % size : index];
++            if (entry.valid && entry.issueCycle == cycle)
++                visit(entry);
          }
+-        else
+-        {
+-            right = normalizeOperand(m_state.vf[ft][component]);
+-        }
 -
 -        float product = left * right;
 -        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
@@ -3543,13 +3614,11 @@ index 8c19c37..d2d3954 100644
 -        extraSticky |= productFlags & 0xFu;
      }
 -    return extraSticky;
-+    reportReservedInstruction(true, 0xFFFFFFFFu);
- }
- 
+-}
+-
 -void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
 -                                     uint32_t extraSticky)
-+namespace
- {
+-{
 -    if (dest == 0u)
 -        return;
 -
@@ -3575,21 +3644,13 @@ index 8c19c37..d2d3954 100644
 -
 -    FlagPipelineEntry *entry = nullptr;
 -    for (FlagPipelineEntry &candidate : m_flagPipeline)
-+    // The flag writes already issued in this cycle, in either store.
-+    template <typename Entries, typename Visit>
-+    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
-     {
+-    {
 -        if (!candidate.valid)
-+        const uint32_t size = static_cast<uint32_t>(entries.size());
-+        for (uint32_t index = 0; index < (ring ? count : size); ++index)
-         {
+-        {
 -            entry = &candidate;
 -            break;
-+            auto &entry = entries[ring ? (head + index) % size : index];
-+            if (entry.valid && entry.issueCycle == cycle)
-+                visit(entry);
-         }
-     }
+-        }
+-    }
 -    if (!entry)
 -    {
 -        reportReservedInstruction(true, 0xFFFFFFFFu);
@@ -4442,7 +4503,7 @@ index 8c19c37..d2d3954 100644
          if (decoded.iBit)
          {
              runUpper();
-@@ -1856,15 +1051,572 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1856,15 +1051,577 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -4972,15 +5033,20 @@ index 8c19c37..d2d3954 100644
 +    vu.m_cycle = cycle;
 +    vu.m_state.cycles = cycle;
 +    vu.m_state.pc = pc;
-+    for (uint32_t reg = 1; reg < 32u; ++reg)
++    // m_fastDrain bounds every VF and ACC ready cycle. With nothing pending before or now, the ready cycles there are
++    // all past, which every reader (a max with the current cycle, or ready > m_cycle) takes as cycle + 0.
++    if (entry.drain != 0u || vu.m_fastDrain > cycle)
++    {
++        for (uint32_t reg = 1; reg < 32u; ++reg)
++            for (uint32_t component = 0; component < 4u; ++component)
++                vu.m_vfReady[reg][component] = cycle + entry.vf[reg][component];
 +        for (uint32_t component = 0; component < 4u; ++component)
-+            vu.m_vfReady[reg][component] = cycle + entry.vf[reg][component];
++            vu.m_accReady[component] = cycle + entry.acc[component];
++    }
 +    for (uint32_t reg = 1; reg < 16u; ++reg)
 +        vu.m_viReady[reg] = cycle + entry.vi[reg];
-+    for (uint32_t component = 0; component < 4u; ++component)
-+        vu.m_accReady[component] = cycle + entry.acc[component];
 +    vu.m_fastDrain = cycle + entry.drain;
-+    vu.m_fastFlags = {};
++    // Only the first flagCount entries are read (each written whole below); fastCommit clears the ones it retires.
 +    vu.m_fastFlagHead = 0;
 +    vu.m_fastFlagCount = entry.flagCount;
 +    for (uint32_t index = 0; index < entry.flagCount; ++index)
