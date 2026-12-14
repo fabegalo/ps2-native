@@ -68,7 +68,7 @@ index 0000000..932f262
 +
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
-index 7a353a0..e95e18c 100644
+index 7a353a0..1d5703c 100644
 --- a/ps2xRuntime/include/runtime/ps2_vu1.h
 +++ b/ps2xRuntime/include/runtime/ps2_vu1.h
 @@ -3,64 +3,41 @@
@@ -245,7 +245,7 @@ index 7a353a0..e95e18c 100644
      GS *m_activeGs = nullptr;
      PS2Memory *m_activeMemory = nullptr;
      bool m_stopRequested = false;
-@@ -258,35 +194,61 @@ private:
+@@ -258,35 +194,62 @@ private:
               uint8_t *vuData, uint32_t dataSize,
               GS &gs, PS2Memory *memory, uint32_t maxCycles);
  
@@ -300,6 +300,7 @@ index 7a353a0..e95e18c 100644
 +    AotStatus runProgram(const uint8_t *code, uint32_t codeSize, uint64_t generation, bool tracked, uint64_t budgetEnd,
 +                         bool record);
 +    std::string entryState() const;
++    void entryState(std::string &out) const;
      DecodedInstructionPair decodeInstructionPair(const uint8_t *vuCode, uint32_t pc) const;
      DecodedInstructionPair getDecodedInstructionPairForPc(const uint8_t *vuCode, uint32_t codeSize, PS2Memory *memory, uint32_t pc);
      void rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t codeSize, const PS2Memory *memory, uint64_t generation);
@@ -327,7 +328,7 @@ index 7a353a0..e95e18c 100644
      void queueFsset(uint16_t immediate);
      void queueClip(uint32_t clip);
      void queueFcset(uint32_t clip);
-@@ -315,7 +277,6 @@ private:
+@@ -315,7 +278,6 @@ private:
      int32_t readBranchVi(uint8_t reg) const;
      void recordViWriteForBranch(uint8_t reg, int32_t oldValue);
      void reportReservedInstruction(bool upper, uint32_t instruction);
@@ -506,7 +507,7 @@ index 0000000..7780955
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
 new file mode 100644
-index 0000000..978162a
+index 0000000..e4fa5e3
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
 @@ -0,0 +1,188 @@
@@ -674,7 +675,7 @@ index 0000000..978162a
 +}
 +} // namespace ps2x::vu::aot
 +
-+inline void VuAot::applyFlags(VU1State &state, const Flag &flag, uint32_t writes)
++PS2_VU_INLINE void VuAot::applyFlags(VU1State &state, const Flag &flag, uint32_t writes)
 +{
 +    using EntryState = ps2x::vu::EntryState;
 +    if (writes & EntryState::kFlagMac)
@@ -690,7 +691,7 @@ index 0000000..978162a
 +        state.clip = flag.clip;
 +}
 +
-+inline void VuAot::applyQ(VU1State &state, const Pending &pending)
++PS2_VU_INLINE void VuAot::applyQ(VU1State &state, const Pending &pending)
 +{
 +    state.q = pending.q;
 +    const uint32_t di = pending.qStatus & 0x30u;
@@ -722,10 +723,10 @@ index 0000000..de9c1f4
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_isa.h b/ps2xRuntime/include/runtime/ps2_vu_isa.h
 new file mode 100644
-index 0000000..4e1f6b5
+index 0000000..c02db0c
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_isa.h
-@@ -0,0 +1,976 @@
+@@ -0,0 +1,983 @@
 +// VU0/VU1 micro instruction decoding shared by the VU core (ps2xRuntime/src/lib/vu) and the offline VU
 +// recompiler (ps2xVu). One pair is a lower and an upper word; the decode gives what the scheduler needs: the
 +// VF/VI/ACC registers and XYZW lanes read and written, the pipeline, the latencies and the pair-level rules
@@ -1578,6 +1579,14 @@ index 0000000..4e1f6b5
 +    std::string encode() const
 +    {
 +        std::string out;
++        encode(out);
++        return out;
++    }
++
++    // Into out (cleared first), keeping its capacity: the core encodes the state at every program entry.
++    void encode(std::string &out) const
++    {
++        out.clear();
 +        const auto put = [&](std::initializer_list<int> bytes) {
 +            for (const int value : bytes)
 +                out.push_back(static_cast<char>(static_cast<uint8_t>(value)));
@@ -1610,7 +1619,6 @@ index 0000000..4e1f6b5
 +            put({11});
 +        if (haltAfterDelaySlot)
 +            put({12, haltD ? 1 : 0, haltT ? 1 : 0});
-+        return out;
 +    }
 +
 +    bool decode(const uint8_t *bytes, size_t size)
@@ -1704,10 +1712,10 @@ index 0000000..4e1f6b5
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_ops.h b/ps2xRuntime/include/runtime/ps2_vu_ops.h
 new file mode 100644
-index 0000000..d5bcab8
+index 0000000..43191d2
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_ops.h
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,543 @@
 +// VU0/VU1 instruction arithmetic shared by the VU core (ps2xRuntime/src/lib/vu) and the programs the offline VU
 +// recompiler (ps2xVu) generates: one definition of every value and flag an instruction produces, so the two
 +// schedulers cannot disagree on results. Everything here is pure: operands in, results out, no core state.
@@ -1968,11 +1976,19 @@ index 0000000..d5bcab8
 +            _mm_and_si128(_mm_cmpgt_epi32(ep, _mm_setzero_si128()), _mm_cmplt_epi32(ep, top)),
 +            _mm_and_si128(_mm_and_si128(_mm_cmpgt_epi32(er, one), _mm_cmplt_epi32(er, top)),
 +                          _mm_cmpgt_epi32(er, _mm_sub_epi32(ep, _mm_set1_epi32(23)))));
-+        if ((~static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(good))) & components) != 0u)
++        // A zero factor makes the product an exact zero (the host's, sign included) and acc +- 0 exact too: the
++        // host result is the exact one. Normalized operands keep acc in range, so only Z can be set; the product
++        // reaches the zero sticky flag and, as -0, the sign one.
++        const __m128 zeroFactor = _mm_or_ps(_mm_cmpeq_ps(vs, _mm_setzero_ps()), _mm_cmpeq_ps(b, _mm_setzero_ps()));
++        const uint32_t zeroProduct = static_cast<uint32_t>(_mm_movemask_ps(zeroFactor)) & components;
++        if ((~(static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(good))) | zeroProduct) & components) != 0u)
 +            return detail::fmacExact<Op>(vs, b, acc, value, components, flags);
 +        flags = {};
++        if (zeroProduct != 0u)
++            flags.zero = static_cast<uint32_t>(_mm_movemask_ps(_mm_cmpeq_ps(value, _mm_setzero_ps()))) & zeroProduct;
 +        flags.sign = static_cast<uint32_t>(_mm_movemask_ps(value)) & components;
-+        flags.sticky = (static_cast<uint32_t>(_mm_movemask_ps(product)) & components) ? 2u : 0u;
++        flags.sticky = (zeroProduct ? 1u : 0u) |
++                       ((static_cast<uint32_t>(_mm_movemask_ps(product)) & components) ? 2u : 0u);
 +        return value;
 +    }
 +}
@@ -2694,7 +2710,7 @@ index 94c149b..8e566d4 100644
      in.pod(gs.m_ctx); in.pod(gs.m_prim); in.pod(gs.m_primRegister); in.pod(gs.m_prmodeRegister);
      for (uint8_t *field : {&gs.m_curR, &gs.m_curG, &gs.m_curB, &gs.m_curA, &gs.m_curFog, &gs.m_fogR, &gs.m_fogG, &gs.m_fogB})
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..8458207 100644
+index 8c19c37..9e893ec 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,10 +1,16 @@
@@ -2868,7 +2884,8 @@ index 8c19c37..8458207 100644
 -    const long double i = operand(m_state.i);
 -
 -    if (op < 0x3Cu)
--    {
++    if (m_fast)
+     {
 -        if (op <= 0x03u)
 -            result = vs(component) + vt(op & 3u);
 -        else if (op <= 0x07u)
@@ -2880,7 +2897,10 @@ index 8c19c37..8458207 100644
 -        else if (op >= 0x18u && op <= 0x1Bu)
 -            result = vs(component) * vt(op & 3u);
 -        else
--        {
++        if (m_fastFlagCount == kFastFlagEntries)
++            fastCommit(m_cycle);
++        if (m_fastFlagCount == kFastFlagEntries)
+         {
 -            switch (op)
 -            {
 -            case 0x1Cu:
@@ -2940,9 +2960,13 @@ index 8c19c37..8458207 100644
 -            default:
 -                return false;
 -            }
--        }
++            reportReservedInstruction(true, 0xFFFFFFFFu);
++            return;
+         }
 -        return true;
--    }
++        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
++        return;
+     }
 -
 -    if (special <= 0x03u)
 -        result = vs(component) + vt(special & 3u);
@@ -2955,7 +2979,7 @@ index 8c19c37..8458207 100644
 -    else if (special >= 0x18u && special <= 0x1Bu)
 -        result = vs(component) * vt(special & 3u);
 -    else
-+    if (m_fast)
++    for (FlagPipelineEntry &candidate : m_flagPipeline)
      {
 -        switch (special)
 -        {
@@ -3005,9 +3029,7 @@ index 8c19c37..8458207 100644
 -            result = acc(component) - vs(component) * vt(component);
 -            break;
 -        case 0x2Eu:
-+        if (m_fastFlagCount == kFastFlagEntries)
-+            fastCommit(m_cycle);
-+        if (m_fastFlagCount == kFastFlagEntries)
++        if (!candidate.valid)
          {
 -            static constexpr uint8_t left[4] = {1u, 2u, 0u, 3u};
 -            static constexpr uint8_t right[4] = {2u, 0u, 1u, 3u};
@@ -3018,15 +3040,14 @@ index 8c19c37..8458207 100644
 -        }
 -        default:
 -            return false;
-+            reportReservedInstruction(true, 0xFFFFFFFFu);
++            candidate = entry;
 +            return;
          }
-+        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
-+        return;
      }
 -    return true;
--}
--
++    reportReservedInstruction(true, 0xFFFFFFFFu);
+ }
+ 
 -uint8_t VU1Interpreter::normalizeFmacExactResult(float &value,
 -                                                  long double exactResult) const
 -{
@@ -3076,8 +3097,7 @@ index 8c19c37..8458207 100644
 -    const uint8_t fs = FS(upper);
 -    const uint8_t ft = FT(upper);
 -    for (uint32_t component = 0; component < 4u; ++component)
-+    for (FlagPipelineEntry &candidate : m_flagPipeline)
-     {
+-    {
 -        if ((dest & laneForComponent(component)) == 0u)
 -            continue;
 -        static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
@@ -3102,12 +3122,9 @@ index 8c19c37..8458207 100644
 -            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
 -        }
 -        else
-+        if (!candidate.valid)
-         {
+-        {
 -            right = normalizeOperand(m_state.vf[ft][component]);
-+            candidate = entry;
-+            return;
-         }
+-        }
 -
 -        float product = left * right;
 -        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
@@ -3116,11 +3133,10 @@ index 8c19c37..8458207 100644
 -        // as current flags, while every product condition accumulates into the
 -        // corresponding sticky flag.
 -        extraSticky |= productFlags & 0xFu;
-     }
+-    }
 -    return extraSticky;
-+    reportReservedInstruction(true, 0xFFFFFFFFu);
- }
- 
+-}
+-
 -void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
 -                                     uint32_t extraSticky)
 +namespace
@@ -3978,7 +3994,7 @@ index 8c19c37..8458207 100644
          m_state.ebit = false;
          m_state.haltAfterDelaySlot = false;
          m_pendingHaltD = false;
-@@ -1868,3 +1039,493 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1868,3 +1039,504 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
      if (useVuRounding && previousRoundingMode != -1)
          std::fesetround(previousRoundingMode);
  }
@@ -4259,6 +4275,7 @@ index 8c19c37..8458207 100644
 +    }
 +
 +    constexpr uint32_t kMaxRegionPairs = 0x4000u / 8u;
++    constexpr size_t kMaxRecordedStates = 8u; // entry states recorded per PC without a translation
 +}
 +
 +void VU1Interpreter::registerProgram(const VuAotProgram &program)
@@ -4307,12 +4324,15 @@ index 8c19c37..8458207 100644
 +                slot->candidates.push_back({&program, &entry});
 +        }
 +    }
-+    if (slot->candidates.empty() && (!record || !recordProgramMiss))
++    // A PC with nothing compiled records a few entry states, then stops measuring: a loop the core runs in
++    // ever-changing states would otherwise pay for the measurement at every taken branch.
++    if (slot->candidates.empty() && (!record || !recordProgramMiss || slot->recorded.size() >= kMaxRecordedStates))
 +        return AotStatus::Missing;
 +
 +    // The work already due is visible to nothing until the next pair: commit it, so equal states compare equal.
 +    fastCommit(m_cycle);
-+    const std::string state = entryState();
++    thread_local std::string state;
++    entryState(state);
 +    for (const ProgramCandidate &candidate : slot->candidates)
 +    {
 +        if (candidate.entry->stateSize != state.size() ||
@@ -4332,6 +4352,13 @@ index 8c19c37..8458207 100644
 +}
 +
 +std::string VU1Interpreter::entryState() const
++{
++    std::string out;
++    entryState(out);
++    return out;
++}
++
++void VU1Interpreter::entryState(std::string &out) const
 +{
 +    ps2x::vu::EntryState entry;
 +    const auto remaining = [this](uint64_t ready) {
@@ -4374,7 +4401,7 @@ index 8c19c37..8458207 100644
 +    entry.haltAfterDelaySlot = m_state.haltAfterDelaySlot;
 +    entry.haltD = m_state.haltAfterDelaySlot && m_pendingHaltD;
 +    entry.haltT = m_state.haltAfterDelaySlot && m_pendingHaltT;
-+    return entry.encode();
++    entry.encode(out);
 +}
 +
 +void VuAot::registerProgram(const VuAotProgram &program)
