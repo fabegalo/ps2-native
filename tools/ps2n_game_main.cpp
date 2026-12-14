@@ -25,6 +25,7 @@
 #include "ps2native/sha256.hpp"
 #include "ps2native/xff.hpp"
 #include "ps2n_vu_programs.h"
+#include "ps2n_vu_bench.h"
 
 #include <algorithm>
 #include <atomic>
@@ -492,6 +493,11 @@ int run_game(int argc, char** argv) {
             runtime.vu0().setAotEnabled(false);
             runtime.vu1().setAotEnabled(false);
         }
+        // Optional VU measurements on real programs (tools/ps2n_vu_bench.cpp).
+        if (const char* bench = std::getenv("PS2N_VU_BENCH"); bench && *bench)
+            return ps2n_vu_bench(path(bench));
+        if (const char* capture = std::getenv("PS2N_VU_CAPTURE"); capture && *capture)
+            ps2n_vu_capture_start(path(capture));
         PS2HostDevices devices{&audio};
         if (sourceFirmware) {
             const auto& nvm = sourceFirmware->nvm;

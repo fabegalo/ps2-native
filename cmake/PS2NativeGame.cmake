@@ -182,7 +182,8 @@ function(ps2n_add_game id generated)
     file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
     # The generated EE sources enter through their unity groups (ps2x_group_ee_aot_sources below).
     add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
-        "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp")
+        "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp"
+        "${PROJECT_SOURCE_DIR}/tools/ps2n_vu_bench.cpp")
     target_include_directories(ps2n-game-${id} PRIVATE "${generated}")
     # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
     target_precompile_headers(ps2n-game-${id} PRIVATE <stdexcept> [["ps2_runtime_macros.h"]] [["ps2_runtime.h"]]
