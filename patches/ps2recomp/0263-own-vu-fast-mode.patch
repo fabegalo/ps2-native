@@ -516,10 +516,10 @@ index 0000000..fbfbf65
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
 new file mode 100644
-index 0000000..11c4d1f
+index 0000000..c7d963e
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,280 @@
 +// The kernels of compiled VU programs (runtime/ps2_vu_aot.h) on registers held in host registers: generated code
 +// includes this header, keeps every VF register and ACC a block uses in an __m128 and every VI in an int32_t, and
 +// each common instruction becomes a few SIMD instructions with its DEST mask, source form and flag writes known
@@ -699,6 +699,14 @@ index 0000000..11c4d1f
 +        status = (zero != 0u ? 1u : 0u) | (sign != 0u ? 2u : 0u);
 +        return merge(old, value, components);
 +    }
++}
++
++// DIV, SQRT and RSQRT into the pending Q, inline: the host divide overlaps the code that follows it, whose
++// result the program reads only after the FDIV latency.
++PS2_VU_INLINE void fdiv(VuAot::Pending &pending, FdivResult r)
++{
++    pending.q = result(r.value);
++    pending.qStatus = r.statusDi & 0x30u;
 +}
 +
 +// VuAot::applyFlags and applyQ on MAC, status and clip held in host registers.
@@ -1828,10 +1836,10 @@ index 0000000..db13dcf
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_ops.h b/ps2xRuntime/include/runtime/ps2_vu_ops.h
 new file mode 100644
-index 0000000..3766a12
+index 0000000..ef8f8c3
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_ops.h
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,587 @@
 +// VU0/VU1 instruction arithmetic shared by the VU core (ps2xRuntime/src/lib/vu) and the programs the offline VU
 +// recompiler (ps2xVu) generates: one definition of every value and flag an instruction produces, so the two
 +// schedulers cannot disagree on results. Everything here is pure: operands in, results out, no core state.
@@ -2106,6 +2114,16 @@ index 0000000..3766a12
 +        const __m128i resultLarge = _mm_cmpgt_epi32(
 +            rm, _mm_sub_epi32(_mm_and_si128(pm, _mm_set1_epi32(0x7F800000)), _mm_set1_epi32(0x0B000001)));
 +        const __m128i good = _mm_and_si128(_mm_and_si128(productInRange, resultInRange), resultLarge);
++        const uint32_t goodLanes = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(good))) & components;
++        sign = static_cast<uint32_t>(_mm_movemask_ps(value)) & components;
++        const uint32_t productSign = (static_cast<uint32_t>(_mm_movemask_ps(product)) & components) ? 2u : 0u;
++        if (goodLanes == components) [[likely]]
++        {
++            // A product in range is not zero: no lane has a zero factor, Z stays clear.
++            zero = 0u;
++            sticky = productSign;
++            return true;
++        }
 +        // A zero factor makes the product an exact zero (the host's, sign included) and acc +- 0 exact too: the
 +        // host result is the exact one. Normalized operands keep acc in range, so only Z can be set; the product
 +        // reaches the zero sticky flag and, as -0, the sign one.
@@ -2117,13 +2135,12 @@ index 0000000..3766a12
 +                                        _mm_cmpeq_ps(product, _mm_setzero_ps()))),
 +            _mm_cmplt_epi32(rm, _mm_set1_epi32(0x7F800000)));
 +        const uint32_t zeroProduct = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(zeroFactor))) & components;
-+        if ((~(static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(good))) | zeroProduct) & components) != 0u)
++        if ((~(goodLanes | zeroProduct) & components) != 0u)
 +            return false;
 +        zero = zeroProduct != 0u
 +                   ? static_cast<uint32_t>(_mm_movemask_ps(_mm_cmpeq_ps(value, _mm_setzero_ps()))) & zeroProduct
 +                   : 0u;
-+        sign = static_cast<uint32_t>(_mm_movemask_ps(value)) & components;
-+        sticky = (zeroProduct ? 1u : 0u) | ((static_cast<uint32_t>(_mm_movemask_ps(product)) & components) ? 2u : 0u);
++        sticky = (zeroProduct ? 1u : 0u) | productSign;
 +        return true;
 +    }
 +}
@@ -2894,6 +2911,79 @@ index 94c149b..4954694 100644
      std::lock_guard lock(gs.m_stateMutex);
      in.pod(gs.m_ctx); in.pod(gs.m_prim); in.pod(gs.m_primRegister); in.pod(gs.m_prmodeRegister);
      for (uint8_t *field : {&gs.m_curR, &gs.m_curG, &gs.m_curB, &gs.m_curA, &gs.m_curFog, &gs.m_fogR, &gs.m_fogG, &gs.m_fogB})
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+index 11659db..d655e88 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer.cpp
++++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
+@@ -49,8 +49,44 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
+         state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
+         return;
+     }
++    // After a command: its interrupt; true when VIS now holds the rest of the stream.
++    const auto finished = [&](uint32_t command) {
++        regs.num = 0u;
++        if ((command & 0x80000000u) && !(regs.err & 1u))
++        {
++            regs.stat |= 1u << 11u; // INT, after the complete command payload.
++            if (((command >> 24u) & 0x7Fu) != 0x07u) regs.stat |= 1u << 9u; // MARK does not set VIS.
++            ps2vif1worker::runOnEe([this, channel] {
++                raiseIntcStatus(4u + channel);
++                transferState()->vifInterrupts |= 1u << channel;
++            });
++            if (regs.stat & (1u << 9u))
++            {
++                state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
++                return true;
++            }
++        }
++        return false;
++    };
+     while (sizeBytes || !pending.empty())
+     {
++        // A whole command in the stream runs from there; only one split across transfers is gathered in pending.
++        if (pending.empty() && sizeBytes >= 4u)
++        {
++            uint32_t command = 0;
++            std::memcpy(&command, data, 4u);
++            const uint32_t whole = vifCommandBytes(command, channel ? vif1_regs.cycle : vif0_regs.cycle);
++            if (whole <= sizeBytes)
++            {
++                const uint8_t *const start = data;
++                data += whole;
++                sizeBytes -= whole;
++                if (channel) executeVIF1Data(start, whole);
++                else executeVIF0Data(start, whole);
++                if (finished(command)) return;
++                continue;
++            }
++        }
+         uint32_t required = 4u;
+         if (pending.size() >= 4u)
+         {
+@@ -74,22 +110,8 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
+         std::memcpy(&command, pending.data(), sizeof command);
+         if (channel) executeVIF1Data(pending.data(), required);
+         else executeVIF0Data(pending.data(), required);
+-        regs.num = 0u;
+         pending.clear();
+-        if ((command & 0x80000000u) && !(regs.err & 1u))
+-        {
+-            regs.stat |= 1u << 11u; // INT, after the complete command payload.
+-            if (((command >> 24u) & 0x7Fu) != 0x07u) regs.stat |= 1u << 9u; // MARK does not set VIS.
+-            ps2vif1worker::runOnEe([this, channel] {
+-                raiseIntcStatus(4u + channel);
+-                transferState()->vifInterrupts |= 1u << channel;
+-            });
+-            if (regs.stat & (1u << 9u))
+-            {
+-                state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
+-                return;
+-            }
+-        }
++        if (finished(command)) return;
+     }
+ }
+ 
 diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
 index 9d81ffa..332dcb0 100644
 --- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
@@ -11876,7 +11966,7 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..c7c3a97
+index 0000000..3997b08
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
 @@ -0,0 +1,1314 @@
@@ -12594,9 +12684,9 @@ index 0000000..c7c3a97
 +        setVi(viT, std::format("vi_{} - 1", viT));
 +        storeData(plainAddress(viT), std::format("vf_{}", vfS));
 +        return true;
-+    case 0x38: queueQ(std::format("VuAot::div(pd, K::lane<{}>(vf_{}), K::lane<{}>(vf_{}))", fsf, vfS, ftf, vfT), 7u); return true;
-+    case 0x39: queueQ(std::format("VuAot::sqrt(pd, K::lane<{}>(vf_{}))", ftf, vfT), 7u); return true;
-+    case 0x3A: queueQ(std::format("VuAot::rsqrt(pd, K::lane<{}>(vf_{}), K::lane<{}>(vf_{}))", fsf, vfS, ftf, vfT), 13u); return true;
++    case 0x38: queueQ(std::format("K::fdiv(pd, ps2x::vu::div(K::lane<{}>(vf_{}), K::lane<{}>(vf_{})))", fsf, vfS, ftf, vfT), 7u); return true;
++    case 0x39: queueQ(std::format("K::fdiv(pd, ps2x::vu::sqrt(K::lane<{}>(vf_{})))", ftf, vfT), 7u); return true;
++    case 0x3A: queueQ(std::format("K::fdiv(pd, ps2x::vu::rsqrt(K::lane<{}>(vf_{}), K::lane<{}>(vf_{})))", fsf, vfS, ftf, vfT), 13u); return true;
 +    case 0x3B: return true; // WAITQ
 +    case 0x3C: // MTIR
 +        setVi(viT, std::format("VuAot::bits(K::lane<{}>(vf_{})) & 0xFFFFu", fsf, vfS));
