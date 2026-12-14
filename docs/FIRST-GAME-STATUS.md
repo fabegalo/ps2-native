@@ -1279,7 +1279,7 @@ Fontes independentes: [EE Core](https://docs.alexrp.com/mips/ee.pdf),
 [resultados medidos de FPU](https://github.com/unknownbrackets/ps2autotests/blob/master/tests/cpu/ee_fpu/muldiv.expected).
 Nenhum código GPL, firmware, módulo ou código traduzido comercial foi integrado.
 
-### Continuação DMA/MFIFO e BC0 com Ponytail full — 07/11/2026
+### Continuação DMA/MFIFO e BC0 — 07/11/2026
 
 O pedido continua sendo fazer o SLUS-20624 rodar. Esta alteração implementa
 fromSPR normal e MFIFO no núcleo compartilhado; **ainda não entrega o jogo
@@ -1367,11 +1367,9 @@ validação de GPU comercial ou boot original certificado. CI não executada,
 sem push/PR/Release e sem publicar conteúdo proprietário. Todos os ensaios
 iniciados nesta tarefa foram limitados a 120 segundos host e encerrados.
 
-### Simpsons com Ponytail full — 07/11/2026 (anterior)
+### Simpsons — 07/11/2026 (anterior)
 
-Pedido atual do mantenedor: fazer o Simpsons rodar usando Ponytail. Skill
-instalada de `DietrichGebert/ponytail`, aplicada em modo `full`. Mesmos
-hashes ISO/ELF SLUS-20624 acima, sem trocar mídia ou tradução. Firmware
+Pedido atual do mantenedor: fazer o Simpsons rodar. Mesmos hashes ISO/ELF SLUS-20624 acima, sem trocar mídia ou tradução. Firmware
 SCPH-70004:GH-032-11 v2.00 PAL, ROM0/ROM1/NVM pareados. Conteúdo original
 permaneceu somente leitura; artefatos comerciais ficaram ignorados em `out/`.
 

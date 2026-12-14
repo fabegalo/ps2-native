@@ -149,7 +149,7 @@
 
 ## Estudo de aceleração e referências RECOMP — 07/11/2026
 
-- Estudo local e pesquisa de projetos/skills concluídos com Ponytail `full`:
+- Estudo local e pesquisa de projetos/skills concluídos:
   [diagnóstico, reaproveitamento e plano](docs/REFERENCE-AUDIT.md#estudo-para-acelerar-desenvolvimento-compatibilidade-e-execução--07112026).
 - Os JSONs existentes das entradas observadas confirmam cinco pares favoráveis:
   1,5625226 → 1,5051987 s / 30 milhões, AOT 97,2480% → 99,4917%; validação
@@ -233,7 +233,7 @@
 
 ## Simpsons: fronteira FPU superada, ainda sem vídeo — 07/11/2026 (anterior)
 
-- Ponytail instalado e aplicado em modo `full`. `d05476c`, `c57d517` e
+- `d05476c`, `c57d517` e
   `63740c2` ampliam provas de domínios FPU, implementam acumulação escalar
   certificada, preservam checkpoints entre tags GIF e expõem FIFO vazio
   no modelo de ingestão síncrona. Não estabelecem timing físico do FIFO.

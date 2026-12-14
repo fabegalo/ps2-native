@@ -95,8 +95,7 @@ Estudo do checkout em `main`, HEAD `9b1a20f`, com alterações concorrentes já
 presentes em CPU/VU/GS/checkpoint e relatórios. Essas alterações foram preservadas.
 Foram examinados os fluxos de geração, execução, memória, IOP, checkpoint,
 preparação e sessão experimental, os relatórios atuais e referências externas.
-Não foi uma auditoria linha a linha de todo o núcleo. Ponytail `full` aplicado
-a partir da skill local; skills externas abaixo foram estudadas, sem instalação.
+Não foi uma auditoria linha a linha de todo o núcleo.
 Nenhum jogo, sessão gráfica, instalação ou benchmark novo foi iniciado.
 
 ### O que os números locais estabelecem
@@ -192,15 +191,7 @@ dependências, adaptar ao estado comum, executar resultado independente e compar
 com o caminho anterior. Só integrar se reduzir trabalho ou custo total. Este estudo
 não incorporou código externo nem alterou a licença do repositório.
 
-### Skills: usar poucas e no ponto certo
-
-A skill Ponytail local está disponível e cobre o fluxo necessário. Foram lidas
-também as skills upstream [ponytail-audit](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-audit/SKILL.md)
-e [ponytail-gain](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail-gain/SKILL.md).
-A primeira orienta mapear fluxos e priorizar problemas com caso concreto; a segunda
-exibe números de um benchmark externo, sem medir este projeto. Instalar ambas não
-produz FPS nem validação adicional por si só. `ponytail-review` é candidata para
-revisão de incrementos; seu conteúdo não foi auditado nesta etapa.
+### Avaliação de ferramenta externa
 
 Foi examinada [console-anywhere](https://github.com/Jakeschincariol/console-skill/blob/main/console-anywhere/SKILL.md):
 serve para toolchain, planos e empacotamento de `ps2EntryRunner`/PS2Recomp. Não
