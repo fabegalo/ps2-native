@@ -9,6 +9,9 @@
 // same state, code and data, PS2N_VU_BENCH_REPEAT times each (default 5); prints the time per pair both ways,
 // the heaviest programs, and any record whose results (registers, flags, Q/P/I/R, cycles, data) differ between
 // the compiled programs, the core's fast mode and its cycle-stepped reference.
+//
+// PS2N_VU_INTERP_LOG=1: counts the pairs the core interprets in fast mode, by unit, starting PC and the reason
+// the core runs them (a lookup miss, compiled code leaving to the core, ...); the largest are printed at exit.
 #include "ps2n_vu_bench.h"
 
 #include "runtime/ps2_vu1.h"
@@ -22,6 +25,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -203,11 +207,16 @@ int ps2n_vu_bench(const std::filesystem::path &file)
                 std::fprintf(stderr, "[vu-bench] record %zu (vu%u pc %04x): compiled and core differ in %s\n", index,
                              r.header.unit, r.header.startPc, what);
         }
-        else if (const char *what = difference(replay(r, false, gs, false), core))
+        else if (const Outcome reference = replay(r, false, gs, false); const char *what = difference(reference, core))
         {
             if (mismatches++ < 10)
-                std::fprintf(stderr, "[vu-bench] record %zu (vu%u pc %04x): fast core and reference differ in %s\n",
-                             index, r.header.unit, r.header.startPc, what);
+                std::fprintf(stderr,
+                             "[vu-bench] record %zu (vu%u pc %04x): fast core and reference differ in %s"
+                             " (cycles %llu/%llu, pc %04x/%04x, max cycles %u)\n",
+                             index, r.header.unit, r.header.startPc, what,
+                             static_cast<unsigned long long>(core.state.cycles),
+                             static_cast<unsigned long long>(reference.state.cycles), core.state.pc,
+                             reference.state.pc, r.header.maxCycles);
         }
         const uint64_t pairs = core.interpreted + core.slice;
         Program &p = programs[{r.header.unit, r.header.startPc}];
@@ -241,4 +250,61 @@ int ps2n_vu_bench(const std::filesystem::path &file)
                      p.pairs ? p.aot * 1e9 / p.pairs : 0.0, p.pairs ? p.core * 1e9 / p.pairs : 0.0);
     }
     return mismatches ? 1 : 0;
+}
+
+namespace
+{
+struct InterpretedLog
+{
+    std::mutex mutex;
+    bool started = false;
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::pair<uint64_t, uint64_t>> stretches; // pairs, count
+
+    void print()
+    {
+        const std::lock_guard lock(mutex);
+        if (!started)
+            return;
+        std::vector<std::pair<std::tuple<uint32_t, uint32_t, uint32_t>, std::pair<uint64_t, uint64_t>>> sorted(
+            stretches.begin(), stretches.end());
+        std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.second.first > b.second.first; });
+        static const char *const reasons[] = {"missing", "ended", "exited", "budget", "unsupported"};
+        uint64_t total = 0;
+        for (const auto &entry : sorted)
+            total += entry.second.first;
+        std::fprintf(stderr, "[vu-interp] %llu pairs interpreted in %zu places\n", static_cast<unsigned long long>(total),
+                     sorted.size());
+        for (size_t index = 0; index < sorted.size() && index < 20u; ++index)
+        {
+            const auto &[key, value] = sorted[index];
+            const uint32_t reason = std::get<2>(key);
+            std::fprintf(stderr, "[vu-interp]   vu%u pc=%04x %s%s: %llu pairs in %llu stretches\n", std::get<0>(key),
+                         std::get<1>(key), (reason & 15u) < 5u ? reasons[reason & 15u] : "no lookup", (reason & 0x10u) ? " (region not walkable)" : "",
+                         static_cast<unsigned long long>(value.first), static_cast<unsigned long long>(value.second));
+        }
+    }
+};
+
+InterpretedLog &interpretedLog()
+{
+    static InterpretedLog log;
+    return log;
+}
+} // namespace
+
+void ps2n_vu_interp_log_print()
+{
+    interpretedLog().print();
+}
+
+void ps2n_vu_interp_log_start()
+{
+    interpretedLog().started = true;
+    setVuInterpretedRun([](ps2x::vu::Unit unit, uint32_t pc, uint32_t reason, uint64_t pairs) {
+        InterpretedLog &log = interpretedLog();
+        const std::lock_guard lock(log.mutex);
+        auto &entry = log.stretches[{unit == ps2x::vu::Unit::VU1 ? 1u : 0u, pc, reason}];
+        entry.first += pairs;
+        ++entry.second;
+    });
 }

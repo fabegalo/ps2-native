@@ -3661,7 +3661,7 @@
       },
       {
         "file": "patches/ps2recomp/0263-own-vu-fast-mode.patch",
-        "sha256": "b3d7a713eeb73381f297ac16af00961ffc7bd080f0dd5910bbbd38c2c1516f3c",
+        "sha256": "c8371e875fb0673ddf928cc16a0eaed10dc0a2871e3940a91f92340b2df32859",
         "base_files": {
           "ps2xRuntime/CMakeLists.txt": "3ea633931bf128c41da2287e33473ae3117bc30a00b83547aeffc3d541d7e72e",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "",
@@ -3706,20 +3706,20 @@
         "files": {
           "ps2xRuntime/CMakeLists.txt": "31316d0894effb49d274bdf2ab64833f80693a5cd88dfb8c70b70ec2e9168b4b",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "2c8bec5cc9e30fbf36f4716a6ca091af96a0326113b2855ef7bf0d09be1c9c39",
-          "ps2xRuntime/include/runtime/ps2_vu1.h": "ebe4c6cc8a755bfd25632acee6cd078435c6a2883652b5141bf7c7c191767b2c",
-          "ps2xRuntime/include/runtime/ps2_vu_aot.h": "7e96eb38a009e489996a5632cf6cd9216137197f4a6468a4f8ad2014f51673de",
+          "ps2xRuntime/include/runtime/ps2_vu1.h": "de3097561151cb9745e46b950065a051bb1fae368d4263706541031b8d2130ac",
+          "ps2xRuntime/include/runtime/ps2_vu_aot.h": "d5da08667106293dedca82e6322e709aa5e74c40d86693b970af4321bc6b5824",
           "ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h": "e14d8b78162ab7fe8ad9f805c975a28fe02dc540b375ab52aace4068b0c8c79e",
-          "ps2xRuntime/include/runtime/ps2_vu_capture.h": "8d80812f1e3c617c37613145181fea177949c88d395524effb89f2ae2fc7a981",
-          "ps2xRuntime/include/runtime/ps2_vu_isa.h": "2fa28bf0a531bef978bb61ef9e98ba51c44f01526b0c51ce251a08dca74810d9",
+          "ps2xRuntime/include/runtime/ps2_vu_capture.h": "7e94a253b43ab87e80752e14fbc8f934e2fc0c112eb2b17c533fa434f027ea45",
+          "ps2xRuntime/include/runtime/ps2_vu_isa.h": "67d9bbf3da02b275d7c3b51f774baa6835ad7bf61105879900ffa5fedbe5b2d3",
           "ps2xRuntime/include/runtime/ps2_vu_ops.h": "b8bfc4165023604a1e089d331c0890f4bff10c34d9df38044e47f776fda5ea26",
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "4b2bc4d3617b99aa12c5183f10c27f0d500a8ef704e0247d83f93b17e6473056",
           "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "b9d0abb3ff511d367ba484bcf6e3e2a8b0705280068e8770caa399b787d94724",
           "ps2xRuntime/src/lib/ps2_memory.cpp": "c99d0ff2c39274ae4f8365da4365902067a23ab6cdf18586d31c07112df91a05",
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "c27e4db506baf9274755a47a25d5ffa5953b79565401c898a4e82bf38b5ccd5d",
-          "ps2xRuntime/src/lib/ps2_savestate.cpp": "36d7354d4f5b04c5822eea15f58d9e96de8ffcfcb83ce4d427748c3ac01c798c",
-          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "043586a49b2d181fdc3c60551252370cd834a442e66654178a96858668dbe4b3",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "e6fc5fae950db621eca1108ed2ebb30d9e2bc33b1faab6d3a422d12980c158af",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "2ef79a6e656dce8119fb85e5e677346b86b1ffa7c746d22abdbfb06e5bec83f0",
           "ps2xRuntime/src/lib/vu/ps2_vu1_detail.h": "4339bc0b4e04e3884344c31bf76e579d544fb5e59749de2938e96db0e9e69b02",
-          "ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl": "f0dc5364904555e80c635bf9149c9c258846ed43a6091aa0e6c6cae372867763",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl": "1110f3114c232a5433d362d09c718eb041ca68ec6475fc7661c70ce2a89bc670",
           "ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp": "597201530e41740e262618ed03516fde6d0530f215c6eda2e0e833e90fa2a38f",
           "ps2xRuntime/src/lib/vu/ps2_vu1_upper.cpp": "6c8a4ef2b1d05f61ef4bd188d43149ac064e31ee17f57dedb0da311c469e3685",
           "ps2xRuntime/src/lib/vu/ps2_vu_aot.cpp": "ec721569721b856ff864af0cb1507830e6e4e153ab0d045d1622c1278ad01845",
@@ -3742,7 +3742,7 @@
           "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "",
           "ps2xVu/CMakeLists.txt": "e35f22318f99ebbc9d45d1b0f510e5cb6d704e353579f64a9c71173af62fe383",
           "ps2xVu/include/ps2xVu/vu_recompiler.h": "88dd53df246bd0f802a1811700cbcdc98508d63e77fd61e90a9d9c40f75ca240",
-          "ps2xVu/src/vu_recompiler.cpp": "cf7c341f0aebf9a522a47bd08c256da9b6f6a582fe9016736a4bc2f1218e67f4"
+          "ps2xVu/src/vu_recompiler.cpp": "7fbab0ccb7f991316567171e027b716299a709e0ef8f90474c7cb50a932834c9"
         },
         "hash_format": "utf8-lf"
       }

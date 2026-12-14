@@ -498,6 +498,8 @@ int run_game(int argc, char** argv) {
             return ps2n_vu_bench(path(bench));
         if (const char* capture = std::getenv("PS2N_VU_CAPTURE"); capture && *capture)
             ps2n_vu_capture_start(path(capture));
+        if (const char* interp = std::getenv("PS2N_VU_INTERP_LOG"); interp && *interp == '1')
+            ps2n_vu_interp_log_start();
         PS2HostDevices devices{&audio};
         if (sourceFirmware) {
             const auto& nvm = sourceFirmware->nvm;
@@ -671,6 +673,7 @@ int run_game(int argc, char** argv) {
                 std::cerr << "[vu-aot] " << (vu == &runtime.vu0() ? "vu0" : "vu1") << " programs=" << vu->aotPrograms
                           << " compiled pairs=" << vu->aotPairs << " interpreted pairs=" << vu->interpretedPairs
                           << " slice-end pairs=" << vu->budgetPairs << '\n';
+            ps2n_vu_interp_log_print();
             break;
         } catch (const ps2native::host::ConsoleResetRequest&) {
             if (!console) throw;

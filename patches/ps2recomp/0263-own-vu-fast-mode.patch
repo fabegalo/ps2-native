@@ -68,7 +68,7 @@ index 0000000..932f262
 +
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
-index 7a353a0..1d5703c 100644
+index 7a353a0..b6cba5e 100644
 --- a/ps2xRuntime/include/runtime/ps2_vu1.h
 +++ b/ps2xRuntime/include/runtime/ps2_vu1.h
 @@ -3,64 +3,41 @@
@@ -226,7 +226,14 @@ index 7a353a0..1d5703c 100644
  
      struct FlagPipelineEntry
      {
-@@ -205,8 +140,8 @@ private:
+@@ -200,13 +135,15 @@ private:
+         uint32_t copiedBytes = 0;
+         uint32_t currentTagEnd = 0;
+         uint32_t cycleCredit = 0;
++        // Reference: the cycle XGKICK issued. Fast mode, which sends the packet at once: the cycle its PATH1
++        // transfer ends (2 cycles a qword), which the next XGKICK and the end of the program wait for.
+         uint64_t issueCycle = 0;
+         bool active = false;
          bool currentTagEop = false;
      };
  
@@ -237,7 +244,7 @@ index 7a353a0..1d5703c 100644
      static constexpr uint32_t kMaxFlagEntries = 8u;
      static constexpr uint32_t kMaxPendingStores = 8u;
      static constexpr uint32_t kMaxPendingVfWrites = 16u;
-@@ -248,6 +183,7 @@ private:
+@@ -248,6 +185,7 @@ private:
      bool m_viBranchBackupValid = false;
      uint8_t *m_activeVuData = nullptr;
      uint32_t m_activeVuDataSize = 0;
@@ -245,7 +252,7 @@ index 7a353a0..1d5703c 100644
      GS *m_activeGs = nullptr;
      PS2Memory *m_activeMemory = nullptr;
      bool m_stopRequested = false;
-@@ -258,35 +194,62 @@ private:
+@@ -258,35 +196,62 @@ private:
               uint8_t *vuData, uint32_t dataSize,
               GS &gs, PS2Memory *memory, uint32_t maxCycles);
  
@@ -270,7 +277,7 @@ index 7a353a0..1d5703c 100644
 +    void fastLeave(bool programEnded);
 +    void fastCommit(uint64_t cycle);
 +    void pushFlagEntry(const FlagPipelineEntry &entry);
-+    void fastKick(uint32_t qwordAddress);
++    void fastKick(uint32_t qwordAddress, uint64_t issueCycle);
 +    uint64_t fastReadyCycle(const DecodedInstructionPair &decoded) const;
 +    void pushFmacFlags(const ps2x::vu::FmacFlags &flags);
 +    enum class StepStatus : uint8_t
@@ -328,7 +335,7 @@ index 7a353a0..1d5703c 100644
      void queueFsset(uint16_t immediate);
      void queueClip(uint32_t clip);
      void queueFcset(uint32_t clip);
-@@ -315,7 +278,6 @@ private:
+@@ -315,7 +280,6 @@ private:
      int32_t readBranchVi(uint8_t reg) const;
      void recordViWriteForBranch(uint8_t reg, int32_t oldValue);
      void reportReservedInstruction(bool upper, uint32_t instruction);
@@ -338,10 +345,10 @@ index 7a353a0..1d5703c 100644
  #endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot.h b/ps2xRuntime/include/runtime/ps2_vu_aot.h
 new file mode 100644
-index 0000000..7780955
+index 0000000..fbfbf65
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,165 @@
 +// The VU register state and the interface between the VU core and the programs the offline VU recompiler
 +// (ps2xVu) generates. A compiled program keeps the pipeline in its own code: register ready times, the order of
 +// the MAC/status/clip, Q and P results still in flight, the branch delay slot, all fixed when it was compiled.
@@ -476,7 +483,9 @@ index 0000000..7780955
 +    static uint32_t leave(VU1Interpreter &vu, uint64_t cycle, uint32_t pc, const uint8_t *state, uint32_t stateSize,
 +                          const Pending &pending, uint64_t pairs, VuAotStatus status);
 +    // XGKICK: the packet at a VU1 data qword address goes to PATH1 now.
-+    static void kick(VU1Interpreter &vu, uint32_t qwordAddress);
++    // XGKICK issued at cycle; kickBusy: the last one's PATH1 transfer still runs at cycle (the core stalls).
++    static void kick(VU1Interpreter &vu, uint32_t qwordAddress, uint64_t cycle);
++    static bool kickBusy(const VU1Interpreter &vu, uint64_t cycle);
 +    static inline void applyFlags(VU1State &state, const Flag &flag, uint32_t writes);
 +    static inline void applyQ(VU1State &state, const Pending &pending);
 +
@@ -701,10 +710,10 @@ index 0000000..e4fa5e3
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_capture.h b/ps2xRuntime/include/runtime/ps2_vu_capture.h
 new file mode 100644
-index 0000000..de9c1f4
+index 0000000..9671b8c
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_capture.h
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,22 @@
 +// Optional capture of VU program starts, for benchmarks and differential tests on a game's real programs
 +// (PS2N_VU_CAPTURE / PS2N_VU_BENCH in ps2n games). Off unless a capture function is set: the core then tests one
 +// pointer per program start. The function sees the core before execute() prepares it, so replaying execute() on
@@ -720,13 +729,19 @@ index 0000000..de9c1f4
 +
 +void setVuRunCapture(VuRunCapture capture);
 +
++// Optional report of the pairs fast mode interprets (PS2N_VU_INTERP_LOG): each stretch the core runs without
++// compiled code, by the PC it started at and why (the VuAotStatus the lookup or the compiled code returned).
++using VuInterpretedRun = void (*)(ps2x::vu::Unit unit, uint32_t pc, uint32_t reason, uint64_t pairs);
++
++void setVuInterpretedRun(VuInterpretedRun report);
++
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_isa.h b/ps2xRuntime/include/runtime/ps2_vu_isa.h
 new file mode 100644
-index 0000000..c02db0c
+index 0000000..0aa35f7
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_isa.h
-@@ -0,0 +1,983 @@
+@@ -0,0 +1,987 @@
 +// VU0/VU1 micro instruction decoding shared by the VU core (ps2xRuntime/src/lib/vu) and the offline VU
 +// recompiler (ps2xVu). One pair is a lower and an upper word; the decode gives what the scheduler needs: the
 +// VF/VI/ACC registers and XYZW lanes read and written, the pipeline, the latencies and the pair-level rules
@@ -1459,8 +1474,10 @@ index 0000000..c02db0c
 +// The code a program entered at entryPc can reach: straight runs, both ways of each conditional branch, the
 +// target of B/BAL, the return point after the delay slot of BAL/JALR, ending at the delay slot of an E bit, of
 +// B or of JR. A reserved pair stops the walk there (the core handles it). The recompiler compiles this region;
-+// the core records it for code it interprets. lo/hi bound the reached pairs; returns false when the region
-+// leaves micro memory (a branch out of it or a run past its end, where the core wraps to 0) or exceeds maxPairs.
++// the core records it for code it interprets. lo/hi bound the reached pairs; returns false when a run passes the
++// end of micro memory (the core wraps to 0) or the region exceeds maxPairs. A branch whose target wraps around
++// micro memory (the core masks the PC) is not followed: the target is outside the region, where the recompiler
++// hands the branch to the core and code entered there is looked up on its own.
 +struct Region
 +{
 +    uint32_t lo = 0, hi = 0; // byte offsets, hi exclusive
@@ -1525,7 +1542,7 @@ index 0000000..c02db0c
 +        if (!decoded.iBit && isStaticBranch(lower))
 +        {
 +            const int64_t target = static_cast<int64_t>(pc) + 8 + static_cast<int64_t>(fieldImm11(lower)) * 8;
-+            if (target < 0 || target + 8 > static_cast<int64_t>(codeSize) || !push(static_cast<uint32_t>(target), 2u))
++            if (target >= 0 && target + 8 <= static_cast<int64_t>(codeSize) && !push(static_cast<uint32_t>(target), 2u))
 +                return false;
 +            // The delay slot; after it the way through when not taken, or the return point of BAL.
 +            if (!push(next, lowerOpHi(lower) == 0x20u ? 1u : 2u))
@@ -1586,10 +1603,11 @@ index 0000000..c02db0c
 +    // Into out (cleared first), keeping its capacity: the core encodes the state at every program entry.
 +    void encode(std::string &out) const
 +    {
-+        out.clear();
++        char buffer[1024]; // the largest state: 31*4 VF lanes (496) and every other field (< 120)
++        size_t size = 0;
 +        const auto put = [&](std::initializer_list<int> bytes) {
 +            for (const int value : bytes)
-+                out.push_back(static_cast<char>(static_cast<uint8_t>(value)));
++                buffer[size++] = static_cast<char>(static_cast<uint8_t>(value));
 +        };
 +        for (uint32_t reg = 1; reg < 32u; ++reg)
 +            for (uint32_t c = 0; c < 4u; ++c)
@@ -1619,6 +1637,7 @@ index 0000000..c02db0c
 +            put({11});
 +        if (haltAfterDelaySlot)
 +            put({12, haltD ? 1 : 0, haltT ? 1 : 0});
++        out.assign(buffer, size);
 +    }
 +
 +    bool decode(const uint8_t *bytes, size_t size)
@@ -2682,7 +2701,7 @@ index 67e5a06..741befd 100644
                        m_gs, &m_memory,
                        startPC, 0u, ctx->vu0_itop, 4096);
 diff --git a/ps2xRuntime/src/lib/ps2_savestate.cpp b/ps2xRuntime/src/lib/ps2_savestate.cpp
-index 94c149b..8e566d4 100644
+index 94c149b..4954694 100644
 --- a/ps2xRuntime/src/lib/ps2_savestate.cpp
 +++ b/ps2xRuntime/src/lib/ps2_savestate.cpp
 @@ -6,6 +6,7 @@
@@ -2693,7 +2712,20 @@ index 94c149b..8e566d4 100644
  #include "Kernel/Syscalls/Helpers/State.h"
  
  #include <atomic>
-@@ -459,6 +460,7 @@ void Ps2StateAccess::loadVu(VU1Interpreter &vu, Reader &in)
+@@ -453,12 +454,20 @@ void Ps2StateAccess::loadVu(VU1Interpreter &vu, Reader &in)
+     in.pod(vu.m_currentUpperInstruction); in.pod(vu.m_viBranchBackupValue); in.pod(vu.m_viBranchBackupReg);
+     in.pod(vu.m_viBranchBackupValid); in.pod(vu.m_stopRequested); in.pod(vu.m_pendingHaltD); in.pod(vu.m_pendingHaltT);
+     vu.m_decodedCodeCacheValid = false;
++    // Not saved: the last ready cycle of the VF and ACC writes, which fast mode keeps beside the ready cycles.
++    vu.m_fastDrain = 0;
++    for (const auto &lanes : vu.m_vfReady)
++        for (const uint64_t ready : lanes)
++            vu.m_fastDrain = std::max(vu.m_fastDrain, ready);
++    for (const uint64_t ready : vu.m_accReady)
++        vu.m_fastDrain = std::max(vu.m_fastDrain, ready);
+     vu.m_cachedVuCode = nullptr;
+     vu.m_cachedMemory = nullptr;
+ }
  
  void Ps2StateAccess::saveGs(GS &gs, Writer &out)
  {
@@ -2701,7 +2733,7 @@ index 94c149b..8e566d4 100644
      std::lock_guard lock(gs.m_stateMutex);
      out.pod(gs.m_ctx); out.pod(gs.m_prim); out.pod(gs.m_primRegister); out.pod(gs.m_prmodeRegister);
      for (const uint8_t value : {gs.m_curR, gs.m_curG, gs.m_curB, gs.m_curA, gs.m_curFog, gs.m_fogR, gs.m_fogG, gs.m_fogB})
-@@ -473,6 +475,7 @@ void Ps2StateAccess::saveGs(GS &gs, Writer &out)
+@@ -473,6 +482,7 @@ void Ps2StateAccess::saveGs(GS &gs, Writer &out)
  
  void Ps2StateAccess::loadGs(GS &gs, Reader &in)
  {
@@ -2710,7 +2742,7 @@ index 94c149b..8e566d4 100644
      in.pod(gs.m_ctx); in.pod(gs.m_prim); in.pod(gs.m_primRegister); in.pod(gs.m_prmodeRegister);
      for (uint8_t *field : {&gs.m_curR, &gs.m_curG, &gs.m_curB, &gs.m_curA, &gs.m_curFog, &gs.m_fogR, &gs.m_fogG, &gs.m_fogB})
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..9e893ec 100644
+index 8c19c37..5fd15c0 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,10 +1,16 @@
@@ -2960,13 +2992,9 @@ index 8c19c37..9e893ec 100644
 -            default:
 -                return false;
 -            }
-+            reportReservedInstruction(true, 0xFFFFFFFFu);
-+            return;
-         }
+-        }
 -        return true;
-+        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
-+        return;
-     }
+-    }
 -
 -    if (special <= 0x03u)
 -        result = vs(component) + vt(special & 3u);
@@ -2979,8 +3007,7 @@ index 8c19c37..9e893ec 100644
 -    else if (special >= 0x18u && special <= 0x1Bu)
 -        result = vs(component) * vt(special & 3u);
 -    else
-+    for (FlagPipelineEntry &candidate : m_flagPipeline)
-     {
+-    {
 -        switch (special)
 -        {
 -        case 0x1Cu:
@@ -3029,8 +3056,7 @@ index 8c19c37..9e893ec 100644
 -            result = acc(component) - vs(component) * vt(component);
 -            break;
 -        case 0x2Eu:
-+        if (!candidate.valid)
-         {
+-        {
 -            static constexpr uint8_t left[4] = {1u, 2u, 0u, 3u};
 -            static constexpr uint8_t right[4] = {2u, 0u, 1u, 3u};
 -            result = component == 3u
@@ -3040,14 +3066,15 @@ index 8c19c37..9e893ec 100644
 -        }
 -        default:
 -            return false;
-+            candidate = entry;
++            reportReservedInstruction(true, 0xFFFFFFFFu);
 +            return;
          }
++        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
++        return;
      }
 -    return true;
-+    reportReservedInstruction(true, 0xFFFFFFFFu);
- }
- 
+-}
+-
 -uint8_t VU1Interpreter::normalizeFmacExactResult(float &value,
 -                                                  long double exactResult) const
 -{
@@ -3097,7 +3124,8 @@ index 8c19c37..9e893ec 100644
 -    const uint8_t fs = FS(upper);
 -    const uint8_t ft = FT(upper);
 -    for (uint32_t component = 0; component < 4u; ++component)
--    {
++    for (FlagPipelineEntry &candidate : m_flagPipeline)
+     {
 -        if ((dest & laneForComponent(component)) == 0u)
 -            continue;
 -        static constexpr uint8_t crossLeft[4] = {1u, 2u, 0u, 3u};
@@ -3122,9 +3150,12 @@ index 8c19c37..9e893ec 100644
 -            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
 -        }
 -        else
--        {
++        if (!candidate.valid)
+         {
 -            right = normalizeOperand(m_state.vf[ft][component]);
--        }
++            candidate = entry;
++            return;
+         }
 -
 -        float product = left * right;
 -        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
@@ -3133,10 +3164,11 @@ index 8c19c37..9e893ec 100644
 -        // as current flags, while every product condition accumulates into the
 -        // corresponding sticky flag.
 -        extraSticky |= productFlags & 0xFu;
--    }
+     }
 -    return extraSticky;
--}
--
++    reportReservedInstruction(true, 0xFFFFFFFFu);
+ }
+ 
 -void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
 -                                     uint32_t extraSticky)
 +namespace
@@ -3147,10 +3179,7 @@ index 8c19c37..9e893ec 100644
 -    uint32_t mac = 0u;
 -    uint32_t status = 0u;
 -    for (uint32_t component = 0; component < 4u; ++component)
-+    // The flag writes already issued in this cycle, in either store.
-+    template <typename Entries, typename Visit>
-+    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
-     {
+-    {
 -        const uint8_t lane = laneForComponent(component);
 -        if ((dest & lane) == 0u)
 -            continue;
@@ -3169,7 +3198,10 @@ index 8c19c37..9e893ec 100644
 -
 -    FlagPipelineEntry *entry = nullptr;
 -    for (FlagPipelineEntry &candidate : m_flagPipeline)
--    {
++    // The flag writes already issued in this cycle, in either store.
++    template <typename Entries, typename Visit>
++    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
+     {
 -        if (!candidate.valid)
 +        const uint32_t size = static_cast<uint32_t>(entries.size());
 +        for (uint32_t index = 0; index < (ring ? count : size); ++index)
@@ -3395,7 +3427,7 @@ index 8c19c37..9e893ec 100644
  
 +    if (m_fast)
 +    {
-+        fastKick(qwordAddress);
++        fastKick(qwordAddress, m_cycle);
 +        return;
 +    }
      const uint32_t sourceAddress = (qwordAddress * 16u) % m_activeVuDataSize;
@@ -3909,13 +3941,20 @@ index 8c19c37..9e893ec 100644
  }
  
  void VU1Interpreter::rebuildDecodedCodeCache(const uint8_t *vuCode, uint32_t codeSize,
-@@ -1587,12 +758,24 @@ void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
+@@ -1587,12 +758,31 @@ void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
      m_stopRequested = true;
  }
  
 +namespace
 +{
 +    std::atomic<VuRunCapture> g_vuRunCapture{nullptr};
++    std::atomic<VuInterpretedRun> g_vuInterpretedRun{nullptr};
++    thread_local bool t_missUnrecordable = false; // the last miss: its region could not be walked (diagnostics)
++}
++
++void setVuInterpretedRun(VuInterpretedRun report)
++{
++    g_vuInterpretedRun.store(report, std::memory_order_relaxed);
 +}
 +
 +void setVuRunCapture(VuRunCapture capture)
@@ -3934,7 +3973,7 @@ index 8c19c37..9e893ec 100644
      resetScheduler();
      m_state.pc = startPC & microAddressMask();
      m_state.ebit = false;
-@@ -1635,7 +818,14 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1635,7 +825,14 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
      const int previousRoundingMode = std::fegetround();
      const bool useVuRounding = std::fesetround(FE_TOWARDZERO) == 0;
      const uint64_t budgetEnd = m_cycle + maxCycles;
@@ -3949,7 +3988,7 @@ index 8c19c37..9e893ec 100644
      while (m_cycle < budgetEnd && !m_stopRequested)
      {
          commitReadyPipelines();
-@@ -1693,29 +883,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1693,29 +890,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
          if (decoded.upperUsage.accWrite != 0u)
              std::memcpy(oldAcc, m_state.acc, sizeof(oldAcc));
  
@@ -3981,7 +4020,7 @@ index 8c19c37..9e893ec 100644
          if (decoded.iBit)
          {
              runUpper();
-@@ -1856,9 +1025,11 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1856,9 +1032,11 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -3994,7 +4033,7 @@ index 8c19c37..9e893ec 100644
          m_state.ebit = false;
          m_state.haltAfterDelaySlot = false;
          m_pendingHaltD = false;
-@@ -1868,3 +1039,504 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1868,3 +1046,533 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
      if (useVuRounding && previousRoundingMode != -1)
          std::fesetround(previousRoundingMode);
  }
@@ -4093,7 +4132,8 @@ index 8c19c37..9e893ec 100644
 +    if (programEnded)
 +    {
 +        // The reference steps cycles until nothing is pending.
-+        uint64_t last = std::max(m_cycle, m_fastDrain);
++        // ... the PATH1 transfer of the last XGKICK included.
++        uint64_t last = std::max({m_cycle, m_fastDrain, m_xgkick.issueCycle});
 +        for (uint32_t index = 0; index < m_fastFlagCount; ++index)
 +            last = std::max(last, m_fastFlags[(m_fastFlagHead + index) % kFastFlagEntries].readyCycle);
 +        if (m_fdiv.valid)
@@ -4117,7 +4157,7 @@ index 8c19c37..9e893ec 100644
 +    m_fastFlagCount = 0;
 +}
 +
-+void VU1Interpreter::fastKick(uint32_t qwordAddress)
++void VU1Interpreter::fastKick(uint32_t qwordAddress, uint64_t issueCycle)
 +{
 +    const uint32_t size = m_activeVuDataSize;
 +    uint8_t *const packet = m_xgkick.packet.data();
@@ -4165,6 +4205,9 @@ index 8c19c37..9e893ec 100644
 +        if (((tagLo >> 15) & 1u) != 0u)
 +            break;
 +    }
++    // The reference moves a qword every 2 cycles, the issue cycle counting as the first: the last one at
++    // issue + 2 * qwords - 1, when PATH1 is free again.
++    m_xgkick.issueCycle = issueCycle + 2u * (bytes / 16u) - 1u;
 +    if (m_activeMemory)
 +        m_activeMemory->submitGifPacket(GifPathId::Path1, packet, bytes);
 +    else if (m_activeGs)
@@ -4195,6 +4238,14 @@ index 8c19c37..9e893ec 100644
 +    // miss at any of them is recorded (once per PC and state), so the next build compiles code entered that way:
 +    // a loop the core reaches in a state no translation starts from stays compiled from then on.
 +    bool lookup = m_aotEnabled, record = true, finishing = false;
++    const VuInterpretedRun report = g_vuInterpretedRun.load(std::memory_order_relaxed);
++    uint32_t stretchPc = m_state.pc, stretchReason = 0xFFu; // 0xFF: no lookup (compiled code disabled)
++    uint64_t stretchStart = interpretedPairs;
++    const auto reportStretch = [&] {
++        if (report && interpretedPairs > stretchStart)
++            report(m_unit, stretchPc, stretchReason, interpretedPairs - stretchStart);
++        stretchStart = interpretedPairs;
++    };
 +    while (m_cycle < budgetEnd && !m_stopRequested)
 +    {
 +        if (m_state.pc + 8u > codeSize)
@@ -4202,8 +4253,12 @@ index 8c19c37..9e893ec 100644
 +        if (lookup)
 +        {
 +            lookup = false;
++            reportStretch();
 +            const AotStatus status = runProgram(vuCode, codeSize, generation, tracked, budgetEnd, record);
 +            record = false;
++            stretchPc = m_state.pc;
++            stretchReason = static_cast<uint32_t>(status) | (t_missUnrecordable ? 0x10u : 0u);
++            t_missUnrecordable = false;
 +            if (status == AotStatus::Ended)
 +            {
 +                programEnded = true;
@@ -4246,6 +4301,7 @@ index 8c19c37..9e893ec 100644
 +            record = true;
 +        }
 +    }
++    reportStretch();
 +    fastLeave(programEnded);
 +    return programEnded;
 +}
@@ -4345,7 +4401,8 @@ index 8c19c37..9e893ec 100644
 +    {
 +        slot->recorded.push_back(state);
 +        ps2x::vu::Region region;
-+        if (ps2x::vu::walkRegion(m_unit, code, codeSize, pc, kMaxRegionPairs, region, [](uint32_t, const auto &) {}))
++        t_missUnrecordable = !ps2x::vu::walkRegion(m_unit, code, codeSize, pc, kMaxRegionPairs, region, [](uint32_t, const auto &) {});
++        if (!t_missUnrecordable)
 +            recordProgramMiss(m_unit, pc, region.lo, code + region.lo, region.hi - region.lo, state);
 +    }
 +    return AotStatus::Missing;
@@ -4364,13 +4421,18 @@ index 8c19c37..9e893ec 100644
 +    const auto remaining = [this](uint64_t ready) {
 +        return static_cast<uint8_t>(ready > m_cycle ? std::min<uint64_t>(ready - m_cycle, 255u) : 0u);
 +    };
-+    for (uint32_t reg = 1; reg < 32u; ++reg)
++    // m_fastDrain is the last ready cycle of every VF and ACC write (markPairWrites and the compiled code's
++    // leave set both together; savestate loads recompute it): once it passed, none is pending.
++    if (m_fastDrain > m_cycle)
++    {
++        for (uint32_t reg = 1; reg < 32u; ++reg)
++            for (uint32_t component = 0; component < 4u; ++component)
++                entry.vf[reg][component] = remaining(m_vfReady[reg][component]);
 +        for (uint32_t component = 0; component < 4u; ++component)
-+            entry.vf[reg][component] = remaining(m_vfReady[reg][component]);
++            entry.acc[component] = remaining(m_accReady[component]);
++    }
 +    for (uint32_t reg = 1; reg < 16u; ++reg)
 +        entry.vi[reg] = remaining(m_viReady[reg]);
-+    for (uint32_t component = 0; component < 4u; ++component)
-+        entry.acc[component] = remaining(m_accReady[component]);
 +    entry.drain = remaining(m_fastDrain);
 +    for (uint32_t index = 0; index < m_fastFlagCount && index < ps2x::vu::EntryState::kMaxFlags; ++index)
 +    {
@@ -4409,9 +4471,15 @@ index 8c19c37..9e893ec 100644
 +    VU1Interpreter::registerProgram(program);
 +}
 +
-+void VuAot::kick(VU1Interpreter &vu, uint32_t qwordAddress)
++void VuAot::kick(VU1Interpreter &vu, uint32_t qwordAddress, uint64_t cycle)
 +{
-+    vu.startXgkick(qwordAddress);
++    if (vu.m_unit == VU1Interpreter::Unit::VU1 && vu.m_activeVuData && vu.m_activeVuDataSize >= 16u)
++        vu.fastKick(qwordAddress, cycle);
++}
++
++bool VuAot::kickBusy(const VU1Interpreter &vu, uint64_t cycle)
++{
++    return vu.m_xgkick.issueCycle > cycle;
 +}
 +
 +void VuAot::enter(VU1Interpreter &vu, Pending &pending, Frame &frame)
@@ -4564,10 +4632,10 @@ index ed0ee71..90d0c9f 100644
 +#endif
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl
 new file mode 100644
-index 0000000..57be002
+index 0000000..e910dbd
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,225 @@
 +// The fast-mode pair step of the VU core (ps2_vu1_core.cpp). The pair's decode comes from runtime/ps2_vu_isa.h,
 +// the same decoder the offline VU recompiler schedules with.
 +#ifndef PS2_VU1_FAST_INL
@@ -4656,6 +4724,8 @@ index 0000000..57be002
 +    const InstructionUsage &lower = decoded.lowerUsage;
 +    if (lower.pipeline == PipelineFdiv && m_fdiv.valid)
 +        ready = std::max(ready, m_fdiv.readyCycle);
++    if (lower.pipeline == PipelineXgkick) // waits for the last XGKICK's PATH1 transfer
++        ready = std::max(ready, m_xgkick.issueCycle);
 +    if (lower.pipeline == PipelineEfu)
 +    {
 +        ready = std::max(ready, m_efuResourceReady);
@@ -11535,10 +11605,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..cdd7e25
+index 0000000..b80c2f0
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1246 @@
+@@ -0,0 +1,1255 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -12241,7 +12311,8 @@ index 0000000..cdd7e25
 +    case 0x68: setVi(viT, "static_cast<int32_t>(st.top & 0x3FFu)"); return true;
 +    case 0x69: setVi(viT, "static_cast<int32_t>(st.itop & 0x3FFu)"); return true;
 +    case 0x6C: // XGKICK
-+        out += std::format("    VuAot::kick(vu, static_cast<uint32_t>(static_cast<uint16_t>(vi_{})));\n", viS);
++        out += std::format("    VuAot::kick(vu, static_cast<uint32_t>(static_cast<uint16_t>(vi_{})), cyc + {}u);\n", viS,
++                           s.now);
 +        return true;
 +    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76:
 +    case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
@@ -12376,6 +12447,14 @@ index 0000000..cdd7e25
 +        {
 +            exitHere("Unsupported");
 +            break;
++        }
++        // An XGKICK waits for the last one's PATH1 transfer, which depends on packet sizes: the core runs that
++        // pair when it would stall.
++        if (!d.iBit && lowerOpHi(d.lower) == 0x40u && specialCode(d.lower) == 0x6Cu && (d.lower & 0x3Cu) == 0x3Cu)
++        {
++            body += std::format("    if (VuAot::kickBusy(vu, cyc + {}u)) {{\n", issued.now);
++            body += leave(s, s.now, std::format("lo + {}u", offset), offset, "Unsupported", pairs);
++            body += "    }\n";
 +        }
 +        // A D or T bit halts the program when enabled: the core runs that pair.
 +        if ((d.dBit || d.tBit) && !s.ebit)
