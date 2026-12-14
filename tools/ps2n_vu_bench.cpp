@@ -8,7 +8,8 @@
 // PS2N_VU_BENCH=file: replays every record with the game's compiled programs and in the VU core alone, from the
 // same state, code and data, PS2N_VU_BENCH_REPEAT times each (default 5); prints the time per pair both ways,
 // the heaviest programs, and any record whose results (registers, flags, Q/P/I/R, cycles, data) differ between
-// the compiled programs, the core's fast mode and its cycle-stepped reference.
+// the compiled programs, the core's fast mode and its cycle-stepped reference. PS2N_VU_BENCH_PROFILE=n then replays
+// the compiled path alone n more times, for a sampling profiler.
 //
 // PS2N_VU_INTERP_LOG=1: counts the pairs the core interprets in fast mode, by unit, starting PC and the reason
 // the core runs them (a lookup miss, compiled code leaving to the core, ...); the largest are printed at exit.
@@ -231,6 +232,10 @@ int ps2n_vu_bench(const std::filesystem::path &file)
         compiledTotal += aot.compiled;
         sliceTotal += aot.slice;
     }
+    // PS2N_VU_BENCH_PROFILE=n: n more rounds of the compiled path alone, for a sampling profiler.
+    for (uint64_t round = 0, rounds = envNumber("PS2N_VU_BENCH_PROFILE", 0); round < rounds; ++round)
+        for (const Record &r : records)
+            replay(r, true, gs);
     std::fprintf(stderr,
                  "[vu-bench] records=%zu pairs=%llu compiled=%.1f%% slice-end=%llu | compiled path %.2f ms (%.2f ns/pair) | "
                  "core %.2f ms (%.2f ns/pair) | speedup %.2fx | mismatches=%u\n",
