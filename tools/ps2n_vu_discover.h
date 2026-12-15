@@ -1,10 +1,12 @@
 // VU microcode found in the game executable before it ever runs, so preparation compiles every program once.
 // Microcode reaches micro memory through VIF MPG packets; the executable keeps them as DMA chains of MPG packets
-// (one per 2 KiB) separated by short VIF codes. Each such run is rebuilt into a micro memory image. An image is
+// (one per 2 KiB) separated by short VIF codes. Each such run is rebuilt into a micro memory image; a packet over
+// addresses the run already filled begins the next image, as uploads are often stored back to back. An image is
 // taken as code when both instruction halves show the NOPs every VU program has; random data with an MPG-like
-// word does not. Programs start where the executable calls them (VCALLMS immediates for VU0, MSCAL words),
-// at the start of an uploaded segment, after the delay slot of an E bit, and after the delay slot of an
-// unconditional B or JR (code nothing falls into). Programs of one image whose regions overlap become one
+// word does not. Routines that other uploads call have no E bit and must show ten times the NOP density.
+// Programs start where the executable calls them (VCALLMS immediates for VU0, MSCAL words), at the start of an
+// uploaded segment, after the delay slot of an E bit, and after the delay slot of an unconditional B or JR (code
+// nothing falls into). Programs of one image whose regions overlap become one
 // program with several entries. Recorded programs (vu/programs.txt) stay the fallback for what this misses.
 #pragma once
 
@@ -69,7 +71,10 @@ inline bool looks_like_code(const Image& image) {
         lowerNop += lower == 0x8000033Cu;
         ebits += (upper >> 30) & 1u;
     }
-    return pairs >= 8 && ebits > 0 && upperNop * 50 >= pairs && lowerNop * 50 >= pairs;
+    // Routines that other uploads call have no E bit of their own: without one, ten times the NOP density.
+    if (pairs < 8) return false;
+    if (ebits > 0) return upperNop * 50 >= pairs && lowerNop * 50 >= pairs;
+    return upperNop * 5 >= pairs && lowerNop * 10 >= pairs;
 }
 
 }  // namespace detail
@@ -96,6 +101,11 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
         Image image;
         for (size_t at = start; at + 4 <= elf.size();) {
             if (detail::mpg_at(elf, at, addr, count)) {
+                // A packet over micro memory this run already filled starts the next upload (games keep several
+                // back to back): it becomes an image of its own instead of overwriting this one.
+                if (std::any_of(image.present.begin() + addr / 8, image.present.begin() + addr / 8 + count,
+                                [](uint8_t present) { return present != 0; }))
+                    break;
                 used[at / 4] = 1;
                 std::memcpy(image.code.data() + addr, elf.data() + at + 4, count * 8u);
                 std::fill_n(image.present.begin() + addr / 8, count, uint8_t{1});

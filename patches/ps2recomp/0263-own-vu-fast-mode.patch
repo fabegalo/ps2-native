@@ -559,10 +559,10 @@ index 7a353a0..eb6e214 100644
  #endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot.h b/ps2xRuntime/include/runtime/ps2_vu_aot.h
 new file mode 100644
-index 0000000..30e8e64
+index 0000000..98f7b21
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot.h
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +// The VU register state and the interface between the VU core and the programs the offline VU recompiler
 +// (ps2xVu) generates. A compiled program keeps the pipeline in its own code: register ready times, the order of
 +// the MAC/status/clip, Q and P results still in flight, the branch delay slot, all fixed when it was compiled.
@@ -627,6 +627,9 @@ index 0000000..30e8e64
 +{
 +    uint32_t offset = 0; // entry PC - region start
 +    uint32_t node = 0;   // passed to the function
++    // The bytes the compiled code can run from here, [checkLo, checkHi) of the region: only those must match micro
++    // memory. Another upload may have replaced the rest of the program's region. checkHi 0: the whole region.
++    uint32_t checkLo = 0, checkHi = 0;
 +    const uint8_t *state = nullptr;
 +    uint32_t stateSize = 0;
 +    // A settled entry: the first pair (0 to kEarlyPairs - 1) at which any path reads each VF, VI and ACC register,
@@ -3584,7 +3587,7 @@ index 9d81ffa..94fa31e 100644
                      const uint32_t cyclePos = nextCyclePos;
                      const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..6fc7745 100644
+index 8c19c37..a983f0f 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,66 +1,30 @@
@@ -4908,7 +4911,7 @@ index 8c19c37..6fc7745 100644
          if (decoded.iBit)
          {
              runUpper();
-@@ -1856,15 +1051,635 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1856,15 +1051,637 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -5291,9 +5294,11 @@ index 8c19c37..6fc7745 100644
 +        {
 +            const VuAotProgram &program = *it->second.program;
 +            const VuAotEntry &entry = *it->second.entry;
-+            if (program.unit != unit || entry.offset > pc || pc - entry.offset + program.regionBytes > codeSize)
++            const uint32_t checkLo = entry.checkHi ? entry.checkLo : 0u;
++            const uint32_t checkHi = entry.checkHi ? entry.checkHi : program.regionBytes;
++            if (program.unit != unit || entry.offset > pc || pc - entry.offset + checkHi > codeSize)
 +                continue;
-+            if (std::memcmp(program.words, code + (pc - entry.offset), program.regionBytes) == 0)
++            if (std::memcmp(program.words + checkLo / 4u, code + (pc - entry.offset) + checkLo, checkHi - checkLo) == 0)
 +                slot->candidates.push_back({&program, &entry});
 +        }
 +    }
@@ -12585,10 +12590,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..19ccdb4
+index 0000000..c04628c
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1481 @@
+@@ -0,0 +1,1553 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -12780,6 +12785,70 @@ index 0000000..19ccdb4
 +        }
 +        early.vf[0] = early.vi[0] = 8; // VF0 and VI0 are constants
 +        return early;
++    }
++
++    // The span of the region the compiled code can run from an entry: what it reaches the way walkRegion does
++    // (branch targets, BAL/JALR return points, the delay slot after an E bit), and when it jumps through a register,
++    // every return site the program dispatches such a jump to. The core compares only these bytes with micro memory.
++    std::pair<uint32_t, uint32_t> checkRange(uint32_t entry, const std::string &state) const
++    {
++        std::vector<uint8_t> kind(m_regionBytes / 8u, 0); // 1 a delay slot whose run ends, 2 a pair whose successor runs
++        std::vector<std::pair<uint32_t, uint8_t>> work;
++        uint32_t lo = entry, hi = entry + 8u;
++        const auto push = [&](uint32_t offset, uint8_t k) {
++            if (offset < m_regionBytes && offset % 8u == 0u && m_reached[offset / 8u] && kind[offset / 8u] < k)
++                work.push_back({offset, k});
++        };
++        EntryState entryState;
++        const bool decoded = entryState.decode(reinterpret_cast<const uint8_t *>(state.data()), state.size());
++        if (decoded && entryState.branchPending)
++        {
++            push(entry, 1u);
++            push(static_cast<uint32_t>(static_cast<int64_t>(entry) + entryState.branchOffset), 2u);
++        }
++        else
++            push(entry, 2u);
++        bool jumps = false, sites = false;
++        for (;;)
++        {
++            while (!work.empty())
++            {
++                const auto [offset, k] = work.back();
++                work.pop_back();
++                if (kind[offset / 8u] >= k)
++                    continue;
++                kind[offset / 8u] = k;
++                lo = std::min(lo, offset);
++                hi = std::max(hi, offset + 8u);
++                const DecodedPair &d = m_pairs[offset / 8u];
++                if (d.upperUsage.reserved || d.lowerUsage.reserved)
++                    continue;
++                const uint32_t lower = d.iBit ? 0u : d.lower;
++                const bool branch = !d.iBit && (isStaticBranch(lower) || isRegisterJump(lower));
++                if (k == 1u && !branch && !d.eBit)
++                    continue;
++                if (d.eBit)
++                    push(offset + 8u, 1u);
++                else if (!d.iBit && isStaticBranch(lower))
++                {
++                    push(branchTargetOf(m_source.lo + offset, lower, codeSizeOf(m_source.unit)) - m_source.lo, 2u);
++                    push(offset + 8u, lowerOpHi(lower) == 0x20u ? 1u : 2u);
++                }
++                else if (!d.iBit && isRegisterJump(lower))
++                {
++                    push(offset + 8u, lowerOpHi(lower) == 0x25u ? 2u : 1u);
++                    jumps = true;
++                }
++                else
++                    push(offset + 8u, 2u);
++            }
++            if (!jumps || sites)
++                break;
++            sites = true;
++            for (const uint32_t site : m_returnSites)
++                push(site, 2u);
++        }
++        return {lo, hi};
 +    }
 +
 +    std::string blob(const std::string &state)
@@ -14024,8 +14093,16 @@ index 0000000..19ccdb4
 +        out << (index ? "," : "") << (index % 8 ? "" : "\n    ") << std::format("0x{:08X}u", m_source.words[index]);
 +    out << "};\n";
 +    out << std::format("const VuAotEntry {}_entries[] = {{\n", m_symbol);
++    std::map<std::pair<uint32_t, std::string>, std::pair<uint32_t, uint32_t>> ranges;
 +    for (size_t index = 0; index < entries.size(); ++index)
-+        out << std::format("    {{{}u, {}u, {}}},\n", entries[index].first, entries[index].second, entryBlobs[index]);
++    {
++        const auto key = std::make_pair(entries[index].first, entryStates[index]);
++        auto range = ranges.find(key);
++        if (range == ranges.end())
++            range = ranges.emplace(key, checkRange(key.first, key.second)).first;
++        out << std::format("    {{{}u, {}u, {}u, {}u, {}}},\n", entries[index].first, entries[index].second,
++                           range->second.first, range->second.second, entryBlobs[index]);
++    }
 +    out << "};\n} // namespace\n";
 +    std::string text = out.str();
 +    m_result.program = m_symbol + "_program";
