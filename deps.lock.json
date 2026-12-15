@@ -3661,9 +3661,10 @@
       },
       {
         "file": "patches/ps2recomp/0263-own-vu-fast-mode.patch",
-        "sha256": "065419a28fb6646495f79f25f756c53d9621080a477a92e7c13dbd8f49d0768a",
+        "sha256": "d816e4167b4db6ecc1a54fab058b37533356a672cb3e9848b55c096f674a2ddd",
         "base_files": {
           "ps2xIOP/src/emulator/iop_emulator.cpp": "9224e9f285b7446e8f154e3dae1cf29beef6da1d0a745bbbf7d865b30b360c38",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "b8797e056be61187784be26348512d76da8640c1ceedeccdbbb03f5587124ff7",
           "ps2xRuntime/CMakeLists.txt": "3ea633931bf128c41da2287e33473ae3117bc30a00b83547aeffc3d541d7e72e",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "",
           "ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h": "c4afdb1b032f1dedc42e864588e83a715a2911d6407a943d4a88481ba97a4765",
@@ -3711,6 +3712,7 @@
         },
         "files": {
           "ps2xIOP/src/emulator/iop_emulator.cpp": "68431f85d870c7a94a0b324301cfd84f6f5915780ac3dff7bc94754c3209e489",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "4d79f8d0dae873b2f6595137cc2fe20ea0a24720345405563f58df4e993c8f8f",
           "ps2xRuntime/CMakeLists.txt": "31316d0894effb49d274bdf2ab64833f80693a5cd88dfb8c70b70ec2e9168b4b",
           "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "aa516035b12ac1580a16561b422bcbe44fa3afcf7d396a622a922f0babc49856",
           "ps2xRuntime/include/runtime/gs/ps2_gif_arbiter.h": "b1ce2530849a44a6eb3b62ca770dd3c4ee68d095fec038973c7b4ffe6b77211f",

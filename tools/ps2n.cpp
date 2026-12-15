@@ -2,7 +2,7 @@
 // resulting native executable, which links the PS2Recomp runtime unchanged.
 //
 //   ps2n prepare <disc.bin|.cue|.iso|program.elf>   extract, analyze, recompile, build
-//   ps2n run <game-id|game-dir>          run; learn missing entry points
+//   ps2n run <game-id|game-dir>          run; missing entry points are reported, not learned
 //   ps2n play <disc>                     prepare when needed, then run
 #include "ps2native/disc.hpp"
 #include "ps2native/io.hpp"
@@ -44,7 +44,7 @@ namespace fs = std::filesystem;
 using namespace ps2native;
 
 namespace {
-constexpr int kMaxLearningRounds = 32;
+constexpr int kMaxPreparationRounds = 32; // sessions that capture code the game loads itself
 
 fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
 fs::path package_root;
@@ -1104,7 +1104,8 @@ Game prepare(const fs::path& input) {
     }
 
     std::cout << "Analyzing " << game.elf << "...\n";
-    // Re-analysis rewrites config.toml; carry over the entry points learned for this game.
+    // Re-analysis rewrites config.toml; carry over the entry points declared for this game (imports of its
+    // captured modules, and those earlier preparations learned in sessions).
     std::set<std::string> learned;
     if (fs::exists(game.dir / "config.toml")) {
         constexpr std::string_view key = "\"entry@";
@@ -1286,9 +1287,9 @@ int run(Game game) {
             from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
         module = exec_module(game, *firmware);
     }
-    for (int round = 0; round < kMaxLearningRounds; ++round) {
+    for (int round = 0; round < kMaxPreparationRounds; ++round) {
         const auto log = game.dir / "run.log";
-        std::string learned;
+        std::string tail;
         auto arguments = game.browser() ? std::vector<std::string>{game.elf, "--bios", game.rom0,
             game.rom0_sha256, game.console_profile, game.nvm, game.nvm_sha256} :
             std::vector<std::string>{game.elf, game.cd_image};
@@ -1302,10 +1303,10 @@ int run(Game game) {
         const auto code = run_process(game_executable(game), arguments, game.dir / "cd", log,
             [&](std::string_view output) {
                 // Keep a short overlap so a report split across reads is still seen.
-                learned.append(output);
-                const auto report = learned.find("[guest-branch:missing-target]");
-                const bool keep_running = report == learned.npos || learned.find('\n', report) == learned.npos;
-                if (learned.size() > 4096) learned.erase(0, learned.size() - 4096);
+                tail.append(output);
+                const auto report = tail.find("[guest-branch:missing-target]");
+                const bool keep_running = report == tail.npos || tail.find('\n', report) == tail.npos;
+                if (tail.size() > 4096) tail.erase(0, tail.size() - 4096);
                 return keep_running;  // stop the game when an entry is missing
             });
         if (firmware && !module && code == 0 && fs::exists(game.dir / "exec/current.txt")) {
@@ -1320,31 +1321,16 @@ int run(Game game) {
             ensure_prepared(game);
             continue;
         }
+        // Entry points come from analysis during preparation; a session never adds them. A missing one is a
+        // preparation gap to fix in the analysis, reported with its addresses.
         const auto targets = missing_targets(output);
         if (targets.empty()) return code;
-        std::cout << "PS2Recomp reported " << targets.size() << " missing entry point(s); recompiling\n";
-        auto modules = loaded_modules(game);
-        if (module) modules.push_back(*module);
-        std::vector<std::set<std::string>> module_targets(modules.size());
-        std::set<std::string> initial_targets;
-        for (const auto& target : targets) {
-            const auto address = std::stoull(target, nullptr, 0);
-            const auto owner = std::find_if(modules.begin(), modules.end(), [&](const ExecModule& m) {
-                return address >= m.base && address < uint64_t(m.base) + m.size; });
-            if (owner != modules.end()) module_targets[owner - modules.begin()].insert(target);
-            else initial_targets.insert(target);
-        }
-        const auto learn = [&](const Game& owner, const std::set<std::string>& entries) {
-            if (entries.empty()) return;
-            if (!add_entry_points(owner, entries))
-                throw std::runtime_error("entry points already declared but still missing; see " + path_utf8(log));
-            recompile(owner);
-        };
-        learn(game, initial_targets);
-        for (size_t i = 0; i < modules.size(); ++i) learn(modules[i].game, module_targets[i]);
-        build(game, false);
+        std::string list;
+        for (const auto& target : targets) list += (list.empty() ? "" : " ") + target;
+        throw std::runtime_error("the game reached code preparation did not find (" + list + "); see " + path_utf8(log));
     }
-    throw std::runtime_error("entry-point learning did not converge");
+    throw std::runtime_error("the game kept loading code to prepare; stopped after " +
+        std::to_string(kMaxPreparationRounds) + " rounds");
 }
 
 int usage() {

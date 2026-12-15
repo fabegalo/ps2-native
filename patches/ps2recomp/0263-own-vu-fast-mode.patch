@@ -40,6 +40,132 @@ index c9360b6..a9faf0a 100644
          bool servicingDmaInterrupts = false;
          bool servicingGuestCallbacks = false;
          uint32_t callDepth = 0u;
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index f3d9850..19d692e 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -825,6 +825,104 @@ namespace ps2recomp
+         }
+     }
+ 
++    // A stubbed library function spans up to the next known start, so routines placed after it in the
++    // image (callbacks, syscall wrappers) are swallowed by a body that is never translated. Blocks of that
++    // range which the stub's own control flow does not reach, starting after an unconditional transfer, its
++    // delay slot and zero padding, are routines of their own: each becomes a standalone start, and what it
++    // reaches is followed so its inner blocks do not become starts too.
++    size_t collectStubTailStartsImpl(const std::vector<Function> &functions,
++                                     const std::function<bool(uint32_t)> &valid,
++                                     const std::function<uint32_t(uint32_t)> &read,
++                                     std::unordered_set<uint32_t> &starts)
++    {
++        enum class Flow { Next, Branch, BranchAlways, Jump, Call, End };
++        const auto flowOf = [](uint32_t raw, uint32_t pc, uint32_t &target) -> Flow
++        {
++            const uint32_t opcode = raw >> 26, rs = (raw >> 21) & 31u, rt = (raw >> 16) & 31u;
++            const uint32_t branchTarget = pc + 4u + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(raw & 0xFFFFu)) * 4);
++            switch (opcode)
++            {
++            case 0x00:
++                if ((raw & 0x3Fu) == 0x08u) return Flow::End;   // JR
++                if ((raw & 0x3Fu) == 0x09u) return Flow::Call;  // JALR
++                if ((raw & 0x3Fu) == 0x0Du) return Flow::End;   // BREAK
++                return Flow::Next;
++            case 0x01:
++                target = branchTarget;
++                return rt <= 0x03u || (rt >= 0x10u && rt <= 0x13u) ? Flow::Branch : Flow::Next;
++            case 0x02:
++                target = ((pc + 4u) & 0xF0000000u) | ((raw & 0x03FFFFFFu) << 2);
++                return Flow::Jump;
++            case 0x03:
++                return Flow::Call;
++            case 0x04: case 0x14:
++                target = branchTarget;
++                return rs == rt ? Flow::BranchAlways : Flow::Branch;
++            case 0x05: case 0x06: case 0x07: case 0x15: case 0x16: case 0x17:
++                target = branchTarget;
++                return Flow::Branch;
++            case 0x10: case 0x11: case 0x12:
++                if (rs == 0x08u) { target = branchTarget; return Flow::Branch; }
++                return raw == 0x42000018u ? Flow::End : Flow::Next; // ERET
++            default:
++                return Flow::Next;
++            }
++        };
++
++        size_t added = 0;
++        for (const auto &function : functions)
++        {
++            if (!function.isStub || function.end <= function.start)
++                continue;
++            const uint32_t begin = function.start, end = function.end;
++            std::vector<bool> reached((end - begin) / 4u, false);
++            const auto follow = [&](uint32_t from)
++            {
++                std::vector<uint32_t> work{from};
++                while (!work.empty())
++                {
++                    uint32_t pc = work.back();
++                    work.pop_back();
++                    while (pc >= begin && pc < end && !reached[(pc - begin) / 4u] && valid(pc))
++                    {
++                        reached[(pc - begin) / 4u] = true;
++                        uint32_t target = 0;
++                        const Flow flow = flowOf(read(pc), pc, target);
++                        if (flow == Flow::Next) { pc += 4u; continue; }
++                        if (pc + 4u < end) reached[(pc + 4u - begin) / 4u] = true; // delay slot
++                        if (flow == Flow::Branch || flow == Flow::BranchAlways || flow == Flow::Jump)
++                            work.push_back(target);
++                        if (flow == Flow::Branch || flow == Flow::Call) { pc += 8u; continue; }
++                        break;
++                    }
++                }
++            };
++            follow(begin);
++            for (uint32_t pc = begin + 8u; pc < end; pc += 4u)
++            {
++                if (reached[(pc - begin) / 4u] || !valid(pc) || read(pc) == 0u)
++                    continue;
++                // The last nonzero word before pc is the delay slot, or the transfer itself when its delay
++                // slot is a NOP.
++                uint32_t last = pc - 4u;
++                while (last > begin && read(last) == 0u)
++                    last -= 4u;
++                const auto unconditional = [&](uint32_t at)
++                {
++                    uint32_t target = 0;
++                    const Flow flow = flowOf(read(at), at, target);
++                    return flow == Flow::End || flow == Flow::Jump || flow == Flow::BranchAlways;
++                };
++                if (!(last >= begin + 4u && unconditional(last - 4u)) && !(last + 8u <= pc && unconditional(last)))
++                    continue;
++                if (starts.insert(pc).second)
++                    ++added;
++                follow(pc);
++            }
++        }
++        return added;
++    }
++
+     // Every instruction that follows an unconditional transfer and its delay slot starts a block no
+     // fallthrough reaches, which is where a routine the function map missed begins (leaf handlers
+     // named only by data tables). Registering those as resume entries lets jalr/jr land on them
+@@ -2046,6 +2144,16 @@ namespace ps2recomp
+             }
+         }
+ 
++        const size_t stubTailStarts = collectStubTailStartsImpl(
++            m_functions, [this](uint32_t address) { return m_elfParser->isValidAddress(address); },
++            [this](uint32_t address) { return m_elfParser->readWord(address); }, guestFallbackEntryAddresses);
++        if (stubTailStarts > 0u)
++        {
++            std::ostringstream msg;
++            msg << "found " << stubTailStarts << " routine start(s) inside stubbed function ranges";
++            m_reporter.progress(msg.str());
++        }
++
+         // Prefer the existing wrapper when a configured entry lies inside a
+         // decoded function. If Ghidra/analyzer omitted the whole routine,
+         // synthesize a standalone guest function bounded by the next known
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 index 1b806d1..58643c2 100644
 --- a/ps2xRuntime/CMakeLists.txt

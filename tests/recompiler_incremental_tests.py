@@ -191,4 +191,11 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     assert b'if (PS2_CG_DUE()) { return; }' in code and b'eeCheckpointDue' not in code
     flushed = code.split(b'PS2_FLUSH();')[1]
     assert b'dispatchGuestBranch' in flushed.split(b'PS2_RELOAD();')[0], 'The call runs without its registers in ctx'
+    # A stub's range runs to the next known start: a routine placed after its return and padding is a start of
+    # its own, while a block the stub's own branch reaches stays part of the stub.
+    for words, expected in (((0x03e00008, 0, 0, 0, 0x24420001, 0x03e00008, 0), True),
+                            ((0x14800003, 0, 0x03e00008, 0, 0x24420001, 0x03e00008, 0), False)):
+        (root / 'fixture.elf').write_bytes(elf(words))
+        registration = run('sceIpuSync')['register_functions.cpp'][0]
+        assert (b'{4u, 1u, entry_100010' in registration) == expected, f'Routine after a stub expected={expected}'
 print('Recompiler incremental regression passed')
