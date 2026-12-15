@@ -101,6 +101,7 @@ struct Trial
     uint32_t budget = 0;
     std::vector<uint8_t> code, data;
     VU1State seed{};
+    uint32_t bodyPairs = 0; // makeComposedTrial: the leading pairs compiled alone, as a routine body
 };
 
 inline Trial makeTrial()
@@ -254,6 +255,16 @@ inline Trial makeControlTrial()
     }
     trial.pairs = static_cast<uint32_t>(pairs.size());
     trial.seed.vi[kCount] = trial.seed.vi[kAddress] = trial.seed.vi[kLink] = 0;
+    return trial;
+}
+
+// A program whose leading pairs are compiled alone, the way a routine body a game copies into a program it
+// assembles is: compiled code runs them and leaves where they end, often with writes in flight, and the core runs
+// the rest. The body is at least two pairs and stops before the E bit.
+inline Trial makeComposedTrial()
+{
+    Trial trial = makeTrial();
+    trial.bodyPairs = 2u + pick(trial.pairs - 3u);
     return trial;
 }
 

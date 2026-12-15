@@ -17,6 +17,7 @@
 #include "ps2xVu/vu_recompiler.h"
 
 #include <algorithm>
+#include <cstring>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -132,7 +133,15 @@ std::string read_text(const fs::path& path) {
     return text.str();
 }
 
+// Text equal to what the file holds is not written again: its time stamp stays, and a build that reads it at
+// configure time (game.txt) does not configure again.
 void write_text(const fs::path& path, const std::string& text) {
+    std::error_code error;
+    if (fs::is_regular_file(path, error) && fs::file_size(path, error) == text.size() && !error) {
+        std::ifstream in(path, std::ios::binary);
+        std::string held(text.size(), '\0');
+        if (in.read(held.data(), static_cast<std::streamsize>(held.size())) && held == text) return;
+    }
     write_file_atomically(path, std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 }
 
@@ -161,24 +170,54 @@ std::string game_id(std::string boot) {
 }
 
 // The PS2Recomp runtime reads cdrom0: files from a host directory and raw
-// LBN reads from a 2048-byte-sector image.
+// LBN reads from a 2048-byte-sector image. The directory ends up holding exactly the disc's files; one whose
+// bytes it holds already is not written again, so a repeated preparation leaves the time stamps of the boot
+// executable and modules alone and the build does not configure again for them.
 void extract(DiscImage& disc, const std::string& directory, const fs::path& target) {
+    if (fs::exists(target) && !fs::is_directory(target)) fs::remove(target);
     ps2native::create_directories(target);
-    std::array<std::uint8_t, 2048> sector{};
+    std::array<std::uint8_t, 2048> sector{}, held{};
+    std::set<std::string> names;
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        return text;
+    };
     for (const auto& entry : disc.list(directory)) {
         const auto name = entry.name.substr(0, entry.name.find(';'));
         const auto inner = directory.empty() ? name : directory + "/" + name;
+        names.insert(lower(name));
+        const auto path = target / from_utf8(name);
         if (entry.directory) {
-            extract(disc, inner, target / from_utf8(name));
+            extract(disc, inner, path);
             continue;
         }
-        std::ofstream out(target / from_utf8(name), std::ios::binary | std::ios::trunc);
+        if (fs::is_directory(path)) remove_directory_tree(path);
+        std::error_code error;
+        if (fs::is_regular_file(path, error) && fs::file_size(path, error) == entry.size && !error) {
+            std::ifstream in(path, std::ios::binary);
+            bool same = static_cast<bool>(in);
+            for (std::uint64_t at = 0; same && at < entry.size; at += 2048u) {
+                const auto count = static_cast<std::streamsize>(std::min<std::uint64_t>(2048u, entry.size - at));
+                disc.read_sector(entry.lba + static_cast<std::uint32_t>(at / 2048u), sector);
+                same = in.read(reinterpret_cast<char*>(held.data()), count) &&
+                       std::memcmp(held.data(), sector.data(), static_cast<size_t>(count)) == 0;
+            }
+            if (same) continue;
+        }
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
         for (std::uint64_t at = 0; at < entry.size; at += 2048u) {
             disc.read_sector(entry.lba + static_cast<std::uint32_t>(at / 2048u), sector);
             out.write(reinterpret_cast<const char*>(sector.data()),
                       static_cast<std::streamsize>(std::min<std::uint64_t>(2048u, entry.size - at)));
         }
-        if (!out) throw std::runtime_error("cannot write " + path_utf8(target / from_utf8(name)));
+        if (!out) throw std::runtime_error("cannot write " + path_utf8(path));
+    }
+    std::vector<fs::path> stale;
+    for (const auto& existing : fs::directory_iterator(target))
+        if (!names.contains(lower(path_utf8(existing.path().filename())))) stale.push_back(existing.path());
+    for (const auto& path : stale) {
+        if (fs::is_directory(path)) remove_directory_tree(path);
+        else fs::remove(path);
     }
 }
 
@@ -276,6 +315,22 @@ void select_console_firmware(const fs::path& rom0, const std::string& profile, c
     const auto selected = console_firmware_path();
     ps2native::create_directories(selected.parent_path());
     write_text(selected, firmware_metadata(game));
+}
+
+// The disc's own fields of game.txt, then the console firmware fields an earlier preparation attached:
+// attach_console_firmware recomputes those and rewrites the file only when they changed, so preparing the same
+// disc again leaves game.txt, which the build reads at configure time, as it was.
+std::string disc_metadata(const Game& game) {
+    std::string text = "id=" + game.id + "\nelf=" + game.elf + "\ncd_image=" + game.cd_image + "\n";
+    if (!fs::exists(game.dir / "game.txt")) return text;
+    std::istringstream lines(read_text(game.dir / "game.txt"));
+    for (std::string line; std::getline(lines, line);) {
+        const auto key = line.substr(0, line.find('='));
+        if (key == "rom0" || key == "rom0_sha256" || key == "console_profile" || key == "nvm" || key == "nvm_sha256" ||
+            key.starts_with("secrman_") || key == "iop_rom_module" || key == "iop_disc_module")
+            text += line + "\n";
+    }
+    return text;
 }
 
 bool attach_console_firmware(Game& game) {
@@ -518,6 +573,9 @@ bool configured_game(std::string_view cache, std::string_view id) {
     return false;
 }
 
+// Configures only for a game the build does not hold yet or a moved package: CMake tracks what it reads at configure
+// time (game.txt, the boot executable, the generated and module file lists) and configures again itself when any
+// of it changes, once instead of a second time here.
 void build(const Game& game, bool configure) {
     std::cout << "Building " << game.id << "...\n";
     apply_build_environment();
@@ -751,32 +809,25 @@ std::vector<ExecModule> xff_modules(const Game& game) {
 }
 
 // VU programs are compiled by the offline VU recompiler into vu/programs_<n>.cpp: the microcode found in the
-// game executable and its xff2 modules (ps2n_vu_discover.h), so the first run already has it, and what the game
-// ran without a translation (vu/programs.txt). A program matches by content at run time, so one that never runs
-// only costs code size.
+// game executable and its xff2 modules (ps2n_vu_discover.h), so the first run already has it. Preparation reads
+// only the original files; what a session ran without a translation (vu/programs.txt) is a diagnostic, never an
+// input. A program matches by content at run time, so one that never runs only costs code size.
 void generate_vu_programs(const Game& game) {
     const auto directory = game.dir / "vu";
-    // The content's own executable and records; for the Browser also every disc prepared for its session, so a
-    // game started from the Browser runs the same compiled programs as when launched directly.
-    std::vector<std::pair<fs::path, fs::path>> sources{{game.dir / "cd" / from_utf8(game.elf), directory / "programs.txt"}};
+    // The content's own executable; for the Browser also every disc prepared for its session, so a game started
+    // from the Browser runs the same compiled programs as when launched directly.
+    std::vector<fs::path> sources{game.dir / "cd" / from_utf8(game.elf)};
     if (game.browser() && fs::exists(game.dir / "session"))
         for (const auto& disc : fs::directory_iterator(game.dir / "session")) {
             if (disc.path().extension() != ".txt") continue;
             const auto fields = read_receipt(disc.path(), "ps2n-console-disc-v1",
                 {"id", "sha256", "elf_sha256", "game_directory", "elf", "cd_image", "guest", "disc_type", "image_size"});
             const fs::path content = from_utf8(fields.at("game_directory"));
-            sources.push_back({from_utf8(fields.at("elf")), content / "vu" / "programs.txt"});
+            sources.push_back(from_utf8(fields.at("elf")));
         }
     std::vector<ps2n_vu::Program> programs;
     std::map<std::pair<uint32_t, std::vector<uint32_t>>, size_t> index;
-    for (const auto& [elf_path, input] : sources) {
-        std::vector<ps2n_vu::Record> records;
-        if (fs::exists(input)) {
-            if (fs::file_size(input) > 32 * 1024 * 1024) throw std::runtime_error("VU program record limit exceeded");
-            std::istringstream lines(read_text(input));
-            for (std::string line; std::getline(lines, line);)
-                if (!line.empty()) records.push_back(ps2n_vu::parse_line(line));
-        }
+    for (const auto& elf_path : sources) {
         // The executable, then the xff2 modules beside it (their uploads are data the game links itself), each
         // starting 16-byte aligned after a word no VIF code uses, so no upload runs from one file into the next.
         std::vector<uint8_t> elf;
@@ -788,11 +839,11 @@ void generate_vu_programs(const Game& game) {
             const auto bytes = read_file(path);
             elf.insert(elf.end(), bytes.begin(), bytes.end());
         }
-        auto discovery = ps2n_vu::discover(elf, records);
+        auto discovery = ps2n_vu::discover(elf);
         if (discovery.images)
-            std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images, "
-                      << discovery.entries << " entries; " << discovery.folded << " of " << records.size()
-                      << " recorded entries inside them\n";
+            std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images ("
+                      << discovery.rawImages << " outside MPG uploads), " << discovery.bodies << " routine bodies, "
+                      << discovery.entries << " entries\n";
         // The same program from two discs (a shared library) is compiled once, with every entry.
         for (auto& program : discovery.programs) {
             auto [it, added] = index.emplace(std::make_pair(program.unit, program.words), programs.size());
@@ -927,7 +978,7 @@ void ensure_prepared(Game& game, bool configure = false) {
             target << "0x" << std::hex << address;
             imports.insert(target.str());
         }
-    if (add_entry_points(game, imports)) std::cout << "Declared entry points imported by captured modules\n";
+    if (add_entry_points(game, imports)) std::cout << "Declared entry points the game's modules import\n";
     restore_heuristic_stores(game);
     restore_runtime_stubs(game);
     ps2native::create_directories(game.dir / "generated");
@@ -1079,8 +1130,8 @@ Game prepare_elf(const fs::path& input) {
     std::ofstream(game.dir / "disc.iso", std::ios::binary | std::ios::trunc);
     game.cd_image = path_utf8(game.dir / "disc.iso");
     analyze(game);
-    write_text(game.dir / "game.txt", "id=" + game.id + "\nelf=" + game.elf + "\ncd_image=" + game.cd_image + "\n");
-    ensure_prepared(game, true);
+    write_text(game.dir / "game.txt", disc_metadata(game));
+    ensure_prepared(game);
     std::cout << "Prepared " << path_utf8(game_executable(game)) << "\n";
     return game;
 }
@@ -1104,7 +1155,6 @@ Game prepare(const fs::path& input) {
     ps2native::create_directories(game.dir);
 
     std::cout << "Extracting disc files...\n";
-    if (fs::exists(game.dir / "cd")) remove_directory_tree(game.dir / "cd");
     extract(disc, {}, game.dir / "cd");
     if (!disc.raw_sectors()) {
         game.cd_image = path_utf8(fs::absolute(image));  // already user sectors: no copy
@@ -1114,23 +1164,13 @@ Game prepare(const fs::path& input) {
     }
 
     std::cout << "Analyzing " << game.elf << "...\n";
-    // Re-analysis rewrites config.toml; carry over the entry points declared for this game (imports of its
-    // captured modules, and those earlier preparations learned in sessions).
-    std::set<std::string> learned;
-    if (fs::exists(game.dir / "config.toml")) {
-        constexpr std::string_view key = "\"entry@";
-        const auto previous = read_text(game.dir / "config.toml");
-        for (auto at = previous.find(key); at != previous.npos; at = previous.find(key, at + 1)) {
-            const auto end = previous.find('"', at + key.size());
-            if (end != previous.npos) learned.insert(previous.substr(at + key.size(), end - at - key.size()));
-        }
-    }
+    // Re-analysis rewrites config.toml from the original files alone: no entry point of an earlier preparation or
+    // session carries over (the imports of modules prepared from the disc are declared again when they build).
     analyze(game);
-    (void)add_entry_points(game, learned);
-    write_text(game.dir / "game.txt", "id=" + game.id + "\nelf=" + game.elf + "\ncd_image=" + game.cd_image + "\n");
+    write_text(game.dir / "game.txt", disc_metadata(game));
 
     std::cout << "Recompiling with PS2Recomp...\n";
-    ensure_prepared(game, true);
+    ensure_prepared(game);
     std::cout << "Prepared " << path_utf8(game_executable(game)) << "\n";
     return game;
 }

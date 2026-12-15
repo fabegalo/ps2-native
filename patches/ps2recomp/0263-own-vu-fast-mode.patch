@@ -3591,7 +3591,7 @@ index 9d81ffa..94fa31e 100644
                      const uint32_t cyclePos = nextCyclePos;
                      const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..72a04bf 100644
+index 8c19c37..308ccbd 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,66 +1,30 @@
@@ -3765,7 +3765,8 @@ index 8c19c37..72a04bf 100644
 -    const long double i = operand(m_state.i);
 -
 -    if (op < 0x3Cu)
--    {
++    if (m_fast)
+     {
 -        if (op <= 0x03u)
 -            result = vs(component) + vt(op & 3u);
 -        else if (op <= 0x07u)
@@ -3777,7 +3778,10 @@ index 8c19c37..72a04bf 100644
 -        else if (op >= 0x18u && op <= 0x1Bu)
 -            result = vs(component) * vt(op & 3u);
 -        else
--        {
++        if (m_fastFlagCount == kFastFlagEntries)
++            fastCommit(m_cycle);
++        if (m_fastFlagCount == kFastFlagEntries)
+         {
 -            switch (op)
 -            {
 -            case 0x1Cu:
@@ -3852,8 +3856,7 @@ index 8c19c37..72a04bf 100644
 -    else if (special >= 0x18u && special <= 0x1Bu)
 -        result = vs(component) * vt(special & 3u);
 -    else
-+    if (m_fast)
-     {
+-    {
 -        switch (special)
 -        {
 -        case 0x1Cu:
@@ -3902,10 +3905,7 @@ index 8c19c37..72a04bf 100644
 -            result = acc(component) - vs(component) * vt(component);
 -            break;
 -        case 0x2Eu:
-+        if (m_fastFlagCount == kFastFlagEntries)
-+            fastCommit(m_cycle);
-+        if (m_fastFlagCount == kFastFlagEntries)
-         {
+-        {
 -            static constexpr uint8_t left[4] = {1u, 2u, 0u, 3u};
 -            static constexpr uint8_t right[4] = {2u, 0u, 1u, 3u};
 -            result = component == 3u
@@ -4915,7 +4915,7 @@ index 8c19c37..72a04bf 100644
          if (decoded.iBit)
          {
              runUpper();
-@@ -1856,15 +1051,643 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1856,15 +1051,674 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -5150,7 +5150,9 @@ index 8c19c37..72a04bf 100644
 +    // here or by compiled code) and at each other taken branch while this core runs code without a translation. A
 +    // miss at any of them is recorded (once per PC and state), so the next build compiles code entered that way:
 +    // a loop the core reaches in a state no translation starts from stays compiled from then on.
-+    bool lookup = m_aotEnabled, record = true, finishing = false;
++    // After compiled code leaves one pair to the core (an XGKICK while PATH1 is busy, a D/T bit), the core runs
++    // that pair and looks compiled code up again at the next one.
++    bool lookup = m_aotEnabled, record = true, finishing = false, resume = false;
 +    const VuInterpretedRun report = g_vuInterpretedRun.load(std::memory_order_relaxed);
 +    uint32_t stretchPc = m_state.pc, stretchReason = 0xFFu; // 0xFF: no lookup (compiled code disabled)
 +    uint64_t stretchStart = interpretedPairs;
@@ -5184,6 +5186,7 @@ index 8c19c37..72a04bf 100644
 +            }
 +            if (status == AotStatus::Budget)
 +                finishing = true;
++            resume = status == AotStatus::Unsupported;
 +            if (status != AotStatus::Missing)
 +                continue;
 +        }
@@ -5224,6 +5227,9 @@ index 8c19c37..72a04bf 100644
 +            lookup = true;
 +            record = true;
 +        }
++        else if (resume && !finishing)
++            lookup = true;
++        resume = false;
 +    }
 +    reportStretch();
 +    fastLeave(programEnded);
@@ -5310,6 +5316,13 @@ index 8c19c37..72a04bf 100644
 +                                std::memcmp(program.words, region, program.regionBytes) == 0);
 +            slot->candidates.push_back({&program, &entry, whole});
 +        }
++        // The one that checks the most code first: a whole routine before the copy of its body alone.
++        std::stable_sort(slot->candidates.begin(), slot->candidates.end(), [](const ProgramCandidate &a, const ProgramCandidate &b) {
++            const auto span = [](const ProgramCandidate &c) {
++                return c.entry->checkHi ? c.entry->checkHi - c.entry->checkLo : c.program->regionBytes;
++            };
++            return span(a) > span(b);
++        });
 +    }
 +    // A PC with nothing compiled records a few entry states, then stops measuring: a loop the core runs in
 +    // ever-changing states would otherwise pay for the measurement at every taken branch.
@@ -5320,14 +5333,32 @@ index 8c19c37..72a04bf 100644
 +    fastCommit(m_cycle);
 +    thread_local std::string state;
 +    entryState(state);
-+    for (const ProgramCandidate &candidate : slot->candidates)
++    const auto exact = [&]() -> const ProgramCandidate * {
++        for (const ProgramCandidate &candidate : slot->candidates)
++            if (candidate.entry->stateSize == state.size() &&
++                (state.empty() || std::memcmp(candidate.entry->state, state.data(), state.size()) == 0))
++                return &candidate;
++        return nullptr;
++    };
++    const ProgramCandidate *found = exact();
++    // The core issues the first pair only once what it reads has landed (fastStep): when a write in flight delays
++    // it, waiting here is what the core does first, and what is still in flight then is the state to look up. A
++    // jump through a register whose delay slot loads that register lands here with nothing else pending.
++    if (!found && !state.empty() && !slot->candidates.empty())
 +    {
-+        if (candidate.entry->stateSize != state.size() ||
-+            (!state.empty() && std::memcmp(candidate.entry->state, state.data(), state.size()) != 0))
-+            continue;
++        const uint64_t ready = fastReadyCycle(decodeInstructionPair(code, pc));
++        if (ready > m_cycle && ready < budgetEnd)
++        {
++            m_cycle = ready;
++            fastCommit(m_cycle);
++            entryState(state);
++            found = exact();
++        }
++    }
++    if (found)
++    {
 +        ++aotPrograms;
-+        return static_cast<AotStatus>(
-+            candidate.program->fn(*this, pc - candidate.entry->offset, candidate.entry->node, budgetEnd, candidate.whole));
++        return static_cast<AotStatus>(found->program->fn(*this, pc - found->entry->offset, found->entry->node, budgetEnd, found->whole));
 +    }
 +    // Only register writes in flight (VF, VI, ACC lanes and the drain), none of them read by the settled entry
 +    // before it lands: the values are in the registers already, so the program runs as entered settled, and
@@ -12600,10 +12631,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..e48dba7
+index 0000000..1c49e55
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1544 @@
+@@ -0,0 +1,1551 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -13596,6 +13627,13 @@ index 0000000..e48dba7
 +    };
 +    for (;;)
 +    {
++        // Past the code this program holds (a routine body the game copied into a program it assembled ends here):
++        // the runtime looks up what follows at once. A branch out of it leaves for the core to resolve.
++        if (!inRegion(offset) && s.branch == Abs::Branch::None)
++        {
++            exitHere("Exited");
++            break;
++        }
 +        if (!inRegion(offset) || (s.branch != Abs::Branch::None && !inRegion(s.target) && s.branch != Abs::Branch::Register))
 +        {
 +            exitHere("Unsupported");

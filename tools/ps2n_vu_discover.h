@@ -6,9 +6,15 @@
 // word does not. Routines that other uploads call have no E bit and must show ten times the NOP density.
 // Programs start where the executable calls them (VCALLMS immediates for VU0, MSCAL words), at the start of an
 // uploaded segment, after the delay slot of an E bit, of an unconditional B or JR (code nothing falls into) and of
-// BAL or JALR (where the callee returns, in any state), and where JR or JALR jumps through a VI just set from a
-// constant. Programs of one image whose regions overlap become one
-// program with several entries. Recorded programs (vu/programs.txt) stay the fallback for what this misses.
+// BAL or JALR (where the callee returns, in any state), after an XGKICK (where the core resumes compiled code after
+// running it while PATH1 is busy), and where JR or JALR jumps through a VI just set from a
+// constant. Programs of one image whose regions overlap become one program with several entries.
+// Microcode also sits in the executable outside MPG packets: a routine library the game uploads or copies into the
+// programs it assembles itself (stub calls to resident routines with routine bodies inlined between them), each
+// routine aligned after zero pairs. It is
+// found by the NOP words of both halves, which neither EE code nor its COP2 macros use, and compiled twice: each
+// routine whole, and its body without the JR or E bit that ends it, which leaves for the core where the copy ends.
+// Preparation reads only the original files: records of earlier sessions are diagnostics, never an input here.
 #pragma once
 
 #include "ps2n_vu_programs.h"
@@ -28,10 +34,11 @@ struct Image {
     std::vector<uint8_t> code = std::vector<uint8_t>(0x4000, 0); // micro memory bytes
     std::vector<uint8_t> present = std::vector<uint8_t>(0x4000 / 8, 0); // per pair: uploaded by the run
     uint32_t lo = 0x4000, hi = 0;
+    bool raw = false; // a library outside MPG packets: laid out from address 0, VU1, positions not the game's
 };
 
 struct Discovery {
-    size_t images = 0, entries = 0, folded = 0;
+    size_t images = 0, rawImages = 0, entries = 0, bodies = 0;
     std::vector<Program> programs;
 };
 
@@ -78,9 +85,58 @@ inline bool looks_like_code(const Image& image) {
     return upperNop * 5 >= pairs && lowerNop * 10 >= pairs;
 }
 
+// The NOP of either half exactly: an upper NOP has no destination (a COP2 VNOP macro of EE code differs there).
+inline bool nop_pair(uint32_t lower, uint32_t upper) {
+    return (upper & 0x07FFFFFFu) == 0x2FFu || lower == 0x8000033Cu;
+}
+
+// Raw microcode: 8-byte aligned runs outside the MPG uploads where pairs with a NOP are never more than
+// kRawGap pairs apart, at least kRawMinPairs long, and a NOP in at least a quarter of the pairs.
+constexpr size_t kRawGap = 16, kRawMinPairs = 8;
+
+inline std::vector<std::pair<size_t, size_t>> raw_runs(const std::vector<uint8_t>& elf, const std::vector<uint8_t>& uploaded) {
+    std::vector<std::pair<size_t, size_t>> runs; // byte offsets, end exclusive
+    size_t start = 0, last = 0, nops = 0;
+    bool open = false;
+    const auto close = [&] {
+        const size_t pairs = (last + 8 - start) / 8;
+        if (open && pairs >= kRawMinPairs && nops * 4 >= pairs) runs.push_back({start, last + 8});
+        open = false;
+    };
+    for (size_t at = 0; at + 8 <= elf.size(); at += 8) {
+        if (uploaded[at / 4] || uploaded[at / 4 + 1]) {
+            close();
+            continue;
+        }
+        if (!nop_pair(word_at(elf, at), word_at(elf, at + 4))) continue;
+        if (open && (at - last) / 8 > kRawGap) close();
+        if (!open) {
+            open = true;
+            start = at;
+            nops = 0;
+        }
+        last = at;
+        ++nops;
+    }
+    close();
+    return runs;
+}
+
+// Past all-zero pairs from `pc`: the padding that aligns the next routine (to 16 bytes in libraries).
+inline uint32_t past_padding(const Image& image, uint32_t pc) {
+    while (pc + 8 <= image.hi && image.present[pc / 8] && word_at(image.code, pc) == 0 && word_at(image.code, pc + 4) == 0)
+        pc += 8;
+    return pc;
+}
+
+// A routine ends at a JR (not in an I-bit pair) or an E bit; its delay slot follows.
+inline bool ends_routine(uint32_t lower, uint32_t upper) {
+    return ((upper >> 30) & 1u) || (!((upper >> 31) & 1u) && ps2x::vu::lowerOpHi(lower) == 0x24u);
+}
+
 }  // namespace detail
 
-inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Record>& recorded) {
+inline Discovery discover(const std::vector<uint8_t>& elf) {
     using namespace ps2x::vu;
     Discovery result;
     // Addresses the executable starts programs at.
@@ -95,12 +151,13 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
     // Images: runs of MPG packets; identical images once.
     std::vector<Image> images;
     std::set<std::string> seen;
-    std::vector<uint8_t> used(elf.size() / 4 + 1, 0);
+    std::vector<uint8_t> used(elf.size() / 4 + 2, 0), uploaded(elf.size() / 4 + 2, 0);
     for (size_t start = 0; start + 4 <= elf.size(); start += 4) {
         uint32_t addr = 0, count = 0;
         if (used[start / 4] || !detail::mpg_at(elf, start, addr, count)) continue;
         Image image;
-        for (size_t at = start; at + 4 <= elf.size();) {
+        size_t end = start;
+        for (size_t at = start; at + 4 <= elf.size(); end = at) {
             if (detail::mpg_at(elf, at, addr, count)) {
                 // A packet over micro memory this run already filled starts the next upload (games keep several
                 // back to back): it becomes an image of its own instead of overwriting this one.
@@ -120,9 +177,35 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
             }
         }
         if (!detail::looks_like_code(image)) continue;
+        std::fill(uploaded.begin() + start / 4, uploaded.begin() + end / 4, uint8_t{1});
         std::string key(reinterpret_cast<const char*>(image.present.data()), image.present.size());
         key.append(reinterpret_cast<const char*>(image.code.data()), image.code.size());
         if (seen.insert(std::move(key)).second) images.push_back(std::move(image));
+    }
+    // Raw microcode, each run from address 0 in pieces of at most micro memory, cut after a routine's delay slot.
+    for (const auto& [runStart, runEnd] : detail::raw_runs(elf, uploaded)) {
+        for (size_t from = runStart; from < runEnd;) {
+            size_t to = std::min(runEnd, from + 0x4000);
+            if (to < runEnd)
+                for (size_t at = to - 16; at > from; at -= 8)
+                    if (detail::ends_routine(detail::word_at(elf, at), detail::word_at(elf, at + 4))) {
+                        to = at + 16;
+                        break;
+                    }
+            Image image;
+            image.raw = true;
+            std::memcpy(image.code.data(), elf.data() + from, to - from);
+            std::fill_n(image.present.begin(), (to - from) / 8, uint8_t{1});
+            image.lo = 0;
+            image.hi = static_cast<uint32_t>(to - from);
+            std::string key(reinterpret_cast<const char*>(image.present.data()), image.present.size());
+            key.append(reinterpret_cast<const char*>(image.code.data()), image.code.size());
+            if (seen.insert(std::move(key)).second) {
+                images.push_back(std::move(image));
+                ++result.rawImages;
+            }
+            from = to;
+        }
     }
     result.images = images.size();
 
@@ -157,8 +240,8 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
     };
     std::vector<Cluster> clusters;
     for (const Image& image : images) {
-        // VU0 code is called by VCALLMS and fits its 4 KiB; everything else is VU1's.
-        bool vu0 = image.hi <= 0x1000u;
+        // VU0 code is called by VCALLMS and fits its 4 KiB; everything else is VU1's, raw libraries included.
+        bool vu0 = !image.raw && image.hi <= 0x1000u;
         if (vu0) {
             vu0 = false;
             for (const uint32_t pc : vcallms) vu0 = vu0 || (pc < 0x1000u && image.present[pc / 8]);
@@ -175,11 +258,20 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
             // point, which the callee's JR reaches in whatever state it leaves in. A settled entry there also serves
             // the states whose writes land before the code reads them.
             const uint32_t op = iBit ? 0u : lowerOpHi(lower);
-            if (((upper >> 30) & 1u) || op == 0x20u || op == 0x24u || op == 0x21u || op == 0x25u)
+            // Nothing falls past an E bit, B or JR: what starts there is the next routine, after its alignment.
+            if (((upper >> 30) & 1u) || op == 0x20u || op == 0x24u)
+                starts.insert(detail::past_padding(image, pc + 16));
+            else if (op == 0x21u || op == 0x25u)
                 starts.insert(pc + 16);
+            // An XGKICK while the last PATH1 transfer is busy leaves that pair to the core, which resumes compiled
+            // code at the next one.
+            if (op == 0x40u && ((lower >> 6) & 0x1Fu) == 0x1Bu && (lower & 0x3Fu) == 0x3Cu) starts.insert(pc + 8);
         }
-        for (const uint32_t pc : vu0 ? vcallms : mscal) starts.insert(pc);
-        for (const uint32_t pc : constantTargets) starts.insert(pc);
+        // Addresses mean nothing in a raw library: it lies from 0 here, wherever the game puts its routines.
+        if (!image.raw) {
+            for (const uint32_t pc : vu0 ? vcallms : mscal) starts.insert(pc);
+            for (const uint32_t pc : constantTargets) starts.insert(pc);
+        }
         // Each start's region, where every pair of it was uploaded by this image and none is reserved.
         std::vector<std::pair<Region, uint32_t>> regions;
         for (const uint32_t pc : starts) {
@@ -204,24 +296,6 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
             ++result.entries;
         }
     }
-    // A recorded entry whose region lies in a cluster with the same bytes joins it.
-    std::vector<Record> rest;
-    for (const Record& record : recorded) {
-        const uint32_t hi = record.lo + static_cast<uint32_t>(record.words.size()) * 4u;
-        bool folded = false;
-        for (Cluster& cluster : clusters) {
-            if (cluster.unit != record.unit || record.lo < cluster.lo || hi > cluster.hi ||
-                std::memcmp(cluster.image->code.data() + record.lo, record.words.data(), hi - record.lo) != 0)
-                continue;
-            if (std::find(cluster.entries.begin(), cluster.entries.end(), std::make_pair(record.pc, record.state)) ==
-                cluster.entries.end())
-                cluster.entries.push_back({record.pc, record.state});
-            folded = true;
-            break;
-        }
-        if (folded) ++result.folded;
-        else rest.push_back(record);
-    }
     // Programs match by unit and words wherever they sit, so equal ones from different images are one program.
     std::map<std::pair<uint32_t, std::vector<uint32_t>>, size_t> index;
     const auto add = [&](Program program) {
@@ -240,7 +314,41 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
         for (const auto& [pc, state] : cluster.entries) program.entries.push_back({pc - cluster.lo, state});
         add(std::move(program));
     }
-    for (Program& program : group(rest)) add(std::move(program));
+    // Routine bodies of raw libraries: from the start after the previous routine's delay slot up to the JR or E bit
+    // ending it, without them. A copy inlined into a program the game assembles matches this, and compiled code
+    // leaves where the body ends, for the core to run what the game put after it. Entries: the body start and the
+    // targets of its branches (loops the core may reach by a taken branch).
+    for (const Image& image : images) {
+        if (!image.raw) continue;
+        uint32_t start = 0;
+        for (uint32_t pc = 0; pc + 8 <= image.hi; pc += 8) {
+            const uint32_t lower = detail::word_at(image.code, pc), upper = detail::word_at(image.code, pc + 4);
+            if (!detail::ends_routine(lower, upper)) continue;
+            if (pc > start) {
+                Program body{static_cast<uint32_t>(Unit::VU1), start, std::vector<uint32_t>((pc - start) / 4), {}};
+                std::memcpy(body.words.data(), image.code.data() + start, pc - start);
+                bool usable = true;
+                body.entries.push_back({0u, std::string()});
+                for (uint32_t at = start; at < pc && usable; at += 8) {
+                    const DecodedPair decoded = decodePairAt(Unit::VU1, image.code.data(), at);
+                    usable = !decoded.upperUsage.reserved && !decoded.lowerUsage.reserved;
+                    if (usable && !decoded.iBit && isStaticBranch(decoded.lower)) {
+                        const uint32_t target = branchTargetOf(at, decoded.lower, 0x4000u);
+                        if (target >= start && target < pc &&
+                            std::find(body.entries.begin(), body.entries.end(), std::make_pair(target - start, std::string())) ==
+                                body.entries.end())
+                            body.entries.push_back({target - start, std::string()});
+                    }
+                }
+                if (usable) {
+                    result.entries += body.entries.size();
+                    ++result.bodies;
+                    add(std::move(body));
+                }
+            }
+            start = detail::past_padding(image, pc + 16);
+        }
+    }
     return result;
 }
 

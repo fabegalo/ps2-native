@@ -3661,7 +3661,7 @@
       },
       {
         "file": "patches/ps2recomp/0263-own-vu-fast-mode.patch",
-        "sha256": "ff3f4f08caf61367ac83841a736c7f26ce120a7a0581e4682848a4947e4517f2",
+        "sha256": "157398d4c073be6e4599947a05e51193ae6f481dccf48f36dbfc481a1745be2d",
         "base_files": {
           "ps2xIOP/src/emulator/iop_emulator.cpp": "9224e9f285b7446e8f154e3dae1cf29beef6da1d0a745bbbf7d865b30b360c38",
           "ps2xRecomp/src/lib/ps2_recompiler.cpp": "b8797e056be61187784be26348512d76da8640c1ceedeccdbbb03f5587124ff7",
@@ -3731,7 +3731,7 @@
           "ps2xRuntime/src/lib/ps2_savestate.cpp": "fd3cffd1d0de573ff3dca7d1d30b9e8d770ac12c20f092e08846bbabbe36e61c",
           "ps2xRuntime/src/lib/ps2_transfer.cpp": "b41d7e362f7e33afc3d50aa69c8ab5b5d8ab6588d37752df18c43d124c84649b",
           "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "67221a31504743ceccaa98e85a22a36d5ef139951d5fe47b912c8158706289a4",
-          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "a1e86706bc4edc3c3b9b5319941a96d04d9876fcda64a097c1283aaf6a74c65c",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "c977d24585a2667aa533a59d33c7388cbe41376432f51b917a5363ca7a168887",
           "ps2xRuntime/src/lib/vu/ps2_vu1_detail.h": "4339bc0b4e04e3884344c31bf76e579d544fb5e59749de2938e96db0e9e69b02",
           "ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl": "1110f3114c232a5433d362d09c718eb041ca68ec6475fc7661c70ce2a89bc670",
           "ps2xRuntime/src/lib/vu/ps2_vu1_lower.cpp": "597201530e41740e262618ed03516fde6d0530f215c6eda2e0e833e90fa2a38f",
@@ -3756,7 +3756,7 @@
           "ps2xRuntime/src/lib/vu_pcsx2/pcsx2_vu1_bridge.h": "",
           "ps2xVu/CMakeLists.txt": "e35f22318f99ebbc9d45d1b0f510e5cb6d704e353579f64a9c71173af62fe383",
           "ps2xVu/include/ps2xVu/vu_recompiler.h": "88dd53df246bd0f802a1811700cbcdc98508d63e77fd61e90a9d9c40f75ca240",
-          "ps2xVu/src/vu_recompiler.cpp": "cc4f7d5eb7b2b5f5f56cf172ca8a0b4858fe4f384ff466d2847a72c5faed183f"
+          "ps2xVu/src/vu_recompiler.cpp": "bf0d94081f3df3ee45003feac27addfc760dfbc8d8c1d8260aa2de52845dc31d"
         },
         "hash_format": "utf8-lf"
       }

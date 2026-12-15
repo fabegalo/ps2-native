@@ -1,7 +1,8 @@
 // Static VU microcode discovery (tools/ps2n_vu_discover.h): uploads stored back to back over the same micro memory
 // become separate images, routines without an E bit are code only with dense NOPs, and a word no VIF code uses
 // ends an upload run (generate_vu_programs puts one between the files it scans together). Return points of
-// BAL/JALR and constant register-jump targets are entries.
+// BAL/JALR and constant register-jump targets are entries. A routine library outside MPG packets is found by its
+// NOP words and gives each routine whole and its body without the JR that ends it; EE COP2 macros are not code.
 #include "ps2n_vu_discover.h"
 
 #include <cstdio>
@@ -48,7 +49,7 @@ int main() {
         std::vector<uint8_t> bytes;
         upload(bytes, 0, program(16, 1));
         upload(bytes, 0, program(12, 2));
-        const auto found = ps2n_vu::discover(bytes, {});
+        const auto found = ps2n_vu::discover(bytes);
         expect(found.images == 2, "back-to-back uploads over the same micro memory are two images");
         expect(found.programs.size() == 2, "each image gives its program");
     }
@@ -58,14 +59,14 @@ int main() {
         routine[14].first = kJrVi15;
         std::vector<uint8_t> bytes;
         upload(bytes, 0x800, routine);
-        expect(ps2n_vu::discover(bytes, {}).images == 1, "an E-bit-free routine with dense NOPs is code");
+        expect(ps2n_vu::discover(bytes).images == 1, "an E-bit-free routine with dense NOPs is code");
 
         // The same shape with few NOPs is data, as an MPG-like word before arbitrary words is.
         for (size_t i = 0; i < routine.size(); ++i)
             if (i % 8) routine[i] = {0x12345678u + static_cast<uint32_t>(i), 0x0BADC0DEu};
         std::vector<uint8_t> data;
         upload(data, 0x800, routine);
-        expect(ps2n_vu::discover(data, {}).images == 0, "an E-bit-free run with sparse NOPs is data");
+        expect(ps2n_vu::discover(data).images == 0, "an E-bit-free run with sparse NOPs is data");
     }
     {
         // Without a separator, an upload to another address continues the image; a word no VIF code uses ends it.
@@ -75,8 +76,8 @@ int main() {
         upload(separated, 0, program(16, 3));
         for (int i = 0; i < 4; ++i) put(separated, 0xFFFFFFFFu);
         upload(separated, 0x400, program(16, 4));
-        expect(ps2n_vu::discover(joined, {}).images == 1, "uploads to distinct addresses in one run form one image");
-        expect(ps2n_vu::discover(separated, {}).images == 2, "a non-VIF word ends the upload run");
+        expect(ps2n_vu::discover(joined).images == 1, "uploads to distinct addresses in one run form one image");
+        expect(ps2n_vu::discover(separated).images == 2, "a non-VIF word ends the upload run");
     }
     {
         // A call through JALR: where the callee returns is an entry of its own, settled.
@@ -84,7 +85,7 @@ int main() {
         code[4].first = kJalrVi15Vi14;
         std::vector<uint8_t> bytes;
         upload(bytes, 0, code);
-        const auto found = ps2n_vu::discover(bytes, {});
+        const auto found = ps2n_vu::discover(bytes);
         bool returnEntry = false;
         for (const auto& found_program : found.programs)
             for (const auto& [offset, state] : found_program.entries)
@@ -101,14 +102,56 @@ int main() {
         upload(bytes, 0, program(16, 6));
         for (int i = 0; i < 4; ++i) put(bytes, 0xFFFFFFFFu);
         upload(bytes, 0x800, routine);
-        const auto found = ps2n_vu::discover(bytes, {});
+        const auto found = ps2n_vu::discover(bytes);
         bool target = false;
         for (const auto& found_program : found.programs)
             for (const auto& [offset, state] : found_program.entries)
                 target = target || (found_program.lo + offset == 0x20 && state.empty());
         expect(target, "a constant register-jump target is an entry");
     }
+    {
+        // A library of two routines between EE words, no MPG packet: each routine whole, and its body alone.
+        std::vector<uint8_t> bytes;
+        for (int i = 0; i < 64; ++i) put(bytes, 0x27BDFFF0u + static_cast<uint32_t>(i)); // EE code
+        std::vector<std::pair<uint32_t, uint32_t>> library;
+        const auto routine = [&](size_t pairs, uint32_t tag) {
+            for (size_t i = 0; i < pairs; ++i)
+                library.push_back(i % 2 ? std::make_pair(kLowerNop, 0x01E0295Eu + tag + static_cast<uint32_t>(i))
+                                        : std::make_pair(0x81E81B3Cu, kUpperNop));
+            library.push_back({kJrVi15, kUpperNop});
+            library.push_back({kLowerNop, kUpperNop});
+            library.push_back({0u, 0u}); // alignment padding before the next routine
+        };
+        routine(6, 0x100);
+        routine(9, 0x200);
+        for (const auto& [lower, upper] : library) {
+            put(bytes, lower);
+            put(bytes, upper);
+        }
+        for (int i = 0; i < 64; ++i) put(bytes, 0x27BDFFF0u + static_cast<uint32_t>(i));
+        const auto found = ps2n_vu::discover(bytes);
+        expect(found.rawImages == 1, "a routine library outside MPG packets is one raw image");
+        expect(found.bodies == 2, "each routine of the library gives its body");
+        const auto has = [&](size_t from, size_t pairs) {
+            std::vector<uint32_t> words;
+            for (size_t i = from; i < from + pairs; ++i) {
+                words.push_back(library[i].first);
+                words.push_back(library[i].second);
+            }
+            for (const auto& program : found.programs)
+                if (program.words == words && program.unit == 1 && !program.entries.empty()) return true;
+            return false;
+        };
+        expect(has(0, 8) && has(9, 11), "each routine is compiled whole, with its JR and delay slot, after padding");
+        expect(has(0, 6), "the first routine's body is compiled without its JR");
+        expect(has(9, 9), "the second routine's body, after the padding, is compiled without its JR");
+
+        // EE code full of COP2 macros (VNOP is 0x4A0002FF) is not microcode.
+        std::vector<uint8_t> macros;
+        for (int i = 0; i < 64; ++i) put(macros, i % 3 ? 0x4A0002FFu : 0x4BC0109Cu);
+        expect(ps2n_vu::discover(macros).rawImages == 0, "EE COP2 macros are not raw microcode");
+    }
     if (failures) return EXIT_FAILURE;
-    std::printf("VU discovery splits uploads, accepts NOP-dense routines and stops at non-VIF words\n");
+    std::printf("VU discovery splits uploads, finds raw routine libraries and their bodies, stops at non-VIF words\n");
     return EXIT_SUCCESS;
 }

@@ -487,13 +487,14 @@ int run_game(int argc, char** argv) {
         std::unique_ptr<ps2native::PersistentNvm> persistentNvm;
         PCSX2Audio audio;
         PS2Runtime runtime;
-        // VU programs compiled by ps2n; a program started without a translation runs in the VU core and is
-        // recorded (vu/programs.txt) for the next build.
+        // VU programs compiled by ps2n; a program started without a translation runs in the VU core. With
+        // PS2N_VU_RECORD=1 it is also recorded (vu/programs.txt) as a diagnostic: preparation never reads it.
         auto vuRecordMutex = std::make_shared<std::mutex>();
         const char* vuAot = std::getenv("PS2N_VU_AOT");
         if (!vuAot || std::strcmp(vuAot, "0")) {
             ps2n_register_vu_programs();
-            if (elf.parent_path().filename() == "cd") {
+            const char* vuRecord = std::getenv("PS2N_VU_RECORD");
+            if (vuRecord && *vuRecord == '1' && elf.parent_path().filename() == "cd") {
                 const auto dir = elf.parent_path().parent_path() / "vu";
                 ps2native::create_directories(dir);
                 const auto log = dir / "programs.txt";

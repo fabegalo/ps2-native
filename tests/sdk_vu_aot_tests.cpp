@@ -2,7 +2,8 @@
 // (PS2N_VU_AOT_EMIT) runs random microprograms in the core, records the programs and entry states it meets
 // without a translation, the way a game does, and compiles them as ps2n would; the test build links that C++
 // and runs the same programs both ways: registers, flags, Q/P/I/R, data memory and cycle counts must match,
-// and compiled code must run most of the pairs.
+// and compiled code must run most of the pairs. Composed trials compile only a program's leading pairs, as a
+// routine body found in an executable is: compiled code leaves where the body ends and the core runs the rest.
 #include "vu_random_programs.h"
 
 #include <cstdlib>
@@ -16,6 +17,13 @@ namespace
 {
 constexpr uint32_t kTrials = 2000;
 constexpr uint32_t kControlTrials = 1000; // loops and calls (vu_random::makeControlTrial)
+constexpr uint32_t kComposedTrials = 500; // a compiled body, then code it does not hold (makeComposedTrial)
+inline vu_random::Trial makeAnyTrial(uint32_t index)
+{
+    return index < kTrials ? vu_random::makeTrial()
+           : index < kTrials + kControlTrials ? vu_random::makeControlTrial()
+                                               : vu_random::makeComposedTrial();
+}
 constexpr uint32_t kFiles = 8; // translation units the programs are spread over
 }
 
@@ -29,9 +37,19 @@ int main(int argc, char **argv)
     GS gs;
     std::map<std::string, ps2x::vu::ProgramSource> programs;
     std::map<std::string, std::vector<std::string>> seen;
-    for (uint32_t index = 0; index < kTrials + kControlTrials; ++index)
+    for (uint32_t index = 0; index < kTrials + kControlTrials + kComposedTrials; ++index)
     {
-        const vu_random::Trial trial = index < kTrials ? vu_random::makeTrial() : vu_random::makeControlTrial();
+        const vu_random::Trial trial = makeAnyTrial(index);
+        if (trial.bodyPairs)
+        {
+            ps2x::vu::ProgramSource source;
+            source.unit = ps2x::vu::Unit::VU1;
+            source.words.resize(trial.bodyPairs * 2u);
+            std::memcpy(source.words.data(), trial.code.data(), trial.bodyPairs * 8u);
+            source.entries.push_back({0u, std::string()});
+            programs.emplace(ps2x::vu::programId(source) + "body", std::move(source));
+            continue;
+        }
         vu_random::run(trial, gs, [&](VU1Interpreter &vu) {
             vu.recordProgramMiss = [&](VU1Interpreter::Unit unit, uint32_t pc, uint32_t lo, const uint8_t *words, uint32_t bytes,
                                        const std::string &missState) {
@@ -121,13 +139,18 @@ int main()
         registerPrograms();
     GS gs;
     int failures = 0;
-    uint64_t programs = 0, compiledPairs = 0, interpreted = 0, budget = 0;
-    for (uint32_t index = 0; index < kTrials + kControlTrials && failures < 10; ++index)
+    uint64_t programs = 0, compiledPairs = 0, interpreted = 0, budget = 0, composedPairs = 0;
+    for (uint32_t index = 0; index < kTrials + kControlTrials + kComposedTrials && failures < 10; ++index)
     {
-        const Trial trial = index < kTrials ? makeTrial() : makeControlTrial();
+        const Trial trial = makeAnyTrial(index);
         const Snapshot reference = run(trial, gs, [](VU1Interpreter &vu) { vu.setAotEnabled(false); });
         const Snapshot compiled = run(trial, gs, [](VU1Interpreter &) {});
         failures += differs(index, trial, reference, compiled);
+        if (trial.bodyPairs)
+        {
+            composedPairs += compiled.aotPairs; // the tail is the core's by design
+            continue;
+        }
         programs += compiled.aotPrograms;
         compiledPairs += compiled.aotPairs;
         interpreted += compiled.interpretedPairs;
@@ -139,7 +162,8 @@ int main()
     std::printf("all trials: compiled programs entered %llu, pairs compiled %llu, interpreted %llu, to end a slice %llu\n",
                 static_cast<unsigned long long>(programs), static_cast<unsigned long long>(compiledPairs),
                 static_cast<unsigned long long>(interpreted), static_cast<unsigned long long>(budget));
-    if (compiledPairs == 0 || interpreted > compiledPairs / 10u)
+    std::printf("composed trials: body pairs compiled %llu\n", static_cast<unsigned long long>(composedPairs));
+    if (compiledPairs == 0 || interpreted > compiledPairs / 10u || composedPairs == 0)
         failures += 1;
     std::printf(failures ? "VU AOT: %d failures\n" : "VU AOT programs match the core%.0d\n", failures);
     return failures ? 1 : 0;

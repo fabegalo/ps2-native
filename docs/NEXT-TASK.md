@@ -1,23 +1,39 @@
 # Próxima execução — Killzone, God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
 
-## Atual — preparação única: VU estática nos seis jogos (15/12/2026)
+## Atual — preparação integralmente offline nos seis jogos (15/12/2026)
 
-Preparação sem registros de sessão (`vu/programs.txt` afastado), sessões de 100 s a frio sem controle, `PS2N_VU1_THREAD=1`, Windows x64, RTX 4070; parte das sessões dividiu a máquina com builds de outro projeto, então vblank/s é indicativo. Nenhuma sessão reportou alvo EE ausente.
+`ps2n prepare` de cada disco sem registros de sessão; sessões de 100 s a frio sem controle (Black também a partir do savestate `m1`), `PS2N_VU1_THREAD=1`, Windows x64, RTX 4070. Parte das sessões dividiu a máquina com builds de outro projeto, então o vblank/s é só indicativo. Nenhuma sessão reportou alvo EE ausente. A descoberta acha também as bibliotecas de rotinas VU guardadas cruas no executável, que o jogo copia para os programas que monta: o Killzone tem 6 imagens dessas, com 124 corpos de rotina.
 
-| Jogo | Microcódigo achado | VU compilada / interpretada (pares) | vblank/s |
-|---|---|---|---|
-| Super Bust-A-Move | 1 imagem, 44 entradas | VU sem uso | 59–60 |
-| God of War | 7 imagens, 460 entradas | 4,34 G / 33 M (0,76%) | ~60 |
-| Black (savestate m1) | 26 imagens, 770 entradas | 8,32 G / 45 mil, todos de instruções sem suporte | ~25 fps, igual à revisão anterior |
-| Killzone | 1 imagem (VU0), 35 entradas | VU1: 0 / 6,5 M | 47–60 |
-| Simpsons Hit & Run | 2 imagens, 103 entradas | 90 M / 0 | ~40 após carregar |
-| Shadow of the Colossus | 13 imagens (MANAGER.XFF), 854 entradas | 2,97 G / 0,63 M (antes 0 / 261 M) | ~3 nos primeiros 40 s, depois 22–30 |
+| Jogo | Preparação | Microcódigo achado | VU compilada / interpretada (pares) | vblank/s | Pico |
+|---|---|---|---|---|---|
+| Super Bust-A-Move | 8,5 min | 1 imagem | VU sem uso | 59–60 | — |
+| God of War | 9,9 min | 7 imagens, 480 entradas | 6,36 G / 48 M (0,75%) | ~60 | 675 MiB |
+| Black (m1) | 6,4 min | 29 imagens (3 cruas), 15 corpos, 872 entradas | 7,95 G / 2,05 M (0,026%) | 47–59 | 694 MiB |
+| Killzone | 7,1 min | 7 imagens (6 cruas), 124 corpos, 513 entradas | VU1 7,4 M / 0,49 M (6,3%; antes 0 / 6,5 M) | 28–60 | 654 MiB |
+| Simpsons Hit & Run | 18,2 min | 2 imagens, 175 entradas | 58 M / 0 | ~40 após carregar | 688 MiB |
+| Shadow of the Colossus | 16,9 min | 13 imagens (MANAGER.XFF), 1349 entradas | 4,68 G / 0,26 M | ~3 nos primeiros 40 s, depois 20–46 | 678 MiB |
+
+O resíduo do Black caiu de 11,9 M para 2,05 M pares: num salto por registrador cuja delay slot carrega o registrador lido pelo destino, o núcleo aplica o stall do primeiro par antes da busca (o que `fastStep` faria) e, assim assentado, entra na variante compilada.
+
+Tempo de preparação: a compilação C++ do EE domina a primeira importação. No Killzone são 245 MiB de C++ para um ELF de 4,3 MiB, 165 CPU-min e 9,8 min em 16 threads; a função mais lenta leva 38 s no MSVC `/O2` (55 s com `/O1`). Numa re-preparação, ~5 min eram custo fixo: o disco reextraído e o `game.txt` regravado mudavam os mtimes de entradas do configure, e o ninja regenerava o CMake (88 s de configure e 36 s de geração para os 24 jogos da árvore); depois o `prepare` forçava um segundo configure. Agora a extração só regrava arquivos com bytes diferentes, o `game.txt` fica igual e o configure só roda quando o CMake o pede. A re-preparação do Black caiu de 6,4 min para 41 s.
 
 Pendências, em ordem:
-1. GoW: 313 M → 33 M pares interpretados com o retorno de BAL/JALR e os alvos constantes de JR/JALR como inícios, e a faixa conferida só pelo alcance local (o despacho para pontos de retorno exige a região inteira). Resta `0x1238` (16 M): rotina curta que retorna por JR nos primeiros pares, onde a equivalência de tempo recusa estados em voo, já que o alvo do salto pode ler a escrita pendente.
-2. Killzone: 187 das 340 regiões VU1 registradas não existem em nenhum arquivo do disco (tabela de stubs a cada `0x30`, montada em execução). Exige a descoberta complementar automatizada da preparação (sessão isolada e limitada, cartões/NVM temporários), ainda não implementada.
-3. SotC: a partida lenta não é VU. A thread do jogo gasta ~50% em unwind de exceções C++ do escalonador EE (`blockCurrent`, `sleepCurrent`, `waitSemaphore`, `transferIfRequested`), que troca de thread lançando exceção. Trocar esse mecanismo é decisão de fronteira do runtime HLE: propor ao mantenedor antes.
-4. Itens ainda abertos da consolidação: descoberta complementar automatizada (2), XFF/overlays sem o laço de captura em `run()`, ps2fp, "Formatting failed" e savestates anteriores a 1ff3f2c (recusados: o componente MVU_ saiu com o microVU).
+1. Decisão de toolchain (mantenedor): clang-cl 23 compila o EE do Killzone em 57–61 CPU-min e 3,6–3,9 min (2,7–2,9×; a função mais lenta em 10 s). Misturar compiladores quebra o ABI: `PS2Runtime::Load128` (método que devolve `__m128i`) recebe argumentos deslocados e o jogo cai no boot. Exige compilar tudo com clang-cl ou tirar esse padrão da API do runtime. Também é dependência nova (LLVM). FPS e equivalência ainda não foram medidos.
+2. Killzone: o resíduo VU1 são os stubs de 2–3 pares montados em execução (`IADDIU vi1,vi0,imm; JALR`, fim `NOP[E]`), com imediatos escolhidos pelo EE. Alternativas: (a) entradas com imediato mascarado, que mudam o contrato do registro VU; (b) avaliação estática da rotina EE que monta os programas; (c) manter, pois são poucos pares por chamada e o núcleo é exato.
+3. GoW `0x1238` (16 M): rotina curta que retorna por JR nos primeiros pares, onde a equivalência de tempo recusa estados em voo.
+4. SotC: a partida lenta não é VU. É o unwind de exceções C++ do escalonador EE (`blockCurrent`, `sleepCurrent`, `waitSemaphore`, `transferIfRequested`), e trocar esse mecanismo é decisão de fronteira do runtime HLE.
+5. Dependências de sessão (regra offline de 15/12): módulos EE fora do xff2 (Killzone `MODULES/*.REL` em SNR2, overlays) só entram pelo laço de captura `guest-load` de `ps2n run`; o Browser aprende a entrada do OSDSYS num primeiro boot (`--prepare-exec`). Ambos precisam de derivação estática.
+6. ps2fp, "Formatting failed" e savestates anteriores a 1ff3f2c (recusados: o componente MVU_ saiu com o microVU).
+
+| Componente | Origem na preparação | Dependência de sessão |
+|---|---|---|
+| EE executável principal | análise estática do ELF | nenhuma |
+| Módulos xff2 (SotC) | `link_xff_file` e importações declaradas | nenhuma |
+| Outros módulos/overlays EE | só captura `guest-load` | obrigatória (lacuna 5) |
+| BIOS/Browser | OSDSYS descompactado offline | entrada aprendida no boot (lacuna 5) |
+| IOP | residentes da ROM e substitutos SIF do disco | nenhuma; IRX restantes interpretados com aviso |
+| VU0/VU1 | MPG, bibliotecas cruas, corpos de rotina | nenhuma; `PS2N_VU_RECORD=1` só diagnostica |
+| Pipelines GS (VkPipelineCache) | — | cache opcional de desempenho |
 
 ## Atual — alpha nativa e CI de release em seis plataformas (07/12/2026)
 
