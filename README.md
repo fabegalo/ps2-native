@@ -62,7 +62,7 @@ Screenshots are from the native executables built by `ps2n` from the user's own 
 | Subsystem | Today | Still missing |
 |---|---|---|
 | **EE (R5900)** | [PS2Recomp](https://github.com/ran-j/PS2Recomp) static recompilation with ~170 versioned patches; code the game loads or relinks itself is captured and prepared as native modules | Wider game coverage; ps2autotests output for ELFs started without a disc |
-| **VU0 / VU1** | VU0 macro mode translated with the EE; VU0/VU1 microprograms on the VU interpreter with ahead-of-time VU1 blocks, VU1 on its own thread by default (`PS2N_VU1_THREAD=0` for synchronous diagnostics) | VU1 native path for ARM64 |
+| **VU0 / VU1** | VU0 macro mode translated with the EE; VU0/VU1 microprograms found in the executable and compiled offline by PS2Recomp's own VU recompiler, the own scalar core only for code not yet prepared; VU1 on its own thread by default (`PS2N_VU1_THREAD=0` for synchronous diagnostics) | VU1 native path for ARM64 |
 | **Graphics** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) on Vulkan (Fidelity and Enhanced modes), GS on its own thread, PATH1/2/3 and IPU video | D3D12/Metal; per-scene speed tuning |
 | **IOP, sound and devices** | ps2xIOP with HLE and original disc modules, PCSX2 SPU2 at 48 kHz, CDVD/DVD-9, shared memory cards, IPU | More IOP services; audio and save certification |
 | **Input** | DualShock 2 through SDL3 (buttons, sticks, analog pressure, rumble, hotplug), keyboard fallback | Remapping in the launcher |
@@ -108,7 +108,7 @@ Execution uses the pinned [PS2Recomp](https://github.com/ran-j/PS2Recomp) submod
 ./out/build/ps2n play your-disc.cue
 ```
 
-VIF1/VU1 and GS output run on their own thread by default; no environment variable is required. Set `PS2N_VU1_THREAD=0` only for synchronous diagnostics. `ps2n play` keeps each prepared game under `out/build/games/<id>` and recompiles automatically when the runtime reports a missing entry point. The first preparation takes several minutes; compatibility depends on PS2Recomp and on the game.
+VIF1/VU1 and GS output run on their own thread by default; no environment variable is required. Set `PS2N_VU1_THREAD=0` only for synchronous diagnostics. `ps2n play` keeps each prepared game under `out/build/games/<id>`. Preparation finds EE routines and VU microprograms by analysis, without play sessions; a missing EE entry stops the session as a reported preparation gap instead of being learned. The first preparation takes several minutes; compatibility depends on PS2Recomp and on the game.
 
 Experimental firmware path: `ps2n prepare-bios <ROM0> <console-profile> <NVM|--virtual-nvm>` prepares the original OSDSYS ELF with revision/profile/NVM checks; `ps2n bios` with the same arguments also starts it. For supported packed payloads, the first run captures and verifies the original loader output, prepares the decompressed OSDSYS module by content hash, and relaunches automatically; later runs reuse it. Browser boot and navigation must be validated for each revision. Originals remain read-only.
 
@@ -132,4 +132,4 @@ Contributions should include focused tests and evidence, keep a shared C++20 cor
 
 ## License
 
-Original ps2-native code retains **[BSD-3-Clause](LICENSE)**. The directly compiled [PS2Recomp HLE kernel](licenses/PS2Recomp/NOTICE) is **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; combined binaries must comply with GPL-3.0, including corresponding source. The PCSX2 SPU2 and microVU components compiled into the games are GPL-3.0 as well. Firmware, games, device-specific NVM and proprietary translated code are not included. See [licensing decisions](docs/LICENSE-DECISION.md).
+Original ps2-native code retains **[BSD-3-Clause](LICENSE)**. The directly compiled [PS2Recomp HLE kernel](licenses/PS2Recomp/NOTICE) is **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; combined binaries must comply with GPL-3.0, including corresponding source. The PCSX2 SPU2 component compiled into the games is GPL-3.0 as well; the PCSX2 microVU was removed on 2026-12-13, and VU microcode now runs through PS2Recomp's own offline VU recompiler. Firmware, games, device-specific NVM and proprietary translated code are not included. See [licensing decisions](docs/LICENSE-DECISION.md).

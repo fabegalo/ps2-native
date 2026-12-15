@@ -1,5 +1,24 @@
 # Próxima execução — Killzone, God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
 
+## Atual — preparação única: VU estática nos seis jogos (15/12/2026)
+
+Preparação sem registros de sessão (`vu/programs.txt` afastado), sessões de 100 s a frio sem controle, `PS2N_VU1_THREAD=1`, Windows x64, RTX 4070; parte das sessões dividiu a máquina com builds de outro projeto, então vblank/s é indicativo. Nenhuma sessão reportou alvo EE ausente.
+
+| Jogo | Microcódigo achado | VU compilada / interpretada (pares) | vblank/s |
+|---|---|---|---|
+| Super Bust-A-Move | 1 imagem, 44 entradas | VU sem uso | 59–60 |
+| God of War | 7 imagens, 265 entradas | 4,07 G / 313 M (7%) | ~60 |
+| Black (savestate m1) | 26 imagens, 770 entradas | 8,32 G / 45 mil, todos de instruções sem suporte | ~25 fps, igual à revisão anterior |
+| Killzone | 1 imagem (VU0), 35 entradas | VU1: 0 / 6,5 M | 47–60 |
+| Simpsons Hit & Run | 2 imagens, 103 entradas | 90 M / 0 | ~40 após carregar |
+| Shadow of the Colossus | 13 imagens (MANAGER.XFF), 854 entradas | 2,97 G / 0,63 M (antes 0 / 261 M) | ~3 nos primeiros 40 s, depois 22–30 |
+
+Pendências, em ordem:
+1. GoW: o restante são rotinas de outro upload chamadas por salto de registrador com o pipeline em voo (estados `0905` e `02090104010903`, 56 registros cada). A tentativa de compilar todos os estados de saída por salto em todas as entradas dobrou os blocos do Black; refazer restringindo aos estados de saída por registrador que o compilador conhece e às entradas sem fluxo estático que as alcance, agora que a faixa conferida é por entrada.
+2. Killzone: 187 das 340 regiões VU1 registradas não existem em nenhum arquivo do disco (tabela de stubs a cada `0x30`, montada em execução). Exige a descoberta complementar automatizada da preparação (sessão isolada e limitada, cartões/NVM temporários), ainda não implementada.
+3. SotC: a partida lenta não é VU. A thread do jogo gasta ~50% em unwind de exceções C++ do escalonador EE (`blockCurrent`, `sleepCurrent`, `waitSemaphore`, `transferIfRequested`), que troca de thread lançando exceção. Trocar esse mecanismo é decisão de fronteira do runtime HLE: propor ao mantenedor antes.
+4. Itens ainda abertos da consolidação: descoberta complementar automatizada (2), XFF/overlays sem o laço de captura em `run()`, ps2fp, "Formatting failed" e savestates anteriores a 1ff3f2c (recusados: o componente MVU_ saiu com o microVU).
+
 ## Atual — alpha nativa e CI de release em seis plataformas (07/12/2026)
 
 A alpha atual [v0.1.0-alpha.2](https://github.com/fabegalo/ps2-native/releases/tag/v0.1.0-alpha.2), tag de `1c56466`, substituiu a alpha.1 a pedido do mantenedor em 07/12/2026; a Release anterior foi removida. A [execução de lançamento 47947926195](https://github.com/fabegalo/ps2-native/actions/runs/47947926195) passou nos seis hosts nativos: Windows x64/ARM64, Linux x64/ARM64 e macOS Intel/Apple Silicon. Cada pacote passou build Release com paraLLEl-GS, testes de conteúdo/runtime/launcher, verificação de arquivos e arquitetura, compilação/link/execução do probe pelo SDK portátil e automação do launcher com imagem sintética pública. O CI conferiu os seis arquivos e SHA-256 após download e upload ao rascunho antes de publicar; os seis pacotes (~1,76 GB) estão na Release. Os arquivos `.sha256` ficam internos ao CI e não são publicados como downloads. Windows inclui a configuração guiada dos componentes MSVC/Windows SDK pelo launcher. Passaram os testes de contrato de cancelamento/falha/retomada, a detecção da toolchain real e a verificação do bootstrapper Microsoft; a instalação completa em Windows limpo ainda não foi validada. Os artefatos intermediários do Actions têm retenção de sete dias. Os pacotes Windows exigem MSVC mínimo 1952. Dependências, formatos e pré-requisitos estão em [LAUNCHER](LAUNCHER.md). A [candidata de c5bc85c](https://github.com/fabegalo/ps2-native/actions/runs/47943949798) também passou na matriz completa.

@@ -682,12 +682,9 @@ std::vector<ExecModule> loaded_modules(const Game& game) {
 // does): each is linked here at a fixed address and translated as a relocatable EE module, which the
 // game binds wherever its loader places it. Found from the files alone, before any session runs.
 // xff/<sha256>.txt names each for the game build.
-std::vector<ExecModule> xff_modules(const Game& game) {
-    constexpr uint32_t kLinkHeader = 0x01000000u;
-    std::vector<ExecModule> modules;
-    const auto root = game.dir / "cd";
-    if (!fs::exists(root)) return modules;
+std::vector<fs::path> xff_files(const fs::path& root) {
     std::vector<fs::path> files;
+    if (!fs::exists(root)) return files;
     for (const auto& item : fs::recursive_directory_iterator(root)) {
         if (!item.is_regular_file() || item.file_size() < 0x70 || item.file_size() > 0x01000000u) continue;
         std::ifstream input(item.path(), std::ios::binary);
@@ -695,7 +692,14 @@ std::vector<ExecModule> xff_modules(const Game& game) {
         if (input.read(magic, 4) && std::string_view(magic, 4) == "xff2") files.push_back(item.path());
     }
     std::sort(files.begin(), files.end());
-    for (const auto& path : files) {
+    return files;
+}
+
+std::vector<ExecModule> xff_modules(const Game& game) {
+    constexpr uint32_t kLinkHeader = 0x01000000u;
+    std::vector<ExecModule> modules;
+    const auto root = game.dir / "cd";
+    for (const auto& path : xff_files(root)) {
         const auto linked = ps2native::link_xff_file(read_file(path), kLinkHeader);
         const auto& found = linked.module;
         const auto& code = found.code.front();
@@ -747,8 +751,8 @@ std::vector<ExecModule> xff_modules(const Game& game) {
 }
 
 // VU programs are compiled by the offline VU recompiler into vu/programs_<n>.cpp: the microcode found in the
-// game executable (ps2n_vu_discover.h), so the first run already has it, and what the game executable ran
-// without a translation (vu/programs.txt). A program matches by content at run time, so one that never runs
+// game executable and its xff2 modules (ps2n_vu_discover.h), so the first run already has it, and what the game
+// ran without a translation (vu/programs.txt). A program matches by content at run time, so one that never runs
 // only costs code size.
 void generate_vu_programs(const Game& game) {
     const auto directory = game.dir / "vu";
@@ -773,10 +777,16 @@ void generate_vu_programs(const Game& game) {
             for (std::string line; std::getline(lines, line);)
                 if (!line.empty()) records.push_back(ps2n_vu::parse_line(line));
         }
+        // The executable, then the xff2 modules beside it (their uploads are data the game links itself), each
+        // starting 16-byte aligned after a word no VIF code uses, so no upload runs from one file into the next.
         std::vector<uint8_t> elf;
-        if (fs::is_regular_file(elf_path)) {
-            std::ifstream file(elf_path, std::ios::binary);
-            elf.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        std::vector<fs::path> files;
+        if (fs::is_regular_file(elf_path)) files.push_back(elf_path);
+        for (const auto& module : xff_files(elf_path.parent_path())) files.push_back(module);
+        for (const auto& path : files) {
+            if (!elf.empty()) elf.resize((elf.size() + 4 + 15) / 16 * 16, 0xFF);
+            const auto bytes = read_file(path);
+            elf.insert(elf.end(), bytes.begin(), bytes.end());
         }
         auto discovery = ps2n_vu::discover(elf, records);
         if (discovery.images)

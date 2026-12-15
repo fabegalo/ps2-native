@@ -160,7 +160,7 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
                 [&](uint32_t at, const DecodedPair& decoded) {
                     usable = usable && image.present[at / 8] && !decoded.upperUsage.reserved && !decoded.lowerUsage.reserved;
                 });
-            // The run time compares the whole range with micro memory: all of it must come from this image.
+            // Compiled code covers the whole region: all of it must come from this image.
             for (uint32_t at = region.lo; usable && at < region.hi; at += 8) usable = image.present[at / 8] != 0;
             if (walked && usable) regions.push_back({region, pc});
         }

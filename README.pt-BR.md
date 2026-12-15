@@ -62,7 +62,7 @@ As imagens vêm dos executáveis nativos que o `ps2n` gera a partir dos discos d
 | Subsistema | Hoje | Ainda falta |
 |---|---|---|
 | **EE (R5900)** | Recompilação estática pelo [PS2Recomp](https://github.com/ran-j/PS2Recomp) com ~170 patches versionados; código que o jogo carrega ou religa é capturado e preparado como módulo nativo | Cobrir mais jogos; saída dos ps2autotests para ELF iniciado sem disco |
-| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; microprogramas VU0/VU1 no interpretador de VU com blocos AOT da VU1, VU1 em thread própria por padrão (`PS2N_VU1_THREAD=0` para diagnóstico síncrono) | Caminho nativo da VU1 no ARM64 |
+| **VU0 / VU1** | Modo macro do VU0 traduzido junto com o EE; microprogramas VU0/VU1 encontrados no executável e compilados offline pelo recompilador VU do próprio PS2Recomp, com o núcleo escalar próprio só para código ainda não preparado; VU1 em thread própria por padrão (`PS2N_VU1_THREAD=0` para diagnóstico síncrono) | Caminho nativo da VU1 no ARM64 |
 | **Gráficos** | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) em Vulkan (modos Fidelity e Enhanced), GS em thread própria, PATH1/2/3 e vídeo IPU | D3D12/Metal; ajuste de velocidade por cena |
 | **IOP, som e dispositivos** | ps2xIOP com HLE e módulos originais do disco, SPU2 do PCSX2 a 48 kHz, CDVD/DVD-9, memory cards compartilhados, IPU | Mais serviços do IOP; certificar áudio e saves |
 | **Controle** | DualShock 2 pelo SDL3 (botões, analógicos, pressão, vibração, conectar com o jogo aberto), teclado como reserva | Remapeamento no launcher |
@@ -108,7 +108,7 @@ A execução usa o submódulo fixado do [PS2Recomp](https://github.com/ran-j/PS2
 ./out/build/ps2n play seu-disco.cue
 ```
 
-VIF1/VU1 e a saída do GS rodam em thread própria por padrão, sem precisar definir variável de ambiente. Use `PS2N_VU1_THREAD=0` somente para diagnóstico síncrono. `ps2n play` mantém cada jogo preparado em `out/build/games/<id>` e recompila automaticamente quando o runtime reporta um entry point ausente. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
+VIF1/VU1 e a saída do GS rodam em thread própria por padrão, sem precisar definir variável de ambiente. Use `PS2N_VU1_THREAD=0` somente para diagnóstico síncrono. `ps2n play` mantém cada jogo preparado em `out/build/games/<id>`. A preparação encontra rotinas EE e microprogramas VU por análise, sem sessões de jogo; uma entrada EE ausente encerra a sessão como lacuna reportada da preparação, em vez de ser aprendida. A primeira preparação leva vários minutos; a compatibilidade depende do PS2Recomp e do jogo.
 
 Caminho experimental de firmware: `ps2n prepare-bios <ROM0> <perfil-do-console> <NVM|--virtual-nvm>` prepara o ELF OSDSYS original, validando revisão/perfil/NVM; `ps2n bios` com os mesmos argumentos também o inicia. Para payloads compactados suportados, a primeira execução captura e verifica a saída do loader original, prepara o módulo OSDSYS descompactado por hash e o relança automaticamente; as seguintes o reutilizam. O boot e a navegação do Browser precisam ser validados por revisão. Os originais permanecem somente para leitura.
 
@@ -132,4 +132,4 @@ Contribuições devem incluir testes focados e evidências, manter um núcleo ú
 
 ## Licença
 
-O código original conserva **[BSD-3-Clause](LICENSE)**. O [kernel HLE compilado diretamente do PS2Recomp](licenses/PS2Recomp/NOTICE) usa **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; binários combinados devem cumprir a GPL-3.0, incluindo o código-fonte correspondente. Os componentes SPU2 e microVU do PCSX2 compilados nos jogos também são GPL-3.0. Firmware, jogos, NVM específica de aparelho e traduções proprietárias não estão incluídos. Veja as [decisões de licenciamento](docs/LICENSE-DECISION.md).
+O código original conserva **[BSD-3-Clause](LICENSE)**. O [kernel HLE compilado diretamente do PS2Recomp](licenses/PS2Recomp/NOTICE) usa **[GPL-3.0](licenses/PS2Recomp/LICENSE)**; binários combinados devem cumprir a GPL-3.0, incluindo o código-fonte correspondente. O componente SPU2 do PCSX2 compilado nos jogos também é GPL-3.0; o microVU do PCSX2 foi removido em 13/12/2026, e o microcódigo VU roda pelo recompilador VU offline do próprio PS2Recomp. Firmware, jogos, NVM específica de aparelho e traduções proprietárias não estão incluídos. Veja as [decisões de licenciamento](docs/LICENSE-DECISION.md).
