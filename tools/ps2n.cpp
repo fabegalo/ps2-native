@@ -12,6 +12,7 @@
 #include "ps2native/xff.hpp"
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2n_build_environment.hpp"
+#include "ps2n_vu_discover.h"
 #include "ps2n_vu_programs.h"
 #include "ps2xVu/vu_recompiler.h"
 
@@ -22,6 +23,7 @@
 #include <cwctype>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <regex>
@@ -744,20 +746,54 @@ std::vector<ExecModule> xff_modules(const Game& game) {
     return modules;
 }
 
-// VU programs the game executable ran without a translation (vu/programs.txt) are compiled by the offline VU
-// recompiler into vu/programs_<n>.cpp. A program matches by content at run time, so a record that no longer
-// occurs only costs code size.
+// VU programs are compiled by the offline VU recompiler into vu/programs_<n>.cpp: the microcode found in the
+// game executable (ps2n_vu_discover.h), so the first run already has it, and what the game executable ran
+// without a translation (vu/programs.txt). A program matches by content at run time, so one that never runs
+// only costs code size.
 void generate_vu_programs(const Game& game) {
     const auto directory = game.dir / "vu";
-    const auto input = directory / "programs.txt";
+    // The content's own executable and records; for the Browser also every disc prepared for its session, so a
+    // game started from the Browser runs the same compiled programs as when launched directly.
+    std::vector<std::pair<fs::path, fs::path>> sources{{game.dir / "cd" / from_utf8(game.elf), directory / "programs.txt"}};
+    if (game.browser() && fs::exists(game.dir / "session"))
+        for (const auto& disc : fs::directory_iterator(game.dir / "session")) {
+            if (disc.path().extension() != ".txt") continue;
+            const auto fields = read_receipt(disc.path(), "ps2n-console-disc-v1",
+                {"id", "sha256", "elf_sha256", "game_directory", "elf", "cd_image", "guest", "disc_type", "image_size"});
+            const fs::path content = from_utf8(fields.at("game_directory"));
+            sources.push_back({from_utf8(fields.at("elf")), content / "vu" / "programs.txt"});
+        }
     std::vector<ps2n_vu::Program> programs;
-    if (fs::exists(input)) {
-        if (fs::file_size(input) > 32 * 1024 * 1024) throw std::runtime_error("VU program record limit exceeded");
-        std::istringstream lines(read_text(input));
+    std::map<std::pair<uint32_t, std::vector<uint32_t>>, size_t> index;
+    for (const auto& [elf_path, input] : sources) {
         std::vector<ps2n_vu::Record> records;
-        for (std::string line; std::getline(lines, line);)
-            if (!line.empty()) records.push_back(ps2n_vu::parse_line(line));
-        programs = ps2n_vu::group(records);
+        if (fs::exists(input)) {
+            if (fs::file_size(input) > 32 * 1024 * 1024) throw std::runtime_error("VU program record limit exceeded");
+            std::istringstream lines(read_text(input));
+            for (std::string line; std::getline(lines, line);)
+                if (!line.empty()) records.push_back(ps2n_vu::parse_line(line));
+        }
+        std::vector<uint8_t> elf;
+        if (fs::is_regular_file(elf_path)) {
+            std::ifstream file(elf_path, std::ios::binary);
+            elf.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        }
+        auto discovery = ps2n_vu::discover(elf, records);
+        if (discovery.images)
+            std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images, "
+                      << discovery.entries << " entries; " << discovery.folded << " of " << records.size()
+                      << " recorded entries inside them\n";
+        // The same program from two discs (a shared library) is compiled once, with every entry.
+        for (auto& program : discovery.programs) {
+            auto [it, added] = index.emplace(std::make_pair(program.unit, program.words), programs.size());
+            if (added) {
+                programs.push_back(std::move(program));
+                continue;
+            }
+            auto& entries = programs[it->second].entries;
+            for (const auto& entry : program.entries)
+                if (std::find(entries.begin(), entries.end(), entry) == entries.end()) entries.push_back(entry);
+        }
     }
     // About one megabyte of C++ per translation unit: the compiler's memory stays bounded.
     constexpr size_t file_bytes = 1024 * 1024;
@@ -1391,7 +1427,11 @@ template <class C> int main_impl(int argc, C** argv) {
             const auto id = game_id(disc.boot_path());
             const auto existing = games_root() / id;
             const bool ready = fs::exists(existing / "game.txt") && fs::exists(game_executable(load_game(path_utf8(existing))));
-            return run(ready ? load_game(path_utf8(existing)) : prepare(argument));
+            const auto game = ready ? load_game(path_utf8(existing)) : prepare(argument);
+            // The boot file name alone does not tell revisions apart: run only what was prepared from this disc.
+            if (sha256_hex(disc.boot_elf().bytes) != sha256_file(game.dir / "cd" / from_utf8(game.elf)))
+                throw std::runtime_error("Prepared executable belongs to another disc revision; prepare this original first");
+            return run(game);
         }
         return usage();
     } catch (const SetupRequired& error) {

@@ -12,6 +12,34 @@ flow and integer work are inline, floating-point operations call kernels the run
 any load address, and hand control back to the core (budget, D/T halt, unknown state) with the pipeline
 rebuilt. Program starts and register-jump targets without a translation are offered to recordProgramMiss.
 
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+index c9360b6..a9faf0a 100644
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -809,6 +809,14 @@ namespace ps2x::iop::detail
+                       << "; prepare the original IOP module before execution";
+                 throw std::runtime_error(error.str());
+             }
++            // Prepared content runs its IOP modules as AOT code: code it reaches without any is reported, not hidden.
++            if (!native && !aot.empty() && !decodedRun && unpreparedReports < 32u) {
++                ++unpreparedReports;
++                std::ostringstream warning;
++                warning << "[IOP] interpreting code with no prepared AOT pc=0x" << std::hex << cpu.pc;
++                log(LogLevel::Warning, warning.str());
++            }
++            decodedRun = !native;
+             const bool running = native ? *native : cpuCore.executeInstruction(cpu);
+             if (native) ++totalNativeInstructions; else ++totalDecodedInstructions;
+             schedulePendingDma();
+@@ -1514,6 +1522,8 @@ namespace ps2x::iop::detail
+         std::vector<uint8_t> sifManagerImage;
+         std::vector<uint8_t> sifCommandImage;
+         bool aotOnly = false;
++        bool decodedRun = false;
++        uint32_t unpreparedReports = 0;
+         bool servicingDmaInterrupts = false;
+         bool servicingGuestCallbacks = false;
+         uint32_t callDepth = 0u;
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 index 1b806d1..58643c2 100644
 --- a/ps2xRuntime/CMakeLists.txt
@@ -97,6 +125,33 @@ index 689ce11..9e3efcb 100644
      std::vector<GifArbiterPacket> m_queue;
  
      static bool isImagePacket(const uint8_t *data, uint32_t sizeBytes);
+diff --git a/ps2xRuntime/include/runtime/ps2_savestate.h b/ps2xRuntime/include/runtime/ps2_savestate.h
+index 5aff427..f01726a 100644
+--- a/ps2xRuntime/include/runtime/ps2_savestate.h
++++ b/ps2xRuntime/include/runtime/ps2_savestate.h
+@@ -4,13 +4,21 @@
+ // safe point (no host continuation pending, VIF1/VU1 idle, GS drained), retrying on later loop turns.
+ 
+ #include <filesystem>
++#include <functional>
+ #include <string>
+ 
+ class PS2Runtime;
+ 
+ void ps2RequestStateSave(const std::filesystem::path &file);
+ void ps2RequestStateLoad(const std::filesystem::path &file);
+-// Identity checked on load: a state from another game, ELF or generated-code build is refused.
++// Identity of the console content a state belongs to (the game executable), written on save and checked on load.
++// Generated code is not part of it: a load also needs this build to have code at every point where an EE thread
++// resumes, and is refused (keeping the running console) when it does not.
+ void ps2SetStateIdentity(std::string identity);
++// Identities that begin with prefix (an earlier identity format of the same content) are accepted too.
++void ps2AddStateIdentityPrefix(std::string prefix);
++// Run after every load, before the state is kept: returns why the loaded console is not this content (for
++// example, RAM that does not hold this executable's code), or an empty string.
++void ps2SetStateContentCheck(std::function<std::string(PS2Runtime &)> check);
+ // EE thread only, at the top of the scheduler loop. Returns true when the console state was replaced.
+ bool ps2ServiceStateRequests(PS2Runtime &runtime);
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
 index 7a353a0..eb6e214 100644
 --- a/ps2xRuntime/include/runtime/ps2_vu1.h
@@ -378,10 +433,10 @@ index 7a353a0..eb6e214 100644
  #endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot.h b/ps2xRuntime/include/runtime/ps2_vu_aot.h
 new file mode 100644
-index 0000000..fbfbf65
+index 0000000..30e8e64
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_aot.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,176 @@
 +// The VU register state and the interface between the VU core and the programs the offline VU recompiler
 +// (ps2xVu) generates. A compiled program keeps the pipeline in its own code: register ready times, the order of
 +// the MAC/status/clip, Q and P results still in flight, the branch delay slot, all fixed when it was compiled.
@@ -448,6 +503,17 @@ index 0000000..fbfbf65
 +    uint32_t node = 0;   // passed to the function
 +    const uint8_t *state = nullptr;
 +    uint32_t stateSize = 0;
++    // A settled entry: the first pair (0 to kEarlyPairs - 1) at which any path reads each VF, VI and ACC register,
++    // kEarlyPairs when none does that early; all 0 when a path may end, jump through a register or halt there.
++    // Pair n issues n or more cycles after entry and a write still in flight changes nothing but a stall on a read
++    // before it lands, so the core enters here with writes landing no later than their register's first read.
++    static constexpr uint32_t kEarlyPairs = 8;
++    uint8_t firstVf[32] = {};
++    uint8_t firstVi[16] = {};
++    uint8_t firstAcc = 0;
++    // The first pair that reads or sets MAC/status/clip flags (or uses Q/P): MAC/status/clip writes still in flight
++    // landing no later than it are committed at entry, which nothing before it can tell apart.
++    uint8_t firstFlags = 0;
 +};
 +
 +struct VuAotProgram
@@ -876,10 +942,10 @@ index 0000000..9671b8c
 +#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu_isa.h b/ps2xRuntime/include/runtime/ps2_vu_isa.h
 new file mode 100644
-index 0000000..db13dcf
+index 0000000..9b278c8
 --- /dev/null
 +++ b/ps2xRuntime/include/runtime/ps2_vu_isa.h
-@@ -0,0 +1,1000 @@
+@@ -0,0 +1,1003 @@
 +// VU0/VU1 micro instruction decoding shared by the VU core (ps2xRuntime/src/lib/vu) and the offline VU
 +// recompiler (ps2xVu). One pair is a lower and an upper word; the decode gives what the scheduler needs: the
 +// VF/VI/ACC registers and XYZW lanes read and written, the pipeline, the latencies and the pair-level rules
@@ -1598,6 +1664,11 @@ index 0000000..db13dcf
 +}
 +
 +inline constexpr uint32_t codeSizeOf(Unit unit) { return unit == Unit::VU1 ? 0x4000u : 0x1000u; }
++// Where a static branch at pc goes: the core masks the PC, so a target past either end wraps around micro memory.
++inline constexpr uint32_t branchTargetOf(uint32_t pc, uint32_t lower, uint32_t codeSize)
++{
++    return (pc + 8u + static_cast<uint32_t>(static_cast<int32_t>(fieldImm11(lower)) * 8)) & (codeSize - 1u);
++}
 +
 +// Lower opcode classes the region walker and the recompiler need.
 +constexpr uint32_t lowerOpHi(uint32_t lower) { return (lower >> 25) & 0x7Fu; }
@@ -1613,9 +1684,8 @@ index 0000000..db13dcf
 +// target of B/BAL, the return point after the delay slot of BAL/JALR, ending at the delay slot of an E bit, of
 +// B or of JR. A reserved pair stops the walk there (the core handles it). The recompiler compiles this region;
 +// the core records it for code it interprets. lo/hi bound the reached pairs; returns false when a run passes the
-+// end of micro memory (the core wraps to 0) or the region exceeds maxPairs. A branch whose target wraps around
-+// micro memory (the core masks the PC) is not followed: the target is outside the region, where the recompiler
-+// hands the branch to the core and code entered there is looked up on its own.
++// end of micro memory (the core wraps to 0) or the region exceeds maxPairs. A branch target that wraps around
++// micro memory is followed where the core goes, masked like the PC.
 +struct Region
 +{
 +    uint32_t lo = 0, hi = 0; // byte offsets, hi exclusive
@@ -1679,8 +1749,7 @@ index 0000000..db13dcf
 +        }
 +        if (!decoded.iBit && isStaticBranch(lower))
 +        {
-+            const int64_t target = static_cast<int64_t>(pc) + 8 + static_cast<int64_t>(fieldImm11(lower)) * 8;
-+            if (target >= 0 && target + 8 <= static_cast<int64_t>(codeSize) && !push(static_cast<uint32_t>(target), 2u))
++            if (!push(branchTargetOf(pc, lower, codeSize), 2u))
 +                return false;
 +            // The delay slot; after it the way through when not taken, or the return point of BAL.
 +            if (!push(next, lowerOpHi(lower) == 0x20u ? 1u : 2u))
@@ -3017,10 +3086,10 @@ index 67e5a06..e08a80c 100644
                        m_gs, &m_memory,
                        startPC, 0u, ctx->vu0_itop, 4096);
 diff --git a/ps2xRuntime/src/lib/ps2_savestate.cpp b/ps2xRuntime/src/lib/ps2_savestate.cpp
-index 94c149b..c504601 100644
+index 94c149b..cb41748 100644
 --- a/ps2xRuntime/src/lib/ps2_savestate.cpp
 +++ b/ps2xRuntime/src/lib/ps2_savestate.cpp
-@@ -6,6 +6,7 @@
+@@ -6,9 +6,11 @@
  #include "ps2x/iop/state_io.h"
  #include "ps2_transfer_state.h"
  #include "ps2_iop_host.h"
@@ -3028,7 +3097,28 @@ index 94c149b..c504601 100644
  #include "Kernel/Syscalls/Helpers/State.h"
  
  #include <atomic>
-@@ -447,18 +448,27 @@ void Ps2StateAccess::loadVu(VU1Interpreter &vu, Reader &in)
++#include <cstdio>
+ #include <chrono>
+ #include <fstream>
+ #include <iostream>
+@@ -30,6 +32,8 @@ namespace
+     std::filesystem::path g_loadPath;
+     std::atomic<bool> g_pending{false};
+     std::string g_identity;
++    std::vector<std::string> g_identityPrefixes;
++    std::function<std::string(PS2Runtime &)> g_contentCheck;
+ 
+     std::vector<uint8_t> readFile(const std::filesystem::path &file)
+     {
+@@ -76,6 +80,7 @@ struct Ps2StateAccess
+     static void loadRuntime(PS2Runtime &runtime, Reader &in);
+     static void saveScheduler(EeScheduler &scheduler, Writer &out);
+     static void loadScheduler(EeScheduler &scheduler, Reader &in);
++    static void checkResumable(PS2Runtime &runtime);
+ };
+ 
+ namespace
+@@ -447,18 +452,27 @@ void Ps2StateAccess::loadVu(VU1Interpreter &vu, Reader &in)
      in.pod(vu.m_state);
      in.pod(vu.m_flagPipeline); in.pod(vu.m_fdiv); in.pod(vu.m_efu); in.pod(vu.m_storePipeline);
      in.pod(vu.m_vfWritePipeline); in.pod(vu.m_viWritePipeline); in.pod(vu.m_accWritePipeline); in.pod(vu.m_xgkick);
@@ -3056,7 +3146,7 @@ index 94c149b..c504601 100644
      std::lock_guard lock(gs.m_stateMutex);
      out.pod(gs.m_ctx); out.pod(gs.m_prim); out.pod(gs.m_primRegister); out.pod(gs.m_prmodeRegister);
      for (const uint8_t value : {gs.m_curR, gs.m_curG, gs.m_curB, gs.m_curA, gs.m_curFog, gs.m_fogR, gs.m_fogG, gs.m_fogB})
-@@ -473,6 +483,7 @@ void Ps2StateAccess::saveGs(GS &gs, Writer &out)
+@@ -473,6 +487,7 @@ void Ps2StateAccess::saveGs(GS &gs, Writer &out)
  
  void Ps2StateAccess::loadGs(GS &gs, Reader &in)
  {
@@ -3064,6 +3154,89 @@ index 94c149b..c504601 100644
      std::lock_guard lock(gs.m_stateMutex);
      in.pod(gs.m_ctx); in.pod(gs.m_prim); in.pod(gs.m_primRegister); in.pod(gs.m_prmodeRegister);
      for (uint8_t *field : {&gs.m_curR, &gs.m_curG, &gs.m_curB, &gs.m_curA, &gs.m_curFog, &gs.m_fogR, &gs.m_fogG, &gs.m_fogB})
+@@ -936,17 +951,55 @@ void ps2SetStateIdentity(std::string identity)
+     g_identity = std::move(identity);
+ }
+ 
++void ps2AddStateIdentityPrefix(std::string prefix)
++{
++    std::lock_guard lock(g_requestMutex);
++    g_identityPrefixes.push_back(std::move(prefix));
++}
++
++void ps2SetStateContentCheck(std::function<std::string(PS2Runtime &)> check)
++{
++    std::lock_guard lock(g_requestMutex);
++    g_contentCheck = std::move(check);
++}
++
++// Every EE thread that has run resumes at its saved PC (and each nested guest invocation at its own): this
++// build must have code there, whatever the build that wrote the state.
++void Ps2StateAccess::checkResumable(PS2Runtime &runtime)
++{
++    for (const auto &[id, thread] : runtime.m_eeScheduler->m_threads)
++    {
++        if (thread.status == EeThreadStatus::Dormant)
++            continue;
++        const auto check = [&](uint32_t pc) {
++            if (pc != 0u && !runtime.hasFunction(pc))
++            {
++                char text[96];
++                std::snprintf(text, sizeof(text), "EE thread %d resumes at 0x%08x, which this build has no code for", id, pc);
++                throw std::runtime_error(text);
++            }
++        };
++        check(thread.context.pc);
++        for (const auto &invocation : thread.invocations)
++            check(invocation.context.pc);
++    }
++}
++
+ bool ps2ServiceStateRequests(PS2Runtime &runtime)
+ {
+     if (!g_pending.load(std::memory_order_acquire))
+         return false;
+     std::filesystem::path savePath, loadPath;
+     std::string identity;
++    std::vector<std::string> prefixes;
++    std::function<std::string(PS2Runtime &)> contentCheck;
+     {
+         std::lock_guard lock(g_requestMutex);
+         savePath = g_savePath;
+         loadPath = g_loadPath;
+         identity = g_identity;
++        prefixes = g_identityPrefixes;
++        contentCheck = g_contentCheck;
+     }
+     std::string why;
+     if (!Ps2StateAccess::safePoint(runtime, why))
+@@ -997,9 +1050,12 @@ bool ps2ServiceStateRequests(PS2Runtime &runtime)
+         header.bytes(magic, sizeof(magic));
+         if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0 || header.pod<uint32_t>() != kVersion)
+             throw std::runtime_error("format not supported");
+-        if (header.str() != identity)
+-            throw std::runtime_error("state belongs to another game or generated-code build");
+-        headerSize = sizeof(kMagic) + sizeof(uint32_t) + sizeof(uint64_t) + identity.size();
++        const std::string stateIdentity = header.str();
++        if (stateIdentity != identity && std::none_of(prefixes.begin(), prefixes.end(), [&](const std::string &prefix) {
++                return stateIdentity.starts_with(prefix);
++            }))
++            throw std::runtime_error("state belongs to other content");
++        headerSize = sizeof(kMagic) + sizeof(uint32_t) + sizeof(uint64_t) + stateIdentity.size();
+     }
+     catch (const std::exception &error)
+     {
+@@ -1015,6 +1071,10 @@ bool ps2ServiceStateRequests(PS2Runtime &runtime)
+         Ps2StateAccess::load(runtime, in);
+         if (!in.atEnd())
+             throw std::runtime_error("trailing data");
++        Ps2StateAccess::checkResumable(runtime);
++        if (contentCheck)
++            if (const std::string why = contentCheck(runtime); !why.empty())
++                throw std::runtime_error(why);
+     }
+     catch (const std::exception &error)
+     {
 diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
 index 11659db..d655e88 100644
 --- a/ps2xRuntime/src/lib/ps2_transfer.cpp
@@ -3285,7 +3458,7 @@ index 9d81ffa..94fa31e 100644
                      const uint32_t cyclePos = nextCyclePos;
                      const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 8c19c37..5b2018d 100644
+index 8c19c37..6fc7745 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1,66 +1,30 @@
@@ -3459,8 +3632,7 @@ index 8c19c37..5b2018d 100644
 -    const long double i = operand(m_state.i);
 -
 -    if (op < 0x3Cu)
-+    if (m_fast)
-     {
+-    {
 -        if (op <= 0x03u)
 -            result = vs(component) + vt(op & 3u);
 -        else if (op <= 0x07u)
@@ -3472,10 +3644,7 @@ index 8c19c37..5b2018d 100644
 -        else if (op >= 0x18u && op <= 0x1Bu)
 -            result = vs(component) * vt(op & 3u);
 -        else
-+        if (m_fastFlagCount == kFastFlagEntries)
-+            fastCommit(m_cycle);
-+        if (m_fastFlagCount == kFastFlagEntries)
-         {
+-        {
 -            switch (op)
 -            {
 -            case 0x1Cu:
@@ -3535,13 +3704,9 @@ index 8c19c37..5b2018d 100644
 -            default:
 -                return false;
 -            }
-+            reportReservedInstruction(true, 0xFFFFFFFFu);
-+            return;
-         }
+-        }
 -        return true;
-+        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
-+        return;
-     }
+-    }
 -
 -    if (special <= 0x03u)
 -        result = vs(component) + vt(special & 3u);
@@ -3554,8 +3719,7 @@ index 8c19c37..5b2018d 100644
 -    else if (special >= 0x18u && special <= 0x1Bu)
 -        result = vs(component) * vt(special & 3u);
 -    else
-+    m_referenceQueued = true;
-+    for (FlagPipelineEntry &candidate : m_flagPipeline)
++    if (m_fast)
      {
 -        switch (special)
 -        {
@@ -3605,7 +3769,9 @@ index 8c19c37..5b2018d 100644
 -            result = acc(component) - vs(component) * vt(component);
 -            break;
 -        case 0x2Eu:
-+        if (!candidate.valid)
++        if (m_fastFlagCount == kFastFlagEntries)
++            fastCommit(m_cycle);
++        if (m_fastFlagCount == kFastFlagEntries)
          {
 -            static constexpr uint8_t left[4] = {1u, 2u, 0u, 3u};
 -            static constexpr uint8_t right[4] = {2u, 0u, 1u, 3u};
@@ -3616,9 +3782,11 @@ index 8c19c37..5b2018d 100644
 -        }
 -        default:
 -            return false;
-+            candidate = entry;
++            reportReservedInstruction(true, 0xFFFFFFFFu);
 +            return;
          }
++        m_fastFlags[(m_fastFlagHead + m_fastFlagCount++) % kFastFlagEntries] = entry;
++        return;
      }
 -    return true;
 -}
@@ -3651,12 +3819,10 @@ index 8c19c37..5b2018d 100644
 -    }
 -
 -    return flags;
-+    reportReservedInstruction(true, 0xFFFFFFFFu);
- }
- 
+-}
+-
 -uint32_t VU1Interpreter::calculateFmacProductSticky(uint8_t dest) const
-+namespace
- {
+-{
 -    uint32_t extraSticky = 0u;
 -    const uint32_t upper = m_currentUpperInstruction;
 -    const uint8_t op = static_cast<uint8_t>(upper & 0x3Fu);
@@ -3674,9 +3840,8 @@ index 8c19c37..5b2018d 100644
 -    const uint8_t fs = FS(upper);
 -    const uint8_t ft = FT(upper);
 -    for (uint32_t component = 0; component < 4u; ++component)
-+    // The flag writes already issued in this cycle, in either store.
-+    template <typename Entries, typename Visit>
-+    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
++    m_referenceQueued = true;
++    for (FlagPipelineEntry &candidate : m_flagPipeline)
      {
 -        if ((dest & laneForComponent(component)) == 0u)
 -            continue;
@@ -3698,18 +3863,16 @@ index 8c19c37..5b2018d 100644
 -            right = normalizeOperand(m_state.i);
 -        }
 -        else if (op == 0x2Eu)
-+        const uint32_t size = static_cast<uint32_t>(entries.size());
-+        for (uint32_t index = 0; index < (ring ? count : size); ++index)
-         {
--            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
-+            auto &entry = entries[ring ? (head + index) % size : index];
-+            if (entry.valid && entry.issueCycle == cycle)
-+                visit(entry);
-         }
--        else
 -        {
--            right = normalizeOperand(m_state.vf[ft][component]);
+-            right = normalizeOperand(m_state.vf[ft][crossRight[component]]);
 -        }
+-        else
++        if (!candidate.valid)
+         {
+-            right = normalizeOperand(m_state.vf[ft][component]);
++            candidate = entry;
++            return;
+         }
 -
 -        float product = left * right;
 -        const long double exactProduct = static_cast<long double>(left) * static_cast<long double>(right);
@@ -3720,11 +3883,13 @@ index 8c19c37..5b2018d 100644
 -        extraSticky |= productFlags & 0xFu;
      }
 -    return extraSticky;
--}
--
++    reportReservedInstruction(true, 0xFFFFFFFFu);
+ }
+ 
 -void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
 -                                     uint32_t extraSticky)
--{
++namespace
+ {
 -    if (dest == 0u)
 -        return;
 -
@@ -3750,13 +3915,21 @@ index 8c19c37..5b2018d 100644
 -
 -    FlagPipelineEntry *entry = nullptr;
 -    for (FlagPipelineEntry &candidate : m_flagPipeline)
--    {
++    // The flag writes already issued in this cycle, in either store.
++    template <typename Entries, typename Visit>
++    void forEachIssuedAt(Entries &entries, uint32_t head, uint32_t count, bool ring, uint64_t cycle, Visit visit)
+     {
 -        if (!candidate.valid)
--        {
++        const uint32_t size = static_cast<uint32_t>(entries.size());
++        for (uint32_t index = 0; index < (ring ? count : size); ++index)
+         {
 -            entry = &candidate;
 -            break;
--        }
--    }
++            auto &entry = entries[ring ? (head + index) % size : index];
++            if (entry.valid && entry.issueCycle == cycle)
++                visit(entry);
+         }
+     }
 -    if (!entry)
 -    {
 -        reportReservedInstruction(true, 0xFFFFFFFFu);
@@ -4609,7 +4782,7 @@ index 8c19c37..5b2018d 100644
          if (decoded.iBit)
          {
              runUpper();
-@@ -1856,15 +1051,577 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+@@ -1856,15 +1051,635 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
              break;
      }
  
@@ -5015,6 +5188,63 @@ index 8c19c37..5b2018d 100644
 +        ++aotPrograms;
 +        return static_cast<AotStatus>(candidate.program->fn(*this, pc - candidate.entry->offset, candidate.entry->node, budgetEnd));
 +    }
++    // Only register writes in flight (VF, VI, ACC lanes and the drain), none of them read by the settled entry
++    // before it lands: the values are in the registers already, so the program runs as entered settled, and
++    // VuAot::leave keeps the later ready cycle of each, which is what entering with them gives.
++    if (!state.empty())
++    {
++        // The latest landing per register: VF by register over its lanes, then VI, then ACC over its lanes, and of
++        // the flag writes in flight. The VI a branch in the next pair would read from its backup counts as landing
++        // after the first pair: entered settled, that pair must not read it.
++        uint8_t vf[32] = {}, vi[16] = {}, acc = 0, flags = 0;
++        bool timingOnly = true;
++        const auto *bytes = reinterpret_cast<const uint8_t *>(state.data());
++        for (size_t at = 0; at < state.size() && timingOnly;)
++        {
++            const uint8_t tag = bytes[at];
++            const size_t size = tag == 1u ? 4u : tag == 2u || tag == 3u || tag == 5u ? 3u : tag == 4u || tag == 9u ? 2u : 0u;
++            if (size == 0u || at + size > state.size())
++                timingOnly = false;
++            else if (tag == 9u)
++                vi[bytes[at + 1u] & 15u] = std::max<uint8_t>(vi[bytes[at + 1u] & 15u], 1u);
++            else if (bytes[at + (tag == 5u ? 1u : size - 1u)] > VuAotEntry::kEarlyPairs)
++                timingOnly = false;
++            else if (tag == 1u)
++                vf[bytes[at + 1u] & 31u] = std::max(vf[bytes[at + 1u] & 31u], bytes[at + 3u]);
++            else if (tag == 2u)
++                vi[bytes[at + 1u] & 15u] = std::max(vi[bytes[at + 1u] & 15u], bytes[at + 2u]);
++            else if (tag == 3u)
++                acc = std::max(acc, bytes[at + 2u]);
++            else if (tag == 5u)
++                flags = std::max(flags, bytes[at + 1u]);
++            at += size;
++        }
++        if (timingOnly)
++            for (const ProgramCandidate &candidate : slot->candidates)
++            {
++                const VuAotEntry &entry = *candidate.entry;
++                if (entry.stateSize != 0u || acc > entry.firstAcc || flags > entry.firstFlags)
++                    continue;
++                bool lands = true;
++                for (uint32_t reg = 1; reg < 32u && lands; ++reg)
++                    lands = vf[reg] <= entry.firstVf[reg];
++                for (uint32_t reg = 1; reg < 16u && lands; ++reg)
++                    lands = vi[reg] <= entry.firstVi[reg];
++                if (!lands)
++                    continue;
++                // In issue order, as fastCommit would when they land; the program then starts with none in flight.
++                while (m_fastFlagCount != 0u)
++                {
++                    applyFlagEntry(m_state, m_fastFlags[m_fastFlagHead]);
++                    m_fastFlags[m_fastFlagHead] = {};
++                    m_fastFlagHead = (m_fastFlagHead + 1u) % kFastFlagEntries;
++                    --m_fastFlagCount;
++                }
++                m_viBranchBackupValid = false;
++                ++aotPrograms;
++                return static_cast<AotStatus>(candidate.program->fn(*this, pc - entry.offset, entry.node, budgetEnd));
++            }
++    }
 +    if (record && recordProgramMiss && std::find(slot->recorded.begin(), slot->recorded.end(), state) == slot->recorded.end())
 +    {
 +        slot->recorded.push_back(state);
@@ -5143,15 +5373,16 @@ index 8c19c37..5b2018d 100644
 +    // all past, which every reader (a max with the current cycle, or ready > m_cycle) takes as cycle + 0.
 +    if (entry.drain != 0u || vu.m_fastDrain > cycle)
 +    {
++        // The later of each: a write in flight when a program was entered settled (runProgram) still lands then.
 +        for (uint32_t reg = 1; reg < 32u; ++reg)
 +            for (uint32_t component = 0; component < 4u; ++component)
-+                vu.m_vfReady[reg][component] = cycle + entry.vf[reg][component];
++                vu.m_vfReady[reg][component] = std::max(vu.m_vfReady[reg][component], cycle + entry.vf[reg][component]);
 +        for (uint32_t component = 0; component < 4u; ++component)
-+            vu.m_accReady[component] = cycle + entry.acc[component];
++            vu.m_accReady[component] = std::max(vu.m_accReady[component], cycle + entry.acc[component]);
 +    }
 +    for (uint32_t reg = 1; reg < 16u; ++reg)
-+        vu.m_viReady[reg] = cycle + entry.vi[reg];
-+    vu.m_fastDrain = cycle + entry.drain;
++        vu.m_viReady[reg] = std::max(vu.m_viReady[reg], cycle + entry.vi[reg]);
++    vu.m_fastDrain = std::max(vu.m_fastDrain, cycle + entry.drain); // a drain from before a settled entry stays
 +    // Only the first flagCount entries are read (each written whole below); fastCommit clears the ones it retires.
 +    vu.m_fastFlagHead = 0;
 +    vu.m_fastFlagCount = entry.flagCount;
@@ -12228,10 +12459,10 @@ index 0000000..ae8e0ab
 +#endif
 diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
 new file mode 100644
-index 0000000..78afe1f
+index 0000000..19ccdb4
 --- /dev/null
 +++ b/ps2xVu/src/vu_recompiler.cpp
-@@ -0,0 +1,1353 @@
+@@ -0,0 +1,1481 @@
 +// The offline VU recompiler: see vu_recompiler.h. The scheduler below is the fast mode of the VU core
 +// (ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl and ps2_vu1_core.cpp) run on cycle offsets instead of cycles: what
 +// the core decides per pair at run time, this decides once per (PC, pipeline state) and writes down as code.
@@ -12359,6 +12590,70 @@ index 0000000..78afe1f
 +    bool inRegion(uint32_t offset) const
 +    {
 +        return offset % 8u == 0u && offset + 8u <= m_regionBytes && m_reached[offset / 8u];
++    }
++
++    // The first pair (counted from the entry, 8 = VuAotEntry::kEarlyPairs when none of the first ones) at which any
++    // path from a settled entry reads each register; incomplete when a path may leave the region, end, jump
++    // through a register, halt or meet a reserved pair there. A branch target counts one pair early: that only
++    // makes the result safer.
++    struct Early
++    {
++        uint8_t vf[32];
++        uint8_t vi[16];
++        uint8_t acc = 8;
++        uint8_t flags = 8;
++        bool complete = true;
++    };
++    Early earlyReads(uint32_t entry) const
++    {
++        Early early;
++        std::fill(std::begin(early.vf), std::end(early.vf), uint8_t{8});
++        std::fill(std::begin(early.vi), std::end(early.vi), uint8_t{8});
++        std::vector<std::pair<uint32_t, uint32_t>> work{{entry, 0u}};
++        std::set<std::pair<uint32_t, uint32_t>> seen;
++        const uint32_t codeSize = codeSizeOf(m_source.unit);
++        while (!work.empty() && early.complete)
++        {
++            const auto [offset, depth] = work.back();
++            work.pop_back();
++            if (depth >= 8u /* VuAotEntry::kEarlyPairs */ || !seen.insert({offset, depth}).second)
++                continue;
++            if (!inRegion(offset))
++            {
++                early.complete = false;
++                break;
++            }
++            const DecodedPair &d = m_pairs[offset / 8u];
++            if (d.upperUsage.reserved || (!d.iBit && d.lowerUsage.reserved) || d.eBit || d.dBit || d.tBit ||
++                (!d.iBit && isRegisterJump(d.lower)))
++            {
++                early.complete = false;
++                break;
++            }
++            const auto at = static_cast<uint8_t>(depth);
++            const auto add = [&](const InstructionUsage &usage) {
++                for (uint32_t index = 0; index < usage.vfReadCount; ++index)
++                    early.vf[usage.vfRead[index].reg & 31u] = std::min(early.vf[usage.vfRead[index].reg & 31u], at);
++                for (uint32_t reg = 0; reg < 16u; ++reg)
++                    if (usage.viRead & (1u << reg))
++                        early.vi[reg] = std::min(early.vi[reg], at);
++                if (usage.accRead)
++                    early.acc = std::min(early.acc, at);
++            };
++            add(d.upperUsage);
++            if (!d.iBit)
++                add(d.lowerUsage);
++            // Flag readers (and Q/P users), FSSET/FCSET, and CLIP, whose clip write joins the same queue.
++            const uint32_t opHi = d.lower >> 25;
++            if (d.fastSync || d.upperUsage.readsClip || d.upperUsage.writesClip ||
++                (!d.iBit && (opHi == 0x11u || opHi == 0x15u || d.lowerUsage.readsClip || d.lowerUsage.writesClip)))
++                early.flags = std::min(early.flags, at);
++            work.push_back({offset + 8u, depth + 1u});
++            if (!d.iBit && isStaticBranch(d.lower))
++                work.push_back({branchTargetOf(m_source.lo + offset, d.lower, codeSize) - m_source.lo, depth + 1u});
++        }
++        early.vf[0] = early.vi[0] = 8; // VF0 and VI0 are constants
++        return early;
 +    }
 +
 +    std::string blob(const std::string &state)
@@ -12799,7 +13094,9 @@ index 0000000..78afe1f
 +            return "pd.backup";
 +        return std::format("vi_{}", reg);
 +    };
-+    const int32_t branchTarget = static_cast<int32_t>(offset) + 8 + static_cast<int32_t>(fieldImm11(instr)) * 8;
++    // Relative to the region; a target that wraps around micro memory lands where the core masks the PC to.
++    const int32_t branchTarget = static_cast<int32_t>(branchTargetOf(m_source.lo + offset, instr, codeSizeOf(m_source.unit))) -
++                                 static_cast<int32_t>(m_source.lo);
 +    const auto staticBranch = [&]() {
 +        if (!inRegion(static_cast<uint32_t>(branchTarget)))
 +            return false;
@@ -13428,18 +13725,44 @@ index 0000000..78afe1f
 +    std::memcpy(code.data() + m_source.lo, m_source.words.data(), m_regionBytes);
 +    m_pairs.assign(m_regionBytes / 8u, {});
 +    m_reached.assign(m_regionBytes / 8u, 0);
-+    for (const ProgramSource::Entry &entry : m_source.entries)
-+    {
++    const auto walkFrom = [&](uint32_t pc) {
 +        Region region;
-+        if (entry.pc < m_source.lo || entry.pc >= m_source.lo + m_regionBytes)
-+            continue;
-+        walkRegion(m_source.unit, code.data(), codeSize, entry.pc, codeSize / 8u, region, [&](uint32_t pc, const DecodedPair &d) {
-+            if (pc < m_source.lo || pc + 8u > m_source.lo + m_regionBytes)
++        walkRegion(m_source.unit, code.data(), codeSize, pc, codeSize / 8u, region, [&](uint32_t at, const DecodedPair &d) {
++            if (at < m_source.lo || at + 8u > m_source.lo + m_regionBytes)
 +                return;
-+            const uint32_t offset = pc - m_source.lo;
++            const uint32_t offset = at - m_source.lo;
 +            m_pairs[offset / 8u] = d;
 +            m_reached[offset / 8u] = 1;
 +        });
++    };
++    for (const ProgramSource::Entry &entry : m_source.entries)
++        if (entry.pc >= m_source.lo && entry.pc < m_source.lo + m_regionBytes)
++            walkFrom(entry.pc);
++    // walkRegion stops at the first run that leaves micro memory (past the region, where the copy here is zero),
++    // with branch targets and return points it had queued still unvisited. Walk from those too, until nothing
++    // reached is missing a successor: otherwise compiled code branching there would leave for the core.
++    for (bool grew = true; grew;)
++    {
++        grew = false;
++        for (uint32_t offset = 0; offset < m_regionBytes; offset += 8u)
++        {
++            if (!m_reached[offset / 8u])
++                continue;
++            const DecodedPair &d = m_pairs[offset / 8u];
++            if (d.iBit || d.lowerUsage.reserved || d.upperUsage.reserved)
++                continue;
++            uint32_t next[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
++            if (isStaticBranch(d.lower))
++                next[0] = branchTargetOf(m_source.lo + offset, d.lower, codeSize) - m_source.lo;
++            if (lowerOpHi(d.lower) == 0x21u || lowerOpHi(d.lower) == 0x25u)
++                next[1] = offset + 16u;
++            for (const uint32_t target : next)
++                if (target < m_regionBytes && target % 8u == 0u && !m_reached[target / 8u])
++                {
++                    walkFrom(m_source.lo + target);
++                    grew = true;
++                }
++        }
 +    }
 +    for (uint32_t offset = 0; offset < m_regionBytes; offset += 8u)
 +    {
@@ -13450,9 +13773,9 @@ index 0000000..78afe1f
 +            continue;
 +        if (isStaticBranch(d.lower))
 +        {
-+            const int64_t target = static_cast<int64_t>(offset) + 8 + static_cast<int64_t>(fieldImm11(d.lower)) * 8;
-+            if (target >= 0 && target < static_cast<int64_t>(m_regionBytes))
-+                m_heads.insert(static_cast<uint32_t>(target));
++            const uint32_t target = branchTargetOf(m_source.lo + offset, d.lower, codeSizeOf(m_source.unit)) - m_source.lo;
++            if (target < m_regionBytes)
++                m_heads.insert(target);
 +        }
 +        if (lowerOpHi(d.lower) == 0x21u || lowerOpHi(d.lower) == 0x25u)
 +        {
@@ -13477,7 +13800,8 @@ index 0000000..78afe1f
 +            continue;
 +        if (state.branchPending && !inRegion(static_cast<uint32_t>(static_cast<int64_t>(offset) + state.branchOffset)))
 +            continue;
-+        m_heads.insert(offset);
++        // An entry starts a block of its own (up to the next head) without ending the block that runs into it:
++        // entries found in the middle of code would otherwise split hot blocks.
 +        const uint32_t id = node(offset, entry.state);
 +        if (id == 0xFFFFFFFFu)
 +            continue;
@@ -13496,10 +13820,45 @@ index 0000000..78afe1f
 +        const Node start = m_nodes[id];
 +        block(start);
 +    }
++    // Every block is an entry too. Compiled code that stops at the start of a block (the budget of a slice)
++    // leaves in that block's state; the next slice resumes there compiled instead of in the core.
++    {
++        std::vector<uint8_t> listed(m_nodes.size(), 0);
++        for (const auto &[offset, id] : entries)
++            listed[id] = 1;
++        for (const Node &node : m_nodes)
++        {
++            EntryState state;
++            if (listed[node.id] ||
++                !state.decode(reinterpret_cast<const uint8_t *>(node.state.data()), node.state.size()) ||
++                state.haltAfterDelaySlot)
++                continue;
++            entries.emplace_back(node.offset, node.id);
++            entryStates.push_back(node.state);
++        }
++    }
 +
 +    std::vector<std::string> entryBlobs;
-+    for (const std::string &state : entryStates)
-+        entryBlobs.push_back(blob(state));
++    for (size_t index = 0; index < entryStates.size(); ++index)
++    {
++        std::string text = blob(entryStates[index]);
++        if (entryStates[index].empty())
++        {
++            const Early early = earlyReads(entries[index].first);
++            if (early.complete)
++            {
++                const auto list = [](const uint8_t *first, uint32_t count) {
++                    std::string items;
++                    for (uint32_t reg = 0; reg < count; ++reg)
++                        items += std::format("{}{}", reg ? "," : "", first[reg]);
++                    return items;
++                };
++                text += std::format(", {{{}}}, {{{}}}, {}u, {}u", list(early.vf, 32u), list(early.vi, 16u), early.acc,
++                                    early.flags);
++            }
++        }
++        entryBlobs.push_back(std::move(text));
++    }
 +    std::ostringstream out;
 +    out << std::format("// VU{} program: {} pairs from {:04X}, {} entries, {} blocks\n", m_source.unit == Unit::VU1 ? 1 : 0,
 +                       m_regionBytes / 8u, m_source.lo, entries.size(), m_nodes.size());

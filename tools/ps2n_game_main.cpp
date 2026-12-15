@@ -49,12 +49,45 @@ void ps2n_register_iop_modules();
 void ps2n_register_ee_modules(EeScheduler& scheduler);
 void ps2n_register_vu_programs();
 #include <vector>
+#include <iterator>
 #include "ps2n_console_session.hpp"
 void ps2n_register_console_iop_modules();
 
 void ps2n_hw_watch(uint8_t* rdram, uint32_t guest, std::vector<std::pair<uintptr_t, uint32_t>> functions, PS2Runtime* runtime);
 
 namespace {
+// Whether EE RAM holds this executable's code: its executable sections (section headers of an ELF32 MIPS file)
+// compared word by word, allowing one word in a thousand the game patched itself. Empty when it does; also
+// empty for an executable without section headers, which nothing here can compare.
+std::string ps2n_state_holds_elf(const std::vector<uint8_t>& elf, const uint8_t* rdram) {
+    const auto read = [&](size_t at, size_t size) {
+        uint32_t value = 0;
+        if (at + size <= elf.size()) std::memcpy(&value, elf.data() + at, size);
+        return value;
+    };
+    if (elf.size() < 0x34 || read(0, 4) != 0x464C457Fu) return "the executable is not an ELF file";
+    const uint32_t sections = read(0x20, 4), entrySize = read(0x2E, 2), count = read(0x30, 2);
+    uint64_t compared = 0, differing = 0;
+    for (uint32_t index = 0; index < count && entrySize >= 0x28; ++index) {
+        const size_t header = sections + size_t(index) * entrySize;
+        const uint32_t type = read(header + 4, 4), flags = read(header + 8, 4), address = read(header + 12, 4);
+        const uint32_t offset = read(header + 16, 4), size = read(header + 20, 4);
+        constexpr uint32_t kProgBits = 1, kExecInstr = 4, kRamBytes = 32u * 1024u * 1024u;
+        if (type != kProgBits || !(flags & kExecInstr) || address < 0x100000u || size_t(offset) + size > elf.size() ||
+            (address & 0x1FFFFFFFu) + uint64_t(size) > kRamBytes)
+            continue;
+        const uint32_t base = address & 0x1FFFFFFFu;
+        for (uint32_t at = 0; at + 4 <= size; at += 4) {
+            ++compared;
+            differing += std::memcmp(elf.data() + offset + at, rdram + base + at, 4) != 0;
+        }
+    }
+    if (compared != 0 && differing * 1000 > compared)
+        return "RAM does not hold this executable's code (" + std::to_string(differing) + " of " +
+               std::to_string(compared) + " words differ)";
+    return {};
+}
+
 // PS2N_GS_TRACE: forwards to the PS2Recomp CPU backend and summarizes the
 // image transfers it receives (destination, size, non-zero bytes).
 class TracingBackend final : public GSRasterBackend {
@@ -474,11 +507,21 @@ int run_game(int argc, char** argv) {
                     *bytes += line.size() + 1;
                     known->insert(line + '\n');
                 }
-                const auto record = [log, known, bytes, vuRecordMutex](VU1Interpreter::Unit unit, uint32_t pc, uint32_t lo,
-                                                                        const uint8_t* words, uint32_t size,
-                                                                        const std::string& state) {
-                    const auto line = ps2n_vu::record_line(unit == VU1Interpreter::Unit::VU1 ? 1u : 0u, lo, pc, state,
-                        words, size);
+                // The core reports a miss again whenever the game uploads its microcode anew. Formatting the line
+                // (every word through snprintf) took ~15% of the VU1 worker in scenes running uncompiled programs,
+                // so repeats are found first by their raw bytes.
+                auto seen = std::make_shared<std::unordered_set<std::string>>();
+                const auto record = [log, known, seen, bytes, vuRecordMutex](VU1Interpreter::Unit unit, uint32_t pc, uint32_t lo,
+                                                                              const uint8_t* words, uint32_t size,
+                                                                              const std::string& state) {
+                    const uint32_t head[4] = {unit == VU1Interpreter::Unit::VU1 ? 1u : 0u, lo, pc, static_cast<uint32_t>(state.size())};
+                    std::string key(reinterpret_cast<const char*>(head), sizeof head);
+                    key.append(state).append(reinterpret_cast<const char*>(words), size);
+                    {
+                        const std::lock_guard lock(*vuRecordMutex);
+                        if (!seen->insert(std::move(key)).second) return;
+                    }
+                    const auto line = ps2n_vu::record_line(head[0], lo, pc, state, words, size);
                     const std::lock_guard lock(*vuRecordMutex);
                     if (*bytes + line.size() > limit || !known->insert(line).second) return;
                     if (!std::ofstream(log, std::ios::app | std::ios::binary).write(line.data(), line.size()).flush())
@@ -558,15 +601,22 @@ int run_game(int argc, char** argv) {
                     functions.emplace_back(reinterpret_cast<uintptr_t>(runtime.lookupFunction(address)), address);
             ps2n_hw_watch(runtime.memory().getRDRAM(), static_cast<uint32_t>(std::strtoul(watch, nullptr, 16)), std::move(functions), &runtime);
         }
-        // Savestates (docs/ARCHITECTURE.md, 13/12/2026): a state belongs to this ELF and its generated code,
-        // so runtime fixes keep old states usable. PS2N_STATE_LOAD restores one at the first safe point;
-        // PS2N_STATE_DIR takes "save NAME" / "load NAME" written to <dir>/request.
+        // Savestates (docs/ARCHITECTURE.md): a state belongs to the console content, this executable by its bytes;
+        // a rebuilt runtime or recompiler keeps it usable while the build has code where its EE threads resume.
+        // PS2N_STATE_LOAD restores one at the first safe point; PS2N_STATE_DIR takes "save NAME" / "load NAME"
+        // written to <dir>/request.
         {
-            std::string identity = elf.filename().string();
-            std::ifstream generation(elf.parent_path().parent_path() / "generation.sha256");
-            std::string format, hash;
-            if (std::getline(generation, format) && std::getline(generation, hash)) identity += "|" + hash;
-            ps2SetStateIdentity(identity);
+            std::ifstream image(elf, std::ios::binary);
+            auto bytes = std::make_shared<const std::vector<uint8_t>>(std::istreambuf_iterator<char>(image),
+                                                                      std::istreambuf_iterator<char>());
+            ps2SetStateIdentity(elf.filename().string() + "|elf-sha256=" + ps2native::sha256_hex(*bytes));
+            // Earlier states of a game named the executable and the generation receipt: the content check tells
+            // whether one holds this executable. Not for the Browser, whose RAM holds whatever disc it started,
+            // and whose executable has the same name in every firmware.
+            if (!browser) {
+                ps2AddStateIdentityPrefix(elf.filename().string() + "|");
+                ps2SetStateContentCheck([bytes](PS2Runtime& loaded) { return ps2n_state_holds_elf(*bytes, loaded.memory().getRDRAM()); });
+            }
         }
         if (const char* load = std::getenv("PS2N_STATE_LOAD"); load && *load) ps2RequestStateLoad(path(load));
         std::jthread stateRequests;

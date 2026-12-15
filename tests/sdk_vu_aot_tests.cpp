@@ -6,6 +6,7 @@
 #include "vu_random_programs.h"
 
 #include <cstdlib>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -33,7 +34,24 @@ int main(int argc, char **argv)
         const vu_random::Trial trial = index < kTrials ? vu_random::makeTrial() : vu_random::makeControlTrial();
         vu_random::run(trial, gs, [&](VU1Interpreter &vu) {
             vu.recordProgramMiss = [&](VU1Interpreter::Unit unit, uint32_t pc, uint32_t lo, const uint8_t *words, uint32_t bytes,
-                                       const std::string &state) {
+                                       const std::string &missState) {
+                // Register and flag writes in flight only (VF, VI, ACC, drain, MAC/status/clip) and a branch backup:
+                // compiled as a settled entry, which the core enters with them when nothing reads them before they
+                // land (VuAotEntry::firstVf...). The comparison below checks that equivalence, cycles included.
+                // Flag writes are read early in most such states: one in four of those keeps the settled entry only,
+                // so the rest stay compiled.
+                std::string state = missState;
+                bool timingOnly = !state.empty(), flags = false;
+                for (size_t at = 0; at < state.size() && timingOnly;)
+                {
+                    const uint8_t tag = static_cast<uint8_t>(state[at]);
+                    const size_t size = tag == 1u ? 4u : tag == 2u || tag == 3u || tag == 5u ? 3u : tag == 4u || tag == 9u ? 2u : 0u;
+                    timingOnly = size != 0u;
+                    flags = flags || tag == 5u;
+                    at += size;
+                }
+                if (timingOnly && (!flags || std::hash<std::string>{}(state + std::to_string(pc)) % 4u == 0u))
+                    state.clear();
                 ps2x::vu::ProgramSource source;
                 source.unit = unit;
                 source.lo = lo;
