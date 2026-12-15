@@ -1,6 +1,7 @@
 // Static VU microcode discovery (tools/ps2n_vu_discover.h): uploads stored back to back over the same micro memory
 // become separate images, routines without an E bit are code only with dense NOPs, and a word no VIF code uses
-// ends an upload run (generate_vu_programs puts one between the files it scans together).
+// ends an upload run (generate_vu_programs puts one between the files it scans together). Return points of
+// BAL/JALR and constant register-jump targets are entries.
 #include "ps2n_vu_discover.h"
 
 #include <cstdio>
@@ -8,7 +9,7 @@
 
 namespace {
 constexpr uint32_t kLowerNop = 0x8000033Cu, kUpperNop = 0x000002FFu, kEBit = 0x40000000u;
-constexpr uint32_t kJrVi15 = 0x48007800u;
+constexpr uint32_t kJrVi15 = 0x48007800u, kJalrVi15Vi14 = 0x4A0F7000u;
 
 void put(std::vector<uint8_t>& bytes, uint32_t word) {
     for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<uint8_t>(word >> (8 * i)));
@@ -76,6 +77,36 @@ int main() {
         upload(separated, 0x400, program(16, 4));
         expect(ps2n_vu::discover(joined, {}).images == 1, "uploads to distinct addresses in one run form one image");
         expect(ps2n_vu::discover(separated, {}).images == 2, "a non-VIF word ends the upload run");
+    }
+    {
+        // A call through JALR: where the callee returns is an entry of its own, settled.
+        auto code = program(16, 5);
+        code[4].first = kJalrVi15Vi14;
+        std::vector<uint8_t> bytes;
+        upload(bytes, 0, code);
+        const auto found = ps2n_vu::discover(bytes, {});
+        bool returnEntry = false;
+        for (const auto& found_program : found.programs)
+            for (const auto& [offset, state] : found_program.entries)
+                returnEntry = returnEntry || (found_program.lo + offset == 6 * 8 && state.empty());
+        expect(returnEntry, "the return point of a JALR is a settled entry");
+    }
+    {
+        // A routine of another upload jumps through a VI set from a constant: the target is an entry of the image
+        // that holds it.
+        std::vector<std::pair<uint32_t, uint32_t>> routine(16, {kLowerNop, kUpperNop});
+        routine[2].first = 0x100E0004u; // IADDIU vi14, vi0, 4: 0x20
+        routine[4].first = kJalrVi15Vi14;
+        std::vector<uint8_t> bytes;
+        upload(bytes, 0, program(16, 6));
+        for (int i = 0; i < 4; ++i) put(bytes, 0xFFFFFFFFu);
+        upload(bytes, 0x800, routine);
+        const auto found = ps2n_vu::discover(bytes, {});
+        bool target = false;
+        for (const auto& found_program : found.programs)
+            for (const auto& [offset, state] : found_program.entries)
+                target = target || (found_program.lo + offset == 0x20 && state.empty());
+        expect(target, "a constant register-jump target is an entry");
     }
     if (failures) return EXIT_FAILURE;
     std::printf("VU discovery splits uploads, accepts NOP-dense routines and stops at non-VIF words\n");

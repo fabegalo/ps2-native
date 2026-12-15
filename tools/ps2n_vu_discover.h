@@ -5,8 +5,9 @@
 // taken as code when both instruction halves show the NOPs every VU program has; random data with an MPG-like
 // word does not. Routines that other uploads call have no E bit and must show ten times the NOP density.
 // Programs start where the executable calls them (VCALLMS immediates for VU0, MSCAL words), at the start of an
-// uploaded segment, after the delay slot of an E bit, and after the delay slot of an unconditional B or JR (code
-// nothing falls into). Programs of one image whose regions overlap become one
+// uploaded segment, after the delay slot of an E bit, of an unconditional B or JR (code nothing falls into) and of
+// BAL or JALR (where the callee returns, in any state), and where JR or JALR jumps through a VI just set from a
+// constant. Programs of one image whose regions overlap become one
 // program with several entries. Recorded programs (vu/programs.txt) stay the fallback for what this misses.
 #pragma once
 
@@ -125,6 +126,30 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
     }
     result.images = images.size();
 
+    // Targets register jumps take from a constant: IADDIU vi, vi0, imm and, within the next four pairs, with no
+    // branch or other write of that VI between, a JR or JALR through it. Code of one upload jumps into another's
+    // this way (back into its caller's loop); the target is a start wherever an image has it.
+    std::set<uint32_t> constantTargets;
+    for (const Image& image : images)
+        for (uint32_t pc = image.lo; pc + 8 <= image.hi; pc += 8) {
+            const uint32_t lower = detail::word_at(image.code, pc), upper = detail::word_at(image.code, pc + 4);
+            if (!image.present[pc / 8] || ((upper >> 31) & 1u) || lowerOpHi(lower) != 0x08u || ((lower >> 11) & 0x1Fu))
+                continue;
+            const uint32_t reg = (lower >> 16) & 0x1Fu;
+            const uint32_t target = ((((lower >> 21) & 0xFu) << 11) | (lower & 0x7FFu)) * 8u;
+            for (uint32_t at = pc + 8; at < pc + 40 && at + 8 <= image.hi && image.present[at / 8]; at += 8) {
+                const uint32_t next = detail::word_at(image.code, at), nextUpper = detail::word_at(image.code, at + 4);
+                if ((nextUpper >> 31) & 1u) continue;
+                if (isRegisterJump(next) && ((next >> 11) & 0x1Fu) == reg) {
+                    constantTargets.insert(target);
+                    break;
+                }
+                const uint32_t op = lowerOpHi(next);
+                const bool writes = (op == 0x04u || op == 0x08u || op == 0x09u) && ((next >> 16) & 0x1Fu) == reg;
+                if (writes || isStaticBranch(next) || isRegisterJump(next) || ((nextUpper >> 30) & 1u)) break;
+            }
+        }
+
     struct Cluster {
         uint32_t unit, lo, hi;
         const Image* image;
@@ -146,10 +171,15 @@ inline Discovery discover(const std::vector<uint8_t>& elf, const std::vector<Rec
             if (pc == 0 || !image.present[pc / 8 - 1]) starts.insert(pc);
             const uint32_t lower = detail::word_at(image.code, pc), upper = detail::word_at(image.code, pc + 4);
             const bool iBit = (upper >> 31) & 1u;
-            if (((upper >> 30) & 1u) || (!iBit && (lowerOpHi(lower) == 0x20u || lowerOpHi(lower) == 0x24u)))
+            // After the delay slot of an E bit, of B or JR (code nothing falls into), and of BAL or JALR: the return
+            // point, which the callee's JR reaches in whatever state it leaves in. A settled entry there also serves
+            // the states whose writes land before the code reads them.
+            const uint32_t op = iBit ? 0u : lowerOpHi(lower);
+            if (((upper >> 30) & 1u) || op == 0x20u || op == 0x24u || op == 0x21u || op == 0x25u)
                 starts.insert(pc + 16);
         }
         for (const uint32_t pc : vu0 ? vcallms : mscal) starts.insert(pc);
+        for (const uint32_t pc : constantTargets) starts.insert(pc);
         // Each start's region, where every pair of it was uploaded by this image and none is reserved.
         std::vector<std::pair<Region, uint32_t>> regions;
         for (const uint32_t pc : starts) {

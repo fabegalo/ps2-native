@@ -7,14 +7,14 @@ Preparação sem registros de sessão (`vu/programs.txt` afastado), sessões de 
 | Jogo | Microcódigo achado | VU compilada / interpretada (pares) | vblank/s |
 |---|---|---|---|
 | Super Bust-A-Move | 1 imagem, 44 entradas | VU sem uso | 59–60 |
-| God of War | 7 imagens, 265 entradas | 4,07 G / 313 M (7%) | ~60 |
+| God of War | 7 imagens, 460 entradas | 4,34 G / 33 M (0,76%) | ~60 |
 | Black (savestate m1) | 26 imagens, 770 entradas | 8,32 G / 45 mil, todos de instruções sem suporte | ~25 fps, igual à revisão anterior |
 | Killzone | 1 imagem (VU0), 35 entradas | VU1: 0 / 6,5 M | 47–60 |
 | Simpsons Hit & Run | 2 imagens, 103 entradas | 90 M / 0 | ~40 após carregar |
 | Shadow of the Colossus | 13 imagens (MANAGER.XFF), 854 entradas | 2,97 G / 0,63 M (antes 0 / 261 M) | ~3 nos primeiros 40 s, depois 22–30 |
 
 Pendências, em ordem:
-1. GoW: o restante são rotinas de outro upload chamadas por salto de registrador com o pipeline em voo (estados `0905` e `02090104010903`, 56 registros cada). A tentativa de compilar todos os estados de saída por salto em todas as entradas dobrou os blocos do Black; refazer restringindo aos estados de saída por registrador que o compilador conhece e às entradas sem fluxo estático que as alcance, agora que a faixa conferida é por entrada.
+1. GoW: 313 M → 33 M pares interpretados com o retorno de BAL/JALR e os alvos constantes de JR/JALR como inícios, e a faixa conferida só pelo alcance local (o despacho para pontos de retorno exige a região inteira). Resta `0x1238` (16 M): rotina curta que retorna por JR nos primeiros pares, onde a equivalência de tempo recusa estados em voo, já que o alvo do salto pode ler a escrita pendente.
 2. Killzone: 187 das 340 regiões VU1 registradas não existem em nenhum arquivo do disco (tabela de stubs a cada `0x30`, montada em execução). Exige a descoberta complementar automatizada da preparação (sessão isolada e limitada, cartões/NVM temporários), ainda não implementada.
 3. SotC: a partida lenta não é VU. A thread do jogo gasta ~50% em unwind de exceções C++ do escalonador EE (`blockCurrent`, `sleepCurrent`, `waitSemaphore`, `transferIfRequested`), que troca de thread lançando exceção. Trocar esse mecanismo é decisão de fronteira do runtime HLE: propor ao mantenedor antes.
 4. Itens ainda abertos da consolidação: descoberta complementar automatizada (2), XFF/overlays sem o laço de captura em `run()`, ps2fp, "Formatting failed" e savestates anteriores a 1ff3f2c (recusados: o componente MVU_ saiu com o microVU).
