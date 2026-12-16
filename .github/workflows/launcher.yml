@@ -204,7 +204,7 @@ jobs:
 
       - name: Test native runtime and content
         if: inputs.package_all
-        run: ctest --test-dir out/build -C Release -R "^(content|spu2|spu2-pcm.*|sdk-recompiler-incremental|sdk-sio2|sdk-magicgate|sdk-iop-rpc|sdk-card|sdk-memory-card-io|sdk-iop-sysclib|audio-device|sdk-iop-aot|sdk-iop-codegen|sdk-vu1-aot|sdk-memory|granite-host|granite-scalar)$" --output-on-failure
+        run: ctest --test-dir out/build -C Release -R "^(content|spu2|spu2-pcm.*|sdk-recompiler-incremental|sdk-sio2|sdk-magicgate|sdk-iop-rpc|sdk-card|sdk-memory-card-io|sdk-iop-sysclib|audio-device|sdk-iop-aot|sdk-iop-codegen|sdk-vu-aot|sdk-memory|granite-host|granite-scalar)$" --output-on-failure
 
       - name: Stage and test native alpha
         if: inputs.package_all
