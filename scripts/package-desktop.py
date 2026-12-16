@@ -154,7 +154,7 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
         for file in (ROOT / relative).rglob('*'):
             if file.is_file() and file.suffix.lower() in HEADERS:
                 copy(file, sdk / file.relative_to(ROOT))
-    for relative in ['tools/ps2n_game_main.cpp', 'tools/ps2n_hw_watch.cpp',
+    for relative in ['tools/ps2n_game_main.cpp', 'tools/ps2n_hw_watch.cpp', 'tools/ps2n_vu_bench.cpp',
                      'scripts/msvc-link.py', 'scripts/verify-package.py', 'scripts/setup-windows.ps1',
                      'tests/sdk_package_probe.cpp', 'external/ps2recomp/ps2xTest/src/test_function_table.cpp',
                      'cmake/PS2NativeGame.cmake', 'cmake/PreparedContent.cmake',
