@@ -35,6 +35,9 @@ if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS _SCL_SECURE_NO_WARNINGS _UNICODE UNICODE)
     target_compile_options(kzspu2_flags INTERFACE /utf-8 /GS -w /clang:-fno-strict-aliasing /clang:-ffp-contract=off
         "/FI${_kzspu2}/shim/include/kzspu2_prefix.h")
+    if(_kzspu2_x64)
+        target_compile_definitions(kzspu2_flags INTERFACE _M_X86=1)  # x64 clang-cl: PCSX2's x86 GSVector and CPUID shim
+    endif()
 elseif(MSVC)
     target_compile_definitions(kzspu2_flags INTERFACE WINVER=0x0A00 _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN
         _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS _SCL_SECURE_NO_WARNINGS _UNICODE UNICODE)

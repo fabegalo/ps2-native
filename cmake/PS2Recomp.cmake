@@ -107,9 +107,17 @@ if(_ps2n_cpu MATCHES "^(aarch64|arm64|ARM64)$")
     if(MSVC)
         add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/Zc:preprocessor>)  # sse2neon rejects the traditional preprocessor
     endif()
-elseif(NOT MSVC)
-    # PS2Recomp's 128-bit code uses SSE4.1 intrinsics; MSVC x64 accepts them without a flag.
+elseif(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # PS2Recomp's 128-bit code uses SSE4.1 intrinsics; MSVC x64 accepts them without a flag, Clang and GCC
+    # (clang-cl included) need the target feature.
     add_compile_options(-msse4.1)
+endif()
+# clang-cl keeps the arithmetic the guest threads run: no FMA fusion of a*b+c (MSVC does not fuse), and no float
+# operation folded at compile time in the default rounding mode, since the EE, VU and GS threads run with the PS2's
+# MXCSR (toward zero, DAZ). Clang folds SSE intrinsics as ordinary arithmetic; without -frounding-math it gave
+# results the hardware does not (sdk-vu-aot).
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
 endif()
 
 # Recompiler and analyzer: the upstream top-level build, tools only.

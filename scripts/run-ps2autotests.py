@@ -61,12 +61,18 @@ def block(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tests", nargs="*", default=DEFAULT_TESTS, help="names of hash-locked EE tests")
-    parser.add_argument("--ps2n", type=Path, default=ROOT / "out/build/candidate/ps2n.exe")
+    parser.add_argument("--build", type=Path, default=ROOT / "out/build",
+                        help="build tree whose ps2n, prepared games and console state are used")
+    parser.add_argument("--ps2n", type=Path, help="default: ps2n.exe in <build>/candidate or <build>")
     parser.add_argument("--timeout", type=int, default=60)
     options = parser.parse_args()
     lock = json.loads((ROOT / "deps.lock.json").read_text(encoding="utf-8"))["ps2autotests"]
     tests = fetch(lock)
-    games = ROOT / "out/build/games"
+    build = options.build.resolve()
+    ps2n = options.ps2n or next((d / "ps2n.exe" for d in (build / "candidate", build) if (d / "ps2n.exe").exists()),
+                                build / "ps2n.exe")
+    games = build / "games"
+    (build / "ps2autotests").mkdir(parents=True, exist_ok=True)
     failed = 0
     for test in options.tests:
         # "muldiv" or, where names repeat across folders, "ee_fpu/muldiv".
@@ -86,14 +92,14 @@ def main():
         else:
             expected_path = elf.with_suffix(".expected")
         game = games / ("elf-" + name + "elf")
-        log = ROOT / "out/ps2autotests" / (name + ".prepare.log")
+        log = build / "ps2autotests" / (name + ".prepare.log")
         if not (game / "game.txt").exists():
             with open(log, "wb") as out:
-                if subprocess.run([options.ps2n, "prepare", elf], stdout=out, stderr=subprocess.STDOUT).returncode:
+                if subprocess.run([ps2n, "prepare", elf], stdout=out, stderr=subprocess.STDOUT).returncode:
                     print(f"{name}: PREPARE FAILED (see {log})"); failed += 1; continue
-        elif subprocess.run([options.ps2n, "build", game], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        elif subprocess.run([ps2n, "build", game], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             print(f"{name}: BUILD FAILED"); failed += 1; continue
-        exe = next(p for p in (ROOT / "out/build/candidate", ROOT / "out/build")
+        exe = next(p for p in (build / "candidate", build)
                    if (p / f"ps2n-game-elf-{name}elf.exe").exists()) / f"ps2n-game-elf-{name}elf.exe"
         try:
             # Same arguments as `ps2n run`: the original IOP firmware serves fileio/tty for the program.
@@ -101,14 +107,14 @@ def main():
             args = [exe, elf.name, game / "disc.iso"]
             if meta.get("rom0"):
                 args += ["--firmware"] + [meta[k] for k in ("rom0", "rom0_sha256", "console_profile", "nvm", "nvm_sha256")]
-            args += ["--state-root", ROOT / "out/build/console"]
+            args += ["--state-root", build / "console"]
             # Guest stdout (IOP tty) only; runtime and renderer diagnostics go to stderr.
             result = subprocess.run(args, cwd=game / "cd", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     timeout=options.timeout)
         except subprocess.TimeoutExpired as error:
             result = error
         stdout = (result.stdout or b"").decode(errors="replace")
-        (ROOT / "out/ps2autotests" / (name + ".stdout")).write_text(stdout, encoding="utf-8")
+        (build / "ps2autotests" / (name + ".stdout")).write_text(stdout, encoding="utf-8")
         expected = block(expected_path.read_text(encoding="utf-8"))
         actual = block(stdout)
         if actual == expected:
