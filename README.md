@@ -24,7 +24,7 @@ CI prepares `0.1.0-alpha.2` for Windows, Linux and macOS on x64 and ARM64, using
 
 Extract the entire package. On Linux use `./ps2n --check-setup` and `./ps2-native`; on macOS use `ps2-native.app/Contents/MacOS/ps2n --check-setup` and open the app. On Windows open `ps2-native.exe`. Import a BIOS and disc, select the matching console profile, and use Play or the console actions. The first preparation compiles the original software and may take several minutes and multiple GiB. Verify its files with `tools\python\python.exe verify-package.py .`.
 
-Windows packages check prerequisites in the launcher. If components are missing, choose **Configure and continue** to download the verified official Microsoft installer with MSVC and Windows SDK selected. Microsoft handles administrator approval and license terms; preparation resumes only after a successful check. Complete installation on a clean Windows system has not yet been validated.
+Windows packages check prerequisites in the launcher. If components are missing, choose **Configure and continue** to download the verified official Microsoft installer with MSVC and Windows SDK selected and, for x64 packages, the pinned official LLVM compiler (verified by SHA-256, shared by all games, not needed to play). Microsoft handles administrator approval and license terms; preparation resumes only after a successful check. Complete installation on a clean Windows system has not yet been validated.
 
 The default data root is `%LOCALAPPDATA%/ps2-native` on Windows, `$XDG_DATA_HOME/ps2-native` (or `~/.local/share/ps2-native`) on Linux and `~/Library/Application Support/ps2-native` on macOS. Prepared content uses `native/`; cards and NVM use `console/`. `PS2N_DATA_DIR` selects an explicit shared data root. The launcher's `--data-dir` changes its library/settings, not the console's persistent storage. Never delete the console directory to clear a build cache.
 
@@ -91,7 +91,7 @@ cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
 
-On Windows, the Visual Studio CMake generator is also supported; pass `--config Release` when building and testing a multi-configuration build.
+On Windows x64, a new Ninja tree compiles with clang-cl from the pinned official LLVM, which configure installs once (verified by SHA-256) into `out/dependencies/toolchains`; run it from the MSVC developer environment, which still provides the STL, CRT and Windows SDK. Add `-DPS2N_COMPILER=msvc` to use MSVC instead; an existing tree keeps its compiler. The Visual Studio CMake generator is also supported (MSVC, or `-T ClangCL`); pass `--config Release` when building and testing a multi-configuration build.
 
 For the desktop launcher, provide Qt 6.4+ through `CMAKE_PREFIX_PATH`, configure with `-DPS2N_LAUNCHER=ON`, and build `ps2-native`. Qt runtime libraries and plugins must be available to the executable. Import a BIOS, choose its profile under **BIOS → Console & NVM**, then select **Enter PS2 Browser** or a disc's **Play** action. With no NVM attached, supported profiles use persistent virtual NVM; an attached missing or invalid dump is refused. The launcher and CLI share console storage; `--data-dir` selects the launcher's library, settings and cover cache.
 

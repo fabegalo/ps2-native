@@ -21,6 +21,11 @@ jobs:
           - name: Windows x86-64
             os: windows-2025
             arch: x64
+          # The default x64 compiler is clang-cl (pinned LLVM); MSVC stays supported and tested.
+          - name: Windows x86-64 MSVC
+            os: windows-2025
+            arch: x64
+            compiler: msvc
           - name: Windows ARM64
             os: windows-11-arm
             arch: ARM64
@@ -78,8 +83,10 @@ jobs:
           cmake --build out/build --parallel 2 --target ps2n ps2n-content-tests ps2_runtime kzspu2_test ps2n-spu2-pcm-tests ps2n-sdk-sio2-tests ps2n-sdk-magicgate-tests ps2n-sdk-iop-rpc-tests ps2n-sdk-card-tests ps2n-sdk-memory-card-io-tests ps2n-sdk-iop-sysclib-tests ps2n-audio-device-tests ps2n-sdk-iop-aot-tests ps2n-sdk-iop-codegen-tests ps2n-sdk-vu-aot-tests ps2n-sdk-memory-tests
 
       # Ninja inside the MSVC developer shell: ps2n builds prepared games with
-      # the same toolchain and records its environment at configure time.
-      - name: Configure and build (Windows / MSVC + Ninja)
+      # the same toolchain and records its environment at configure time. x64
+      # compiles with clang-cl from the pinned LLVM (installed at configure time)
+      # unless the job selects MSVC; ARM64 compiles with MSVC.
+      - name: Configure and build (Windows / clang-cl or MSVC + Ninja)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -90,7 +97,7 @@ jobs:
           $hostArch = if ($env:RUNNER_ARCH -eq "ARM64") { "arm64" } else { "x64" }
           $targetArch = "${{ matrix.arch }}".ToLowerInvariant()
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments "-arch=$targetArch -host_arch=$hostArch"
-          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=OFF -DPS2X_RELEASE_LTCG=OFF
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=OFF -DPS2X_RELEASE_LTCG=OFF -DPS2N_COMPILER=${{ matrix.compiler || 'clang-cl' }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/build --parallel 2 --target ps2n ps2n-content-tests ps2_runtime kzspu2_test ps2n-spu2-pcm-tests ps2n-sdk-sio2-tests ps2n-sdk-magicgate-tests ps2n-sdk-iop-rpc-tests ps2n-sdk-card-tests ps2n-sdk-memory-card-io-tests ps2n-sdk-iop-sysclib-tests ps2n-audio-device-tests ps2n-sdk-iop-aot-tests ps2n-sdk-iop-codegen-tests ps2n-sdk-vu-aot-tests ps2n-sdk-memory-tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

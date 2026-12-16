@@ -24,6 +24,20 @@ if windows:
     env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
     env['VSLANG'] = '1033'
 env['PS2N_DATA_DIR'] = str(data)
+sdk_metadata = json.loads((payload / 'sdk/ps2n-sdk.json').read_text(encoding='utf-8'))
+compilers = []
+if windows and sdk_metadata.get('compiler_id') == 'Clang':
+    # A clang-cl SDK needs its pinned LLVM: install it the way the launcher does, then check like the launcher.
+    toolchains = data / 'toolchains'
+    shell = Path(env['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                    str(payload / 'sdk/scripts/setup-windows.ps1'), '-SdkRoot', str(payload / 'sdk'), '-Architecture', 'x64',
+                    '-ToolchainRoot', str(toolchains), '-CacheDirectory', str(data / 'cache/setup'), '-Install'],
+                   env=env, check=True, timeout=3600)
+    bin = toolchains / ('llvm-' + sdk_metadata['llvm']['version'] + '-x64/bin')
+    compilers = ['-DCMAKE_C_COMPILER=' + str(bin / 'clang-cl.exe'), '-DCMAKE_CXX_COMPILER=' + str(bin / 'clang-cl.exe'),
+                 '-DCMAKE_LINKER=' + str(bin / 'lld-link.exe'), '-DCMAKE_AR=' + str(bin / 'llvm-lib.exe'),
+                 '-DCMAKE_MT=' + str(bin / 'llvm-mt.exe')]
 subprocess.run([str(payload / ('ps2n' + suffix)), '--check-setup'], env=env, check=True, timeout=120)
 if windows:
     cmd = Path(env['SYSTEMROOT']) / 'System32/cmd.exe'
@@ -38,7 +52,7 @@ ninja = payload / 'tools/ninja.exe' if windows else Path(shutil.which('ninja'))
 python = payload / 'tools/python/python.exe' if windows else Path(shutil.which('python3'))
 build = data / 'native/build'
 subprocess.run([str(cmake), '--fresh', '-S', str(payload / 'sdk'), '-B', str(build), '-G', 'Ninja',
-                '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON',
+                '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON', *compilers,
                 '-DCMAKE_MAKE_PROGRAM=' + str(ninja), '-DPython3_EXECUTABLE=' + str(python)], env=env, check=True, timeout=600)
 subprocess.run([str(cmake), '--build', str(build), '--parallel', '2', '--target', 'ps2n-sdk-probe'], env=env, check=True, timeout=600)
 subprocess.run([str(build / ('bin/ps2n-sdk-probe' + suffix))], env=env, check=True, timeout=30)

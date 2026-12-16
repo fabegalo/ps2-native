@@ -36,6 +36,11 @@ if(MSVC)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     add_compile_options(-msse4.1)
 endif()
+# Same rules as the SDK build (cmake/PS2Recomp.cmake): no FMA fusion and no float folded in the default rounding mode
+# (the EE, VU and GS threads run with the PS2's MXCSR); clang-cl also needs SSE4.1 enabled.
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    add_compile_options(-msse4.1 $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
+endif()
 set(PS2N_GAMES_DIR "" CACHE PATH "Prepared user content")
 file(TO_CMAKE_PATH "${PS2N_GAMES_DIR}" PS2N_GAMES_DIR)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ps2n-sdk.json" _sdk)

@@ -24,7 +24,7 @@ O CI prepara `0.1.0-alpha.2` para Windows, Linux e macOS, em x64 e ARM64, com o 
 
 Extraia a pasta completa. No Linux, use `./ps2n --check-setup` e `./ps2-native`; no macOS, use `ps2-native.app/Contents/MacOS/ps2n --check-setup` e abra o app. No Windows, abra `ps2-native.exe`. Importe BIOS/disco, selecione o perfil correspondente e use Jogar ou as ações do console. O primeiro preparo compila o software original e pode levar vários minutos e ocupar vários GiB. Confira os arquivos com `tools\python\python.exe verify-package.py .`.
 
-Os pacotes Windows verificam os pré-requisitos pelo launcher. Se faltar algo, escolha **Configurar e continuar** para baixar o instalador oficial verificado da Microsoft com MSVC e Windows SDK selecionados. A Microsoft cuida da autorização de administrador e dos termos; o preparo só continua após uma checagem bem-sucedida. A instalação completa em um Windows limpo ainda não foi validada.
+Os pacotes Windows verificam os pré-requisitos pelo launcher. Se faltar algo, escolha **Configurar e continuar** para baixar o instalador oficial verificado da Microsoft com MSVC e Windows SDK selecionados e, nos pacotes x64, o compilador LLVM oficial fixado (verificado por SHA-256, compartilhado entre jogos, dispensável para jogar). A Microsoft cuida da autorização de administrador e dos termos; o preparo só continua após uma checagem bem-sucedida. A instalação completa em um Windows limpo ainda não foi validada.
 
 A raiz padrão é `%LOCALAPPDATA%/ps2-native` no Windows, `$XDG_DATA_HOME/ps2-native` (ou `~/.local/share/ps2-native`) no Linux e `~/Library/Application Support/ps2-native` no macOS. `native/` contém o preparo; `console/` contém cartões/NVM. `PS2N_DATA_DIR` seleciona uma raiz de dados compartilhada explícita. `--data-dir` do launcher altera biblioteca/configurações, sem redirecionar o armazenamento do console. Nunca apague a pasta `console` para limpar cache de build.
 
@@ -91,7 +91,7 @@ cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
 
-No Windows, também é possível usar o gerador Visual Studio do CMake; em builds com várias configurações, usar `--config Release` para compilar e testar.
+No Windows x64, uma árvore Ninja nova compila com clang-cl do LLVM oficial fixado, que o configure instala uma vez (verificado por SHA-256) em `out/dependencies/toolchains`; execute-o no ambiente de desenvolvedor MSVC, que continua fornecendo STL, CRT e Windows SDK. Acrescente `-DPS2N_COMPILER=msvc` para usar o MSVC; uma árvore existente mantém seu compilador. Também é possível usar o gerador Visual Studio do CMake (MSVC, ou `-T ClangCL`); em builds com várias configurações, usar `--config Release` para compilar e testar.
 
 Para o launcher desktop, indique o Qt 6.4+ em `CMAKE_PREFIX_PATH`, configure com `-DPS2N_LAUNCHER=ON` e compile `ps2-native`. As bibliotecas e os plugins Qt precisam estar disponíveis ao executável. Importe uma BIOS, escolha seu perfil em **BIOS → Console e NVM** e selecione **Abrir Browser do PS2** ou **Jogar** em um disco. Sem NVM anexada, perfis suportados usam NVM virtual persistente; um dump anexado ausente ou inválido é recusado. Launcher e CLI compartilham o armazenamento do console; `--data-dir` seleciona a biblioteca, as configurações e o cache de capas do launcher.
 

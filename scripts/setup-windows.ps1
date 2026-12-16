@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$SdkRoot,
     [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
     [string]$CacheDirectory,
+    # Shared LLVM for clang-cl SDKs; defaults to ps2n's data directory (PS2N_DATA_DIR or %LOCALAPPDATA%\ps2-native).
+    [string]$ToolchainRoot,
     [switch]$Install,
     [switch]$DownloadOnly
 )
@@ -59,6 +61,27 @@ function Get-SetupIssue([string]$Directory, [int]$Minimum, [string]$Target) {
     }
 }
 
+function Get-ToolchainRoot {
+    if ($ToolchainRoot) { return $ToolchainRoot }
+    $data = if ($env:PS2N_DATA_DIR) { $env:PS2N_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'ps2-native' }
+    return Join-Path $data 'toolchains'
+}
+
+# A clang-cl SDK builds games with the pinned LLVM it names; MSVC still provides the STL, CRT and Windows SDK.
+function Invoke-Llvm($Sdk, [switch]$Check) {
+    $arguments = @{ ToolchainRoot = (Get-ToolchainRoot); Version = $Sdk.llvm.version; Url = $Sdk.llvm.url
+        Sha256 = $Sdk.llvm.sha256; Members = (@($Sdk.llvm.members) -join ',') }
+    if ($Check) { $arguments.Check = $true } else { $arguments.CacheDirectory = $CacheDirectory }
+    $text = & (Join-Path $PSScriptRoot 'setup-llvm.ps1') @arguments 2>&1
+    return @{ Code = $LASTEXITCODE; Text = ($text | Out-String).Trim() }
+}
+
+function Get-LlvmIssue($Sdk) {
+    if ($Sdk.compiler_id -ne 'Clang') { return '' }
+    if ((Invoke-Llvm $Sdk -Check).Code -eq 0) { return '' }
+    return "The pinned LLVM $($Sdk.llvm.version) compiler is required."
+}
+
 function Assert-MicrosoftInstaller([string]$Path) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid' -or
@@ -84,17 +107,28 @@ try {
     if ($Install -and $DownloadOnly) { throw 'Choose installation or download verification.' }
     $SdkRoot = (Resolve-Path -LiteralPath $SdkRoot).Path
     $sdk = Get-Content -LiteralPath (Join-Path $SdkRoot 'ps2n-sdk.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($sdk.format -ne 1 -or $sdk.compiler_id -ne 'MSVC' -or
+    if ($sdk.format -ne 1 -or $sdk.compiler_id -notin @('MSVC', 'Clang') -or
+        ($sdk.compiler_id -eq 'Clang' -and ($Architecture -ne 'x64' -or -not $sdk.llvm)) -or
         $sdk.platform -ne "windows-$Architecture" -or $sdk.minimum_msvc -lt 1900) {
         throw 'Invalid or incompatible native SDK metadata.'
     }
     $issue = Get-SetupIssue $SdkRoot $sdk.minimum_msvc $Architecture
-    if (-not $DownloadOnly -and -not $issue) { Write-Output 'Windows build components ready.'; exit 0 }
-    if (-not ($Install -or $DownloadOnly)) { Write-Output $issue; exit 2 }
+    $llvmIssue = Get-LlvmIssue $sdk
+    if (-not $DownloadOnly -and -not $issue -and -not $llvmIssue) { Write-Output 'Windows build components ready.'; exit 0 }
+    if (-not ($Install -or $DownloadOnly)) { Write-Output ((@($issue, $llvmIssue) | Where-Object { $_ }) -join ' '); exit 2 }
     if (-not $CacheDirectory) { throw 'A writable setup cache is required.' }
     $null = New-Item -ItemType Directory -Force -Path $CacheDirectory
     $cacheLock = [IO.File]::Open((Join-Path $CacheDirectory 'setup.lock'), [IO.FileMode]::OpenOrCreate,
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    if ($Install -and -not $issue) {
+        # The Microsoft tools are ready: only the pinned LLVM is missing.
+        $result = Invoke-Llvm $sdk
+        if ($result.Text) { Write-Output $result.Text }
+        if ($result.Code -ne 0) { throw 'LLVM installation failed. Retry when connected.' }
+        if (Get-LlvmIssue $sdk) { throw 'LLVM installation did not complete.' }
+        Write-Output 'Windows build components ready.'
+        exit 0
+    }
     $installer = Join-Path ([IO.Path]::GetFullPath($CacheDirectory)) 'vs_buildtools_2026.exe'
     if (Test-Path -LiteralPath $installer) {
         try { Assert-MicrosoftInstaller $installer }
@@ -120,6 +154,11 @@ try {
     if ($process.ExitCode -ne 0) { throw "Microsoft installer ended with $($process.ExitCode)." }
     $issue = Get-SetupIssue $SdkRoot $sdk.minimum_msvc $Architecture
     if ($issue) { throw "Setup is not ready: $issue" }
+    if ($llvmIssue) {
+        $result = Invoke-Llvm $sdk
+        if ($result.Text) { Write-Output $result.Text }
+        if ($result.Code -ne 0 -or (Get-LlvmIssue $sdk)) { throw 'LLVM installation failed. Retry when connected.' }
+    }
     Write-Output 'Windows build components ready.'
     exit 0
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

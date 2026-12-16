@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
+include(cmake/WindowsCompiler.cmake)  # clang-cl by default on Windows x64; -DPS2N_COMPILER=msvc keeps MSVC
 project(ps2-native LANGUAGES C CXX)
 # The version comes from Conventional Commits (scripts/compute-version.py): CI writes VERSION; a
 # development tree computes it at configure time and marks it -dev.

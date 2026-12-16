@@ -90,9 +90,22 @@ def abi_identity(files, minimum_msvc):
 
 
 def is_msvc_arch(contract, architecture):
-    return all(re.search(r'set\(' + name + r'\s+"?' + value + r'"?\)', contract)
-               for name, value in [('CMAKE_CXX_COMPILER_ID', 'MSVC'),
-                                   ('CMAKE_CXX_COMPILER_ARCHITECTURE_ID', architecture)])
+    # MSVC, or clang-cl (Clang simulating MSVC) on the MSVC toolset, for the target architecture.
+    msvc = re.search(r'set\(CMAKE_CXX_COMPILER_ID\s+"?MSVC"?\)', contract) or \
+        (re.search(r'set\(CMAKE_CXX_COMPILER_ID\s+"?Clang"?\)', contract) and re.search(r'set\(CMAKE_CXX_SIMULATE_ID\s+"?MSVC"?\)', contract))
+    return bool(msvc) and bool(re.search(r'set\(CMAKE_CXX_COMPILER_ARCHITECTURE_ID\s+"?' + architecture + r'"?\)', contract))
+
+
+def msvc_compiler(cache, architecture):
+    """cl.exe of the MSVC toolset the tree builds against: the compiler itself, or for clang-cl the toolset of the
+    MSVC environment packaging runs in (CRT, dumpbin and Microsoft notices come from it)."""
+    compiler = Path(cache['CMAKE_CXX_COMPILER'])
+    if compiler.name.lower() == 'cl.exe':
+        return compiler
+    tools = os.environ.get('VCToolsInstallDir')
+    if not tools:
+        raise ValueError('Package a clang-cl tree from its MSVC developer environment (VCToolsInstallDir is unset)')
+    return Path(tools) / 'bin' / ('Host' + architecture) / architecture / 'cl.exe'
 
 
 def link_items(words):
@@ -155,7 +168,7 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
             if file.is_file() and file.suffix.lower() in HEADERS:
                 copy(file, sdk / file.relative_to(ROOT))
     for relative in ['tools/ps2n_game_main.cpp', 'tools/ps2n_hw_watch.cpp', 'tools/ps2n_vu_bench.cpp',
-                     'scripts/msvc-link.py', 'scripts/verify-package.py', 'scripts/setup-windows.ps1',
+                     'scripts/msvc-link.py', 'scripts/verify-package.py', 'scripts/setup-windows.ps1', 'scripts/setup-llvm.ps1',
                      'tests/sdk_package_probe.cpp', 'external/ps2recomp/ps2xTest/src/test_function_table.cpp',
                      'cmake/PS2NativeGame.cmake', 'cmake/PreparedContent.cmake',
                      'external/ps2recomp/ps2xRuntime/cmake/PS2EEAot.cmake',
@@ -228,13 +241,15 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
               'set_target_properties(ps2n_content PROPERTIES IMPORTED_LOCATION "' + content + '")']
     (sdk / 'runtime-sdk.cmake').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     compiler_file = max((build / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'), key=lambda p: p.stat().st_mtime_ns)
-    version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "(\d+)\.(\d+)\.', compiler_file.read_text(encoding='utf-8'))
-    if not version:
-        raise ValueError('Cannot identify the SDK compiler ABI')
-    minimum_msvc = int(version[1]) * 100 + int(version[2])
     compiler_contract = compiler_file.read_text(encoding='utf-8')
     compiler_id = re.search(r'set\(CMAKE_CXX_COMPILER_ID "([^"]+)"', compiler_contract)[1]
     compiler_version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"', compiler_contract)[1]
+    # The MSVC toolset (STL, CRT) the SDK was built against: clang-cl reports it as the version it simulates.
+    version = (compiler_id == 'Clang' and re.search(r'set\(CMAKE_CXX_SIMULATE_VERSION "(\d+)\.(\d+)', compiler_contract)) \
+        or re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "(\d+)\.(\d+)', compiler_contract)
+    if not version:
+        raise ValueError('Cannot identify the SDK compiler ABI')
+    minimum_msvc = int(version[1]) * 100 + int(version[2])
     ffmpeg = {}
     if not target_platform.startswith('windows-'):
         for library in ['libavcodec', 'libavformat', 'libavutil', 'libswscale', 'libswresample']:
@@ -244,6 +259,12 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
                 'ps2recomp_commit': json.loads((ROOT / 'deps.lock.json').read_text())['ps2recomp']['commit'],
                 'files': {p.relative_to(sdk).as_posix(): sha(p) for p in sorted(sdk.rglob('*'))
                           if p.is_file() and p != sdk / 'ps2n-sdk.json'}}
+    # Games must build with the SDK's own compiler: the launcher installs this LLVM for a clang-cl SDK.
+    if target_platform.startswith('windows-') and compiler_id == 'Clang':
+        llvm = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']['llvm']
+        if llvm['version'] != compiler_version:
+            raise ValueError('The SDK was built with clang ' + compiler_version + ', not the pinned LLVM ' + llvm['version'])
+        identity['llvm'] = {key: llvm[key] for key in ('version', 'url', 'sha256', 'members', 'license')}
     identity['abi_sha256'] = abi_identity(identity['files'], compiler_id + ':' + compiler_version)
     (sdk / 'ps2n-sdk.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
 
@@ -425,7 +446,7 @@ def archive_package(output, archive):
 def deploy_windows(build, output, cache, architecture):
     binaries = Path(cache.get('CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE', str(build)))
     qt = Path(cache['Qt6_DIR']).parents[2]
-    compiler = Path(cache['CMAKE_CXX_COMPILER'])
+    compiler = msvc_compiler(cache, architecture)
     crt_root = compiler.parents[6] / 'Redist/MSVC'
     crt = max(crt_root.glob('*/' + architecture + '/Microsoft.VC*.CRT'), key=lambda p: p.parts[-3])
     os.environ['VCINSTALLDIR'] = str(compiler.parents[6]) + os.sep
