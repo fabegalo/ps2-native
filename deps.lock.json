@@ -3772,6 +3772,37 @@
           "ps2xRuntime/src/lib/ps2_memory.cpp": "2c4700764fd1534ad46986e644dd4f23249c0229087ab2ffef23b083b4253005"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0265-jump-table-bounds-dataflow.patch",
+        "sha256": "92c54c0b8d1383dd63edcbe9ba8ffcb22264740d74007564e5bca604d7e10bf0",
+        "base_files": {
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "a8dabddf9f87b521d608ef41ece6e7787f55ee9a5eec37cd8ad4d4f2bec9769e",
+          "ps2xRecomp/include/ps2recomp/control_flow_analyzer.h": "6af75a6e9ac1b1bb9f7248ebf9c00fc6176ff5ac4a47107d5e2cc3b1dc91a956",
+          "ps2xRecomp/include/ps2recomp/jump_table_bounds.h": "",
+          "ps2xRecomp/include/ps2recomp/recompiler_reporter.h": "3d09a96a02ac643fd8b79a8300dd75f2705b725b50523b7f8837e88014e7d040",
+          "ps2xRecomp/src/lib/code_generator.cpp": "4a0d7228a655365fb8028c3821aae52b50902412b98fa92c50e99b7e618cdf2e",
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "3e0cd345384a1c70b1bd334ba202cd3007fa8f8c5d86ba977cf0d5cc8ebb13a2",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "9783488f75333d73ff5936bbdea7f021882c9cb6377784452e5a8fa1125e08d7",
+          "ps2xRecomp/src/lib/jump_table_bounds.cpp": "",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "4d79f8d0dae873b2f6595137cc2fe20ea0a24720345405563f58df4e993c8f8f",
+          "ps2xRecomp/src/lib/recompiler_reporter.cpp": "fd822255b38aba5a71b6fd272bc1b6b9d6c5917dab417384f016f2b4564b4dc6",
+          "ps2xTest/src/code_generator_tests.cpp": "96b1bbaf3a34923ead8df786a9f8058e9c4a33cdea96337514dd50531d529043"
+        },
+        "files": {
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "e7880425e8599367b7ca86c4a8b3c5a0921b54cc99ab91bae33810d33739f9d5",
+          "ps2xRecomp/include/ps2recomp/control_flow_analyzer.h": "fbfd8d3052517aa953280b5debcab2460938a2cdcfc5739896f42641084584cb",
+          "ps2xRecomp/include/ps2recomp/jump_table_bounds.h": "4895a4ed24500b122e7eabb12234b2ed4513d3e3fb02dc19b80f8ecc3f8f2eea",
+          "ps2xRecomp/include/ps2recomp/recompiler_reporter.h": "5c4691a6e8f1cd2bb5628192b572b4725c233655bb3669d398ad00a3caa1d8f5",
+          "ps2xRecomp/src/lib/code_generator.cpp": "090b514cf9264416daa5a63e90b9104d33536f639cfa8a37077c4279770b2f26",
+          "ps2xRecomp/src/lib/control_flow_analyzer.cpp": "37fc7d7e09b581c82cc9c0064844079a1f71740eb486117210b4818c73a4c6d5",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "5b433d7df5163a3bca323344896afe00e8f783143fd6873a00ad35d575316c73",
+          "ps2xRecomp/src/lib/jump_table_bounds.cpp": "e4a94d280f9d5615f5ac4f333e760625c68ae3b9d1c29af9414fd0b39e6c97ce",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "bace8ccab3db9260976d4c30500987593f6fc7e508c2dab06f3b490dc5da54dd",
+          "ps2xRecomp/src/lib/recompiler_reporter.cpp": "6482ee5db0529a27637d080d05d8122af0f8c1260a1d3898e5e146e0a07aacc6",
+          "ps2xTest/src/code_generator_tests.cpp": "58bbba972bc49215473e84e54a5b812da49d7f7b1f895a3a0c5c5ff06f2038e4"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
@@ -4163,7 +4194,13 @@
       "sha256": "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0",
       "size": 901266728,
       "license": "Apache-2.0 WITH LLVM-exception",
-      "members": ["bin/clang-cl.exe", "bin/lld-link.exe", "bin/llvm-lib.exe", "bin/llvm-mt.exe", "lib/clang/23/include"]
+      "members": [
+        "bin/clang-cl.exe",
+        "bin/lld-link.exe",
+        "bin/llvm-lib.exe",
+        "bin/llvm-mt.exe",
+        "lib/clang/23/include"
+      ]
     },
     "arm64": {
       "cmake": {

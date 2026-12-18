@@ -1,0 +1,1707 @@
+Bound register jump tables by a path-sensitive dataflow; unbounded functions keep the classic form.
+
+An unresolved JR made every instruction of its function an entry, and in the locals form each such label
+joins every GPR local: clang spent up to three minutes on one function. proveJumpTableTargets
+(jump_table_bounds.cpp) interprets the function from its entry and from every address the program can enter
+it at (function starts, branch and jump targets from other functions, configured guest entries and other
+functions' jump-table words, to a whole-program fixpoint); it follows register copies, masks, SLTI/SLTIU
+range checks taken on either branch edge, spills and reloads of the frame and of memory read twice with
+nothing that may write it in between, and gives up on a frame once its address escapes. All jumps of the
+function must load from a bounded table, or nothing changes. Functions that keep the fallback are emitted in
+the classic form, which keeps every entry and reads ctx at each instruction.
+
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index bbc530b..fabebb7 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -8,6 +8,8 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include "ps2recomp/control_flow_analyzer.h"
++#include "ps2recomp/jump_table_bounds.h"
++#include <memory>
+ 
+ namespace ps2recomp
+ {
+@@ -54,6 +56,8 @@ namespace ps2recomp
+         void setRelocationCallNames(const std::unordered_map<uint32_t, std::string> &callNames);
+         void setConfiguredJumpTables(const std::vector<JumpTable> &jumpTables);
+         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
++        // Mid-function addresses other code enters at; once set, register jumps get their table bounds proven.
++        void setForeignEntryTargets(std::unordered_set<uint32_t> targets);
+         void setEmitInstructionComments(bool emitInstructionComments);
+         void setReporter(RecompilerReporter *reporter);
+ 
+@@ -67,6 +71,9 @@ namespace ps2recomp
+         std::unordered_map<uint32_t, std::string> m_relocationCallNames;
+         std::unordered_map<uint32_t, std::vector<uint32_t>> m_configJumpTableTargetsByAddress;
+         std::unordered_map<uint32_t, std::vector<uint32_t>> m_resumeEntryTargetsByOwner;
++        std::unordered_set<uint32_t> m_foreignEntryTargets;
++        bool m_foreignEntryTargetsKnown = false;
++        std::shared_ptr<JumpTableProofCache> m_jumpTableProofs = std::make_shared<JumpTableProofCache>();
+         const std::vector<Section>& m_sections;
+         BootstrapInfo m_bootstrapInfo;
+         std::string m_moduleIdentity;
+diff --git a/ps2xRecomp/include/ps2recomp/control_flow_analyzer.h b/ps2xRecomp/include/ps2recomp/control_flow_analyzer.h
+index d932e5e..3c1932e 100644
+--- a/ps2xRecomp/include/ps2recomp/control_flow_analyzer.h
++++ b/ps2xRecomp/include/ps2recomp/control_flow_analyzer.h
+@@ -12,6 +12,7 @@ namespace ps2recomp
+     struct Instruction;
+     struct Section;
+     class RecompilerReporter;
++    class JumpTableProofCache;
+ 
+     struct ControlFlowAnalysisResult
+     {
+@@ -27,7 +28,9 @@ namespace ps2recomp
+     public:
+         ControlFlowAnalyzer(const std::vector<Section> &sections,
+                             const std::unordered_map<uint32_t, std::vector<uint32_t>> &configuredJumpTableTargetsByAddress,
+-                            RecompilerReporter *reporter);
++                            RecompilerReporter *reporter,
++                            const std::unordered_set<uint32_t> *foreignEntryTargets = nullptr,
++                            JumpTableProofCache *proofCache = nullptr);
+ 
+         ControlFlowAnalysisResult analyze(const Function &function,
+                                           const std::vector<Instruction> &instructions,
+@@ -37,6 +40,9 @@ namespace ps2recomp
+         const std::vector<Section> &m_sections;
+         const std::unordered_map<uint32_t, std::vector<uint32_t>> &m_configJumpTableTargetsByAddress;
+         RecompilerReporter *m_reporter = nullptr;
++        // Addresses code outside a function enters it at, for proving jump-table bounds; null: not known yet.
++        const std::unordered_set<uint32_t> *m_foreignEntryTargets = nullptr;
++        JumpTableProofCache *m_proofCache = nullptr;
+     };
+ }
+ 
+diff --git a/ps2xRecomp/include/ps2recomp/jump_table_bounds.h b/ps2xRecomp/include/ps2recomp/jump_table_bounds.h
+new file mode 100644
+index 0000000..48940a6
+--- /dev/null
++++ b/ps2xRecomp/include/ps2recomp/jump_table_bounds.h
+@@ -0,0 +1,69 @@
++#ifndef PS2RECOMP_JUMP_TABLE_BOUNDS_H
++#define PS2RECOMP_JUMP_TABLE_BOUNDS_H
++
++#include <cstdint>
++#include <mutex>
++#include <optional>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++namespace ps2recomp
++{
++    struct Function;
++    struct Instruction;
++    struct Section;
++
++    // Proves, by a path-sensitive dataflow over one function, which words each of its register jumps (JR, not
++    // JALR) in `unresolved` can load from a jump table. Returns, per jump, the words of every table entry the
++    // proven index range reaches (an unreachable jump gets none), or nothing when any of those jumps does not
++    // read a table at a bounded index.
++    //
++    // Sound under the R5900 GCC contract: calls preserve s0-s7, gp, sp and fp and do not write the caller's
++    // frame unless a stack address was taken (then calls and stores through other pointers forget the frame);
++    // sp is 16-byte aligned at entry; jump tables are local to their function; a mid-function address is
++    // entered from outside only at `foreignEntries` and at blocks no known flow reaches, which start with
++    // nothing known. A RAM word read twice through the same pointer, with no store, call, SYNC or cache
++    // operation between, is the same word: no other thread or DMA writes it in between (device registers and
++    // uncached addresses are never remembered).
++    // `knownTables` are the jumps already resolved (successors: their targets); other jumps leave the function.
++    std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>> proveJumpTableTargets(
++        const Function &function, const std::vector<Instruction> &instructions,
++        const std::unordered_set<uint32_t> &unresolved,
++        const std::unordered_map<uint32_t, std::vector<uint32_t>> &knownTables,
++        const std::vector<Section> &sections, const std::unordered_set<uint32_t> &foreignEntries,
++        const std::vector<uint32_t> &unreachedStarts);
++
++    // Proofs already made, per function (start, end), for one set of foreign entries: the whole-program pass
++    // and the emitter analyze every function several times. Shared by the emitter's threads.
++    class JumpTableProofCache
++    {
++    public:
++        using Result = std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>>;
++        bool find(uint32_t start, uint32_t end, Result &result) const
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            const auto it = m_results.find((uint64_t(start) << 32) | end);
++            if (it == m_results.end())
++                return false;
++            result = it->second;
++            return true;
++        }
++        void store(uint32_t start, uint32_t end, const Result &result)
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_results.emplace((uint64_t(start) << 32) | end, result);
++        }
++        void clear()
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_results.clear();
++        }
++
++    private:
++        mutable std::mutex m_mutex;
++        std::unordered_map<uint64_t, Result> m_results;
++    };
++}
++
++#endif // PS2RECOMP_JUMP_TABLE_BOUNDS_H
+diff --git a/ps2xRecomp/include/ps2recomp/recompiler_reporter.h b/ps2xRecomp/include/ps2recomp/recompiler_reporter.h
+index 83620bb..a1c9a82 100644
+--- a/ps2xRecomp/include/ps2recomp/recompiler_reporter.h
++++ b/ps2xRecomp/include/ps2recomp/recompiler_reporter.h
+@@ -46,6 +46,7 @@ namespace ps2recomp
+             size_t unhandledInstructions = 0;
+             size_t indirectFallbackPromotions = 0;
+             size_t indirectFallbackEntries = 0;
++            size_t provenJumpTables = 0;
+             size_t correctnessCriticalGuestFallbacks = 0;
+             size_t correctnessCriticalFailures = 0;
+         };
+@@ -67,6 +68,7 @@ namespace ps2recomp
+         void recordGeneratedFunctions(size_t count);
+         void recordCorrectnessCriticalGuestFallback();
+         void recordCorrectnessCriticalFailure();
++        void recordProvenJumpTables(size_t count);
+         void recordIndirectFallbackPromotion(const std::string &functionName,
+                                              const std::vector<uint32_t> &jumpAddresses,
+                                              size_t promotedEntryCount);
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index b021026..9632a44 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -170,6 +170,15 @@ namespace ps2recomp
+         }
+     }
+ 
++    void CodeGenerator::setForeignEntryTargets(std::unordered_set<uint32_t> targets)
++    {
++        if (m_foreignEntryTargetsKnown && targets == m_foreignEntryTargets)
++            return;
++        m_foreignEntryTargets = std::move(targets);
++        m_foreignEntryTargetsKnown = true;
++        m_jumpTableProofs->clear();
++    }
++
+     void CodeGenerator::setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner)
+     {
+         m_resumeEntryTargetsByOwner = resumeTargetsByOwner;
+@@ -319,7 +328,9 @@ namespace ps2recomp
+     CodeGenerator::AnalysisResult CodeGenerator::collectInternalBranchTargets(
+         const Function &function, const std::vector<Instruction> &instructions, const std::vector<Function> *allFunctions)
+     {
+-        ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter);
++        ControlFlowAnalyzer analyzer(m_sections, m_configJumpTableTargetsByAddress, m_reporter,
++                                     m_foreignEntryTargetsKnown ? &m_foreignEntryTargets : nullptr,
++                                     m_jumpTableProofs.get());
+         auto result = analyzer.analyze(function, instructions, allFunctions);
+         if (!m_moduleIdentity.empty())
+         {
+diff --git a/ps2xRecomp/src/lib/control_flow_analyzer.cpp b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+index 11f3afd..906b091 100644
+--- a/ps2xRecomp/src/lib/control_flow_analyzer.cpp
++++ b/ps2xRecomp/src/lib/control_flow_analyzer.cpp
+@@ -3,6 +3,7 @@
+ #include "ps2recomp/instructions.h"
+ #include "ps2recomp/control_flow_utils.h"
+ #include "ps2recomp/recompiler_reporter.h"
++#include "ps2recomp/jump_table_bounds.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -147,10 +148,14 @@ namespace ps2recomp
+     ControlFlowAnalyzer::ControlFlowAnalyzer(
+         const std::vector<Section> &sections,
+         const std::unordered_map<uint32_t, std::vector<uint32_t>> &configuredJumpTableTargetsByAddress,
+-        RecompilerReporter *reporter)
++        RecompilerReporter *reporter,
++        const std::unordered_set<uint32_t> *foreignEntryTargets,
++        JumpTableProofCache *proofCache)
+         : m_sections(sections),
+           m_configJumpTableTargetsByAddress(configuredJumpTableTargetsByAddress),
+-          m_reporter(reporter)
++          m_reporter(reporter),
++          m_foreignEntryTargets(foreignEntryTargets),
++          m_proofCache(proofCache)
+     {
+     }
+ 
+@@ -348,6 +353,7 @@ namespace ps2recomp
+         if (hasIndirectRegisterJump)
+         {
+             bool needsIndirectFallback = false;
++            std::unordered_set<uint32_t> unresolvedJumps;
+             for (const Instruction *jrInst : indirectJumps)
+             {
+                 if (jrInst->function == SPECIAL_JALR)
+@@ -587,19 +593,51 @@ namespace ps2recomp
+                 if (!foundTable && jrInst->function != SPECIAL_JALR)
+                 {
+                     needsIndirectFallback = true;
++                    unresolvedJumps.insert(jrInst->address);
+                 }
+             }
+ 
+-            if (needsIndirectFallback)
++            // The patterns above found no bound: prove one over the function's paths. Needs the addresses other
++            // code enters this function at, which only the whole-program pass knows.
++            if (needsIndirectFallback && m_foreignEntryTargets)
+             {
+-                if (m_reporter)
++                JumpTableProofCache::Result proven;
++                if (!m_proofCache || !m_proofCache->find(function.start, function.end, proven))
++                {
++                    proven = proveJumpTableTargets(function, instructions, unresolvedJumps, result.jumpTableTargets,
++                                                   m_sections, *m_foreignEntryTargets, afterJumpStarts);
++                    if (m_proofCache)
++                        m_proofCache->store(function.start, function.end, proven);
++                }
++                if (proven)
+                 {
+-                    std::vector<uint32_t> jumpAddresses;
+-                    jumpAddresses.reserve(indirectJumps.size());
+-                    for (const Instruction *jrInst : indirectJumps)
++                    for (const auto &[jump, words] : *proven)
+                     {
+-                        jumpAddresses.push_back(jrInst->address);
++                        std::vector<uint32_t> jrTargets;
++                        for (uint32_t target : words)
++                        {
++                            if (target >= function.start && target < function.end && instructionAddresses.contains(target))
++                                jrTargets.push_back(target);
++                            else
++                                queueExternalEntryTarget(target);
++                        }
++                        for (uint32_t target : jrTargets)
++                            result.entryPoints.insert(target);
++                        if (!jrTargets.empty())
++                            result.jumpTableTargets[jump] = std::move(jrTargets);
+                     }
++                    if (m_reporter)
++                        m_reporter->recordProvenJumpTables(proven->size());
++                    needsIndirectFallback = false;
++                }
++            }
++
++            if (needsIndirectFallback)
++            {
++                if (m_reporter)
++                {
++                    std::vector<uint32_t> jumpAddresses(unresolvedJumps.begin(), unresolvedJumps.end());
++                    std::sort(jumpAddresses.begin(), jumpAddresses.end());
+                     m_reporter->recordIndirectFallbackPromotion(function.name, jumpAddresses, instructionAddresses.size());
+                 }
+ 
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index e3ea2fc..7a4b05f 100644
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -328,6 +328,16 @@ namespace ps2recomp
+         }
+         std::sort(resumeTargets.begin(), resumeTargets.end());
+         resumeTargets.erase(std::unique(resumeTargets.begin(), resumeTargets.end()), resumeTargets.end());
++        // An unresolved register jump makes every instruction an entry. With the GPRs in locals each of those labels
++        // joins every local the function keeps, which the C++ compiler pays for per label and per local (minutes for
++        // one function); the classic form keeps every entry and reads ctx at each instruction.
++        if (locals && !analysisResult.indirectFallbackEntryPoints.empty())
++        {
++            t_forceClassic = true;
++            std::string classic = emit(function, instructions, useHeaders);
++            t_forceClassic = false;
++            return classic;
++        }
+         for (uint32_t target : resumeTargets)
+         {
+             analysisResult.entryPoints.insert(target);
+diff --git a/ps2xRecomp/src/lib/jump_table_bounds.cpp b/ps2xRecomp/src/lib/jump_table_bounds.cpp
+new file mode 100644
+index 0000000..6e3a012
+--- /dev/null
++++ b/ps2xRecomp/src/lib/jump_table_bounds.cpp
+@@ -0,0 +1,1131 @@
++#include "ps2recomp/jump_table_bounds.h"
++#include "ps2recomp/types.h"
++#include "ps2recomp/instructions.h"
++#include "ps2recomp/control_flow_utils.h"
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <deque>
++#include <map>
++#include <tuple>
++#include <unordered_map>
++#include <utility>
++
++namespace ps2recomp
++{
++    namespace
++    {
++        constexpr uint32_t kMaxTableWords = 1000;
++        constexpr int kWidenAfter = 16; // joins that changed a point's state before its changing values go to top
++        constexpr uint64_t kU32 = 0xFFFFFFFFull;
++        constexpr uint32_t kFresh = 0xFFFF0000u; // classes made by one step, renumbered right after
++
++        // What is known about a GPR or a stack slot. Ranges are over the low 32 bits, which is all a table
++        // index needs (SLL/ADDU and the address are 32-bit); the 64-bit value only matters to DSRL/DSRA.
++        enum class Kind : uint8_t
++        {
++            Top,
++            Range, // low 32 bits in [lo, hi]
++            Stack, // entry sp + off
++            Word,  // a word loaded from an address in [lo, hi]
++            Upper  // low 32 bits zero, high 32 bits in [lo, hi] (DSLL32)
++        };
++
++        struct Val
++        {
++            Kind kind = Kind::Top;
++            bool zx = false; // Range: the 64-bit value is its low 32 bits, zero-extended
++            uint32_t lo = 0, hi = 0;
++            int64_t off = 0;
++            uint32_t id = 0; // equality class: locations of a state with the same id hold the same low 32 bits
++            bool operator==(const Val &) const = default;
++        };
++
++        // reg != 0 exactly when the values of class `id` are below `below` (unsigned, 64-bit): SLTIU/SLTU.
++        struct Fact
++        {
++            uint32_t id = 0;
++            uint64_t below = 0;
++            bool operator==(const Fact &) const = default;
++        };
++
++        // A word or doubleword of memory: its value and, for a stored compare result, its fact.
++        struct Slot
++        {
++            int64_t size = 0;
++            Val v;
++            Fact fact;
++            bool operator==(const Slot &) const = default;
++        };
++
++        struct State
++        {
++            bool live = false;
++            // A stack address left the registers and slots this analysis follows (into memory, a call, or a
++            // value it cannot track): from then on calls and stores through other pointers may write the frame.
++            bool escaped = false;
++            std::array<Val, 32> r{};
++            std::array<Fact, 32> f{};
++            std::map<int64_t, Slot> slots; // key: offset from the entry sp, inside this function's frame
++            // Memory read or written through another pointer since the last store, call or synchronizing
++            // instruction; key: the pointer's class and the offset.
++            std::map<std::pair<uint32_t, int64_t>, Slot> cells;
++            bool operator==(const State &) const = default;
++        };
++
++        Val top(uint32_t id = 0)
++        {
++            Val v;
++            v.id = id;
++            return v;
++        }
++
++        Val range(uint64_t lo, uint64_t hi, bool zx, uint32_t id)
++        {
++            if (lo > hi || hi > kU32 || (lo == 0 && hi == kU32 && !zx))
++                return top(id);
++            Val v;
++            v.kind = Kind::Range;
++            v.lo = static_cast<uint32_t>(lo);
++            v.hi = static_cast<uint32_t>(hi);
++            v.zx = zx;
++            v.id = id;
++            return v;
++        }
++
++        Val constant(uint32_t c, bool zx, uint32_t id) { return range(c, c, zx, id); }
++
++        Val stack(int64_t off, uint32_t id)
++        {
++            Val v;
++            v.kind = Kind::Stack;
++            v.off = off;
++            v.id = id;
++            return v;
++        }
++
++        Val tagged(Kind kind, uint64_t lo, uint64_t hi, uint32_t id)
++        {
++            if (lo > hi || hi > kU32)
++                return top(id);
++            Val v;
++            v.kind = kind;
++            v.lo = static_cast<uint32_t>(lo);
++            v.hi = static_cast<uint32_t>(hi);
++            v.id = id;
++            return v;
++        }
++
++        bool isConst(const Val &v) { return v.kind == Kind::Range && v.lo == v.hi; }
++        uint64_t hiOf(const Val &v) { return v.kind == Kind::Range ? v.hi : kU32; }
++        bool zxOf(const Val &v) { return v.kind == Kind::Range && v.zx; }
++        uint64_t smear(uint64_t x)
++        {
++            for (int s = 1; s < 64; s <<= 1)
++                x |= x >> s;
++            return x;
++        }
++
++        // A 32-bit operation sign-extends its result.
++        Val word32(Val v)
++        {
++            if (v.kind == Kind::Range)
++                v.zx = v.hi < 0x80000000u;
++            else if (v.kind == Kind::Upper)
++                return constant(0, true, v.id);
++            return v;
++        }
++
++        // Low 32 bits of a + c (mod 2^32); `c64` is the 64-bit addend for the zero-extension of a doubleword add.
++        Val addConst(const Val &a, uint32_t c, int64_t c64, bool dword, uint32_t id)
++        {
++            if (a.kind == Kind::Stack)
++                return stack(a.off + static_cast<int32_t>(c), id);
++            if (a.kind != Kind::Range)
++                return top(id);
++            const uint64_t lo = uint64_t(a.lo) + c, hi = uint64_t(a.hi) + c;
++            if ((lo >> 32) != (hi >> 32))
++                return top(id);
++            const bool zx = dword && a.zx && int64_t(a.lo) + c64 >= 0 && int64_t(a.hi) + c64 <= int64_t(kU32);
++            const Val v = range(lo & kU32, hi & kU32, zx, id);
++            return dword ? v : word32(v);
++        }
++
++        Val add(const Val &a, const Val &b, bool dword, uint32_t id)
++        {
++            if (isConst(b))
++                return addConst(a, b.lo, b.zx ? int64_t(b.lo) : int64_t(int32_t(b.lo)), dword && (b.zx || b.lo >= 0x80000000u), id);
++            if (isConst(a))
++                return addConst(b, a.lo, a.zx ? int64_t(a.lo) : int64_t(int32_t(a.lo)), dword && (a.zx || a.lo >= 0x80000000u), id);
++            if (a.kind != Kind::Range || b.kind != Kind::Range || uint64_t(a.hi) + b.hi > kU32)
++                return top(id);
++            const Val v = range(uint64_t(a.lo) + b.lo, uint64_t(a.hi) + b.hi, dword && a.zx && b.zx, id);
++            return dword ? v : word32(v);
++        }
++
++        Val sub(const Val &a, const Val &b, bool dword, uint32_t id)
++        {
++            if (a.kind != Kind::Range || b.kind != Kind::Range || a.lo < b.hi)
++                return top(id);
++            const Val v = range(a.lo - b.hi, a.hi - b.lo, dword && a.zx && b.zx, id);
++            return dword ? v : word32(v);
++        }
++
++        Val joinVal(const Val &a, const Val &b, uint32_t id)
++        {
++            if (a.kind != b.kind)
++                return top(id);
++            switch (a.kind)
++            {
++            case Kind::Range:
++                return range(std::min(a.lo, b.lo), std::max(a.hi, b.hi), a.zx && b.zx, id);
++            case Kind::Word:
++            case Kind::Upper:
++                return tagged(a.kind, std::min(a.lo, b.lo), std::max(a.hi, b.hi), id);
++            case Kind::Stack:
++                return a.off == b.off ? stack(a.off, id) : top(id);
++            default:
++                return top(id);
++            }
++        }
++
++        // After a point's state kept changing, a value whose bounds still move goes to top: ranges grow only
++        // finitely many times then; classes only split and zero-extension only drops.
++        Val widen(const Val &before, const Val &joined)
++        {
++            if (joined.kind == before.kind && joined.lo == before.lo && joined.hi == before.hi && joined.off == before.off)
++                return joined;
++            return top(joined.id);
++        }
++
++        // Numbers the classes in the order of their first location, so equal partitions compare equal; drops
++        // facts about classes no location holds any more.
++        void canonicalize(State &s)
++        {
++            std::unordered_map<uint32_t, uint32_t> remap;
++            remap.reserve(32 + s.slots.size());
++            auto canon = [&](uint32_t id)
++            { return remap.emplace(id, static_cast<uint32_t>(remap.size()) + 1u).first->second; };
++            for (uint32_t r = 1; r < 32; ++r)
++                s.r[r].id = canon(s.r[r].id);
++            for (auto &[key, slot] : s.slots)
++                slot.v.id = canon(slot.v.id);
++            // A cell whose pointer no location holds any more cannot be reached again.
++            std::map<std::pair<uint32_t, int64_t>, Slot> cells;
++            for (auto &[key, cell] : s.cells)
++                if (const auto it = remap.find(key.first); it != remap.end())
++                    cells.emplace(std::make_pair(it->second, key.second), std::move(cell));
++            for (auto &[key, cell] : cells)
++                cell.v.id = canon(cell.v.id);
++            s.cells = std::move(cells);
++            auto canonFact = [&](Fact &fact)
++            {
++                if (fact.id == 0u)
++                    return;
++                const auto it = remap.find(fact.id);
++                fact = it == remap.end() ? Fact{} : Fact{it->second, fact.below};
++            };
++            for (auto &fact : s.f)
++                canonFact(fact);
++            for (auto &[key, slot] : s.slots)
++                canonFact(slot.fact);
++            for (auto &[key, cell] : s.cells)
++                canonFact(cell.fact);
++        }
++
++        // Two locations are equal after a join when they were equal on both sides.
++        bool join(State &into, const State &from, bool widening)
++        {
++            if (!from.live)
++                return false;
++            if (!into.live)
++            {
++                into = from;
++                return true;
++            }
++            std::unordered_map<uint64_t, uint32_t> classes;
++            auto classOf = [&](uint32_t a, uint32_t b)
++            {
++                return classes.emplace((uint64_t(a) << 32) | b, static_cast<uint32_t>(classes.size()) + 1u).first->second;
++            };
++            State n;
++            n.live = true;
++            n.escaped = into.escaped || from.escaped;
++            n.r[0] = into.r[0];
++            for (size_t i = 1; i < 32; ++i)
++            {
++                const Val v = joinVal(into.r[i], from.r[i], classOf(into.r[i].id, from.r[i].id));
++                n.r[i] = widening ? widen(into.r[i], v) : v;
++            }
++            for (const auto &[key, slot] : into.slots)
++            {
++                const auto it = from.slots.find(key);
++                if (it == from.slots.end() || it->second.size != slot.size)
++                    continue;
++                Val v = joinVal(slot.v, it->second.v, classOf(slot.v.id, it->second.v.id));
++                if (widening)
++                    v = widen(slot.v, v);
++                n.slots[key] = Slot{slot.size, v, {}};
++            }
++            // A cell survives when both sides know the same memory through a pointer of one joined class.
++            std::vector<std::tuple<std::pair<uint32_t, int64_t>, const Slot *, const Slot *>> cells;
++            for (const auto &[keyA, a] : into.cells)
++                for (const auto &[keyB, b] : from.cells)
++                    if (keyA.second == keyB.second && a.size == b.size)
++                        if (const auto it = classes.find((uint64_t(keyA.first) << 32) | keyB.first); it != classes.end())
++                            cells.emplace_back(std::make_pair(it->second, keyA.second), &a, &b);
++            for (const auto &[key, a, b] : cells)
++            {
++                Val v = joinVal(a->v, b->v, classOf(a->v.id, b->v.id));
++                if (widening)
++                    v = widen(a->v, v);
++                n.cells[key] = Slot{a->size, v, {}};
++            }
++            auto joinFact = [&](const Fact &a, const Fact &b) -> Fact
++            {
++                if (a.id == 0u || b.id == 0u || a.below != b.below)
++                    return {};
++                const auto it = classes.find((uint64_t(a.id) << 32) | b.id);
++                return it != classes.end() ? Fact{it->second, a.below} : Fact{};
++            };
++            for (size_t i = 1; i < 32; ++i)
++                n.f[i] = joinFact(into.f[i], from.f[i]);
++            for (auto &[key, slot] : n.slots)
++                slot.fact = joinFact(into.slots.at(key).fact, from.slots.at(key).fact);
++            for (const auto &[key, a, b] : cells)
++                n.cells[key].fact = joinFact(a->fact, b->fact);
++            // A stack address one side holds that the joined state no longer follows may be anywhere.
++            auto lost = [](const Val &before, const Val &after)
++            { return before.kind == Kind::Stack && after.kind != Kind::Stack; };
++            for (size_t i = 1; i < 32; ++i)
++                if (lost(into.r[i], n.r[i]) || lost(from.r[i], n.r[i]))
++                    n.escaped = true;
++            for (const State *side : {static_cast<const State *>(&into), &from})
++                for (const auto &[key, slot] : side->slots)
++                {
++                    const auto it = n.slots.find(key);
++                    if (lost(slot.v, it == n.slots.end() ? Val{} : it->second.v))
++                        n.escaped = true;
++                }
++            canonicalize(n);
++            const bool changed = !(n == into);
++            into = std::move(n);
++            return changed;
++        }
++
++        void def(State &s, uint32_t reg, const Val &v)
++        {
++            if (reg == 0u)
++                return;
++            s.r[reg] = v;
++            s.f[reg] = Fact{};
++        }
++
++        Val get(const State &s, uint32_t reg) { return reg == 0u ? constant(0, true, 0) : s.r[reg]; }
++
++        // The low 32 bits of every location holding `fact.id` are below `fact.below`. False: no such value.
++        bool refine(State &s, const Fact &fact)
++        {
++            if (fact.id == 0u || fact.below > (kU32 + 1u))
++                return true;
++            if (fact.below == 0u)
++                return false;
++            const uint32_t bound = static_cast<uint32_t>(fact.below - 1u);
++            bool feasible = true;
++            auto narrow = [&](Val &v)
++            {
++                if (v.id != fact.id)
++                    return;
++                if (v.kind == Kind::Top)
++                    v = range(0, bound, false, v.id);
++                else if (v.kind == Kind::Range)
++                {
++                    if (v.lo > bound)
++                        feasible = false;
++                    else
++                        v = range(v.lo, std::min(v.hi, bound), v.zx, v.id);
++                }
++            };
++            for (auto &v : s.r)
++                narrow(v);
++            for (auto &[key, slot] : s.slots)
++                narrow(slot.v);
++            for (auto &[key, cell] : s.cells)
++                narrow(cell.v);
++            return feasible;
++        }
++
++        State unknownState()
++        {
++            State s;
++            s.live = true;
++            s.escaped = true;
++            s.r[0] = constant(0, true, 0);
++            for (uint32_t i = 1; i < 32; ++i)
++                s.r[i] = top(i);
++            return s;
++        }
++
++        State entryState()
++        {
++            State s = unknownState();
++            s.escaped = false;
++            s.r[29] = stack(0, 29u);
++            return s;
++        }
++
++        bool isFrameReg(uint32_t reg) { return reg == 29u || reg == 30u; }
++
++        bool isLoad(uint32_t opcode)
++        {
++            switch (opcode)
++            {
++            case OPCODE_LB: case OPCODE_LH: case OPCODE_LWL: case OPCODE_LW: case OPCODE_LBU: case OPCODE_LHU:
++            case OPCODE_LWR: case OPCODE_LWU: case OPCODE_LD: case OPCODE_LDL: case OPCODE_LDR: case OPCODE_LQ:
++            case OPCODE_LWC1: case OPCODE_LQC2: case OPCODE_LL: case OPCODE_LLD: case OPCODE_LDC1: case OPCODE_LWC2:
++                return true;
++            default:
++                return false;
++            }
++        }
++
++        // Loads and stores of FPU/VU0 registers: rt names no GPR.
++        bool isCopTransfer(uint32_t opcode)
++        {
++            switch (opcode)
++            {
++            case OPCODE_LWC1: case OPCODE_LDC1: case OPCODE_LWC2: case OPCODE_LQC2:
++            case OPCODE_SWC1: case OPCODE_SDC1: case OPCODE_SWC2: case OPCODE_SQC2:
++                return true;
++            default:
++                return false;
++            }
++        }
++
++        // Bytes a store writes, from its effective address: the aligned unit for the unaligned forms.
++        bool storeSpan(const Instruction &in, int64_t addr, int64_t &start, int64_t &size)
++        {
++            switch (in.opcode)
++            {
++            case OPCODE_SB: start = addr; size = 1; return true;
++            case OPCODE_SH: start = addr; size = 2; return true;
++            case OPCODE_SW: case OPCODE_SWC1: case OPCODE_SC: case OPCODE_SWC2: start = addr; size = 4; return true;
++            case OPCODE_SWL: case OPCODE_SWR: start = addr & ~int64_t(3); size = 4; return true;
++            case OPCODE_SD: case OPCODE_SDC1: case OPCODE_SCD: start = addr; size = 8; return true;
++            case OPCODE_SDL: case OPCODE_SDR: start = addr & ~int64_t(7); size = 8; return true;
++            case OPCODE_SQ: case OPCODE_SQC2: start = addr & ~int64_t(15); size = 16; return true;
++            default: return false;
++            }
++        }
++
++        struct Analysis
++        {
++            const std::vector<Instruction> &ins;
++            const std::vector<Section> &sections;
++
++            // Effect of one non-control instruction (index i) on `s`.
++            void step(State &s, size_t i) const
++            {
++                const Instruction &in = ins[i];
++                uint32_t dest = 0u;
++                const bool leaks = readsStackAsData(s, in, dest);
++                apply(s, i);
++                // A stack address went into a value that is not one any more: that value may carry it anywhere.
++                if (leaks && (dest == 0u || s.r[dest].kind != Kind::Stack))
++                    s.escaped = true;
++                canonicalize(s);
++            }
++
++            // Whether the instruction reads a stack address as data (not as the base of a load or store, not in
++            // a compare); `dest` is the GPR it writes, 0 for none.
++            static bool readsStackAsData(const State &s, const Instruction &in, uint32_t &dest)
++            {
++                auto isStack = [&](uint32_t reg) { return reg != 0u && s.r[reg].kind == Kind::Stack; };
++                if (isLoad(in.opcode))
++                    return false;
++                int64_t start = 0, size = 0;
++                if (storeSpan(in, 0, start, size))
++                    return false; // store() decides
++                switch (in.opcode)
++                {
++                case OPCODE_SLTI: case OPCODE_SLTIU: case OPCODE_LUI: case OPCODE_CACHE: case OPCODE_PREF:
++                case OPCODE_REGIMM:
++                    return false;
++                case OPCODE_ADDI: case OPCODE_ADDIU: case OPCODE_DADDI: case OPCODE_DADDIU: case OPCODE_ANDI:
++                case OPCODE_ORI: case OPCODE_XORI:
++                    dest = in.rt;
++                    return isStack(in.rs);
++                case OPCODE_SPECIAL:
++                    switch (in.function)
++                    {
++                    case SPECIAL_SLT: case SPECIAL_SLTU: case SPECIAL_JR: case SPECIAL_JALR: case SPECIAL_SYSCALL:
++                    case SPECIAL_BREAK: case SPECIAL_SYNC: case SPECIAL_MFHI: case SPECIAL_MFLO: case SPECIAL_MFSA:
++                        return false;
++                    case SPECIAL_SLL: case SPECIAL_SRL: case SPECIAL_SRA: case SPECIAL_DSLL: case SPECIAL_DSRL:
++                    case SPECIAL_DSRA: case SPECIAL_DSLL32: case SPECIAL_DSRL32: case SPECIAL_DSRA32:
++                        dest = in.rd;
++                        return isStack(in.rt);
++                    default:
++                        dest = in.rd;
++                        return isStack(in.rs) || isStack(in.rt);
++                    }
++                case OPCODE_MMI:
++                    dest = in.rd;
++                    return isStack(in.rs) || isStack(in.rt);
++                case OPCODE_COP0: case OPCODE_COP1: case OPCODE_COP2:
++                    return isStack(in.rt) && (in.rs == COP1_MT || in.rs == COP1_CT || in.rs == COP2_QMTC2);
++                default:
++                    return isStack(in.rs) || isStack(in.rt);
++                }
++            }
++
++            void apply(State &s, size_t i) const
++            {
++                const Instruction &in = ins[i];
++                const uint32_t id = kFresh; // a new value's class
++                const int16_t simm = static_cast<int16_t>(in.simmediate);
++                const Val a = get(s, in.rs), b = get(s, in.rt);
++                int64_t start = 0, size = 0;
++
++                if (isLoad(in.opcode))
++                {
++                    if (!isCopTransfer(in.opcode))
++                    {
++                        Fact fact;
++                        const Val v = load(s, in, a, simm, id, fact);
++                        def(s, in.rt, v);
++                        if (in.rt != 0u)
++                            s.f[in.rt] = fact;
++                    }
++                    return;
++                }
++                if (storeSpan(in, 0, start, size))
++                {
++                    store(s, in, a, simm);
++                    if (in.opcode == OPCODE_SC || in.opcode == OPCODE_SCD)
++                        def(s, in.rt, range(0, 1, true, id));
++                    return;
++                }
++
++                switch (in.opcode)
++                {
++                case OPCODE_LUI:
++                    def(s, in.rt, constant(in.immediate << 16, in.immediate < 0x8000u, id));
++                    return;
++                case OPCODE_ADDI:
++                case OPCODE_ADDIU:
++                case OPCODE_DADDI:
++                case OPCODE_DADDIU:
++                {
++                    const bool dword = in.opcode == OPCODE_DADDI || in.opcode == OPCODE_DADDIU;
++                    if (simm == 0)
++                        def(s, in.rt, dword ? a : word32(a)); // a copy keeps its id
++                    else
++                        def(s, in.rt, addConst(a, static_cast<uint32_t>(int32_t(simm)), simm, dword, id));
++                    return;
++                }
++                case OPCODE_SLTI:
++                    def(s, in.rt, range(0, 1, true, id));
++                    return;
++                case OPCODE_SLTIU:
++                    def(s, in.rt, range(0, 1, true, id));
++                    if (in.rt != 0u && in.rs != 0u) // the class may live on in copies even if rt == rs
++                        s.f[in.rt] = Fact{a.id, static_cast<uint64_t>(int64_t(simm))};
++                    return;
++                case OPCODE_ANDI:
++                    def(s, in.rt, isConst(a) ? constant(a.lo & in.immediate, true, id)
++                                              : range(0, std::min<uint64_t>(hiOf(a), in.immediate), true, id));
++                    return;
++                case OPCODE_ORI:
++                case OPCODE_XORI:
++                    // The ABI keeps sp 16-byte aligned: setting low bits that are clear adds them.
++                    if (a.kind == Kind::Stack && in.immediate < 16u && ((a.off & 15) & in.immediate) == 0)
++                        def(s, in.rt, stack(a.off + in.immediate, id));
++                    else if (isConst(a))
++                        def(s, in.rt, constant(in.opcode == OPCODE_ORI ? (a.lo | in.immediate) : (a.lo ^ in.immediate), a.zx, id));
++                    else if (a.kind == Kind::Range)
++                        def(s, in.rt, range(0, smear(uint64_t(a.hi) | in.immediate), a.zx, id));
++                    else
++                        def(s, in.rt, top(id));
++                    return;
++                case OPCODE_SPECIAL:
++                    special(s, in, a, b, id);
++                    return;
++                case OPCODE_MMI:
++                    def(s, in.rd, top(id));
++                    return;
++                case OPCODE_COP0:
++                    s.cells.clear();
++                    if (in.rs == COP0_MF)
++                        def(s, in.rt, top(id));
++                    return;
++                case OPCODE_COP1:
++                    if (in.rs == COP1_MF || in.rs == COP1_CF)
++                        def(s, in.rt, top(id));
++                    return;
++                case OPCODE_COP2:
++                    if (in.rs == COP2_QMFC2 || in.rs == COP2_CFC2)
++                        def(s, in.rt, top(id));
++                    return;
++                case OPCODE_REGIMM: // traps and MTSAB/MTSAH write no GPR
++                case OPCODE_PREF:
++                    return;
++                case OPCODE_CACHE:
++                    s.cells.clear();
++                    return;
++                default: // anything else: whatever it could write knows nothing
++                    s.cells.clear();
++                    def(s, in.rt, top(id));
++                    def(s, in.rd, top(id + 1u));
++                    return;
++                }
++            }
++
++            // Memory a pointer may reach that is not plain RAM: its value can change between two loads.
++            static bool mayBeDevice(const Instruction &in, const Val &base)
++            {
++                if (in.isMmio)
++                    return true;
++                if (base.kind != Kind::Range)
++                    return false;
++                const uint32_t lo = base.lo & 0x1FFFFFFFu, hi = base.hi & 0x1FFFFFFFu;
++                return (base.hi - base.lo) >= 0x10000000u || hi >= 0x10000000u || lo >= 0x10000000u;
++            }
++
++            // The value a word or doubleword of `slot` gives a load of opcode `op`, if it covers it.
++            static bool fromSlot(const Slot &slot, uint32_t op, Val &v, Fact &fact)
++            {
++                if ((op == OPCODE_LW || op == OPCODE_LWU) && slot.size >= 4)
++                {
++                    v = word32(slot.v); // little endian: the low word of a doubleword too
++                    if (op == OPCODE_LWU && v.kind == Kind::Range)
++                        v.zx = true;
++                }
++                else if (op == OPCODE_LD && slot.size == 8)
++                    v = slot.v;
++                else
++                    return false;
++                fact = slot.fact;
++                return true;
++            }
++
++            Val load(State &s, const Instruction &in, const Val &base, int16_t simm, uint32_t id, Fact &fact) const
++            {
++                const uint32_t op = in.opcode;
++                Val v;
++                if (base.kind == Kind::Stack)
++                {
++                    const auto it = s.slots.find(base.off + simm);
++                    if (it != s.slots.end() && fromSlot(it->second, op, v, fact))
++                        return v;
++                    return op == OPCODE_LBU ? range(0, 0xFF, true, id) : op == OPCODE_LHU ? range(0, 0xFFFF, true, id) : top(id);
++                }
++                const bool cellular = (op == OPCODE_LW || op == OPCODE_LWU || op == OPCODE_LD) && !mayBeDevice(in, base);
++                const std::pair<uint32_t, int64_t> key{base.id, simm};
++                if (cellular)
++                    if (const auto it = s.cells.find(key); it != s.cells.end() && fromSlot(it->second, op, v, fact))
++                        return v;
++                v = top(id);
++                if (base.kind == Kind::Range && (op == OPCODE_LW || op == OPCODE_LWU))
++                {
++                    const uint64_t lo = uint64_t(base.lo) + uint32_t(int32_t(simm));
++                    const uint64_t hi = uint64_t(base.hi) + uint32_t(int32_t(simm));
++                    if ((lo >> 32) == (hi >> 32))
++                        v = tagged(Kind::Word, lo & kU32, hi & kU32, id);
++                }
++                else if (op == OPCODE_LBU)
++                    v = range(0, 0xFF, true, id);
++                else if (op == OPCODE_LHU)
++                    v = range(0, 0xFFFF, true, id);
++                if (cellular && base.id != 0u)
++                    s.cells[key] = Slot{op == OPCODE_LD ? 8 : 4, v, {}};
++                return v;
++            }
++
++            void store(State &s, const Instruction &in, const Val &base, int16_t simm) const
++            {
++                const Val data = isCopTransfer(in.opcode) ? Val{} : get(s, in.rt);
++                const bool trackedSlot = base.kind == Kind::Stack && (in.opcode == OPCODE_SW || in.opcode == OPCODE_SD) &&
++                                         base.off + simm + (in.opcode == OPCODE_SD ? 8 : 4) <= 0;
++                if (data.kind == Kind::Stack && !trackedSlot)
++                    s.escaped = true; // a stack address stored where this analysis does not follow it
++                if (base.kind != Kind::Stack || s.escaped)
++                    s.cells.clear(); // through another pointer, or a stack address one may hold
++                if (base.kind != Kind::Stack)
++                {
++                    if (isFrameReg(in.rs) || s.escaped)
++                        s.slots.clear();
++                    if ((in.opcode == OPCODE_SW || in.opcode == OPCODE_SD) && base.id != 0u && !mayBeDevice(in, base))
++                        s.cells[{base.id, simm}] = Slot{in.opcode == OPCODE_SD ? 8 : 4,
++                                                        in.opcode == OPCODE_SW ? word32(get(s, in.rt)) : get(s, in.rt),
++                                                        in.rt != 0u ? s.f[in.rt] : Fact{}};
++                    return;
++                }
++                int64_t start = 0, size = 0;
++                storeSpan(in, base.off + simm, start, size);
++                for (auto it = s.slots.begin(); it != s.slots.end();)
++                {
++                    if (it->first < start + size && start < it->first + it->second.size)
++                        it = s.slots.erase(it);
++                    else
++                        ++it;
++                }
++                if (start + size > 0) // the caller's frame: pointers it holds may reach it
++                    return;
++                const Val v = get(s, in.rt);
++                const Fact fact = in.rt != 0u ? s.f[in.rt] : Fact{};
++                if (in.opcode == OPCODE_SW)
++                    s.slots[start] = Slot{4, word32(v), fact};
++                else if (in.opcode == OPCODE_SD)
++                    s.slots[start] = Slot{8, v, fact};
++            }
++
++            void special(State &s, const Instruction &in, const Val &a, const Val &b, uint32_t id) const
++            {
++                const uint32_t sa = in.sa;
++                switch (in.function)
++                {
++                case SPECIAL_SLL:
++                    if (sa == 0u)
++                        def(s, in.rd, word32(b));
++                    else if (isConst(b))
++                        def(s, in.rd, word32(constant(static_cast<uint32_t>((uint64_t(b.lo) << sa) & kU32), false, id)));
++                    else if (b.kind == Kind::Range && (uint64_t(b.hi) << sa) <= kU32)
++                        def(s, in.rd, word32(range(uint64_t(b.lo) << sa, uint64_t(b.hi) << sa, false, id)));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_SRL:
++                    if (sa == 0u)
++                        def(s, in.rd, word32(b));
++                    else
++                        def(s, in.rd, b.kind == Kind::Range ? word32(range(b.lo >> sa, b.hi >> sa, false, id)) : top(id));
++                    return;
++                case SPECIAL_SRA:
++                    if (sa == 0u)
++                        def(s, in.rd, word32(b));
++                    else if (isConst(b))
++                        def(s, in.rd, word32(constant(static_cast<uint32_t>(int32_t(b.lo) >> sa), false, id)));
++                    else if (b.kind == Kind::Range && b.hi < 0x80000000u)
++                        def(s, in.rd, word32(range(b.lo >> sa, b.hi >> sa, false, id)));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_DSLL:
++                    if (sa == 0u)
++                        def(s, in.rd, b);
++                    else if (isConst(b))
++                        def(s, in.rd, constant(static_cast<uint32_t>((uint64_t(b.lo) << sa) & kU32),
++                                               b.zx && (uint64_t(b.lo) << sa) <= kU32, id));
++                    else if (b.kind == Kind::Range && (uint64_t(b.hi) << sa) <= kU32)
++                        def(s, in.rd, range(uint64_t(b.lo) << sa, uint64_t(b.hi) << sa, b.zx, id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_DSRL:
++                case SPECIAL_DSRA:
++                    if (sa == 0u)
++                        def(s, in.rd, b);
++                    else
++                        def(s, in.rd, zxOf(b) ? range(b.lo >> sa, b.hi >> sa, true, id) : top(id));
++                    return;
++                case SPECIAL_DSLL32:
++                    if (b.kind == Kind::Range && (uint64_t(b.hi) << sa) <= kU32)
++                        def(s, in.rd, tagged(Kind::Upper, uint64_t(b.lo) << sa, uint64_t(b.hi) << sa, id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_DSRL32:
++                case SPECIAL_DSRA32:
++                    if (zxOf(b))
++                        def(s, in.rd, constant(0, true, id));
++                    else if (b.kind == Kind::Upper && (in.function == SPECIAL_DSRL32 || b.hi < 0x80000000u))
++                        def(s, in.rd, range(b.lo >> sa, b.hi >> sa, true, id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_ADD:
++                case SPECIAL_ADDU:
++                case SPECIAL_DADD:
++                case SPECIAL_DADDU:
++                {
++                    const bool dword = in.function == SPECIAL_DADD || in.function == SPECIAL_DADDU;
++                    if (in.rt == 0u || in.rs == 0u) // a copy keeps its id
++                    {
++                        const Val &v = in.rt == 0u ? a : b;
++                        def(s, in.rd, dword ? v : word32(v));
++                    }
++                    else
++                        def(s, in.rd, add(a, b, dword, id));
++                    return;
++                }
++                case SPECIAL_SUB:
++                case SPECIAL_SUBU:
++                case SPECIAL_DSUB:
++                case SPECIAL_DSUBU:
++                {
++                    const bool dword = in.function == SPECIAL_DSUB || in.function == SPECIAL_DSUBU;
++                    if (in.rt == 0u)
++                        def(s, in.rd, dword ? a : word32(a));
++                    else
++                        def(s, in.rd, sub(a, b, dword, id));
++                    return;
++                }
++                case SPECIAL_OR:
++                    if (in.rt == 0u || in.rs == 0u)
++                        def(s, in.rd, in.rt == 0u ? a : b);
++                    else if (isConst(a) && isConst(b))
++                        def(s, in.rd, constant(a.lo | b.lo, a.zx && b.zx, id));
++                    else if (a.kind == Kind::Range && b.kind == Kind::Range)
++                        def(s, in.rd, range(0, smear(uint64_t(a.hi) | b.hi), a.zx && b.zx, id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_XOR:
++                    if (isConst(a) && isConst(b))
++                        def(s, in.rd, constant(a.lo ^ b.lo, a.zx && b.zx, id));
++                    else if (a.kind == Kind::Range && b.kind == Kind::Range)
++                        def(s, in.rd, range(0, smear(uint64_t(a.hi) | b.hi), a.zx && b.zx, id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_AND:
++                    if (isConst(a) && isConst(b))
++                        def(s, in.rd, constant(a.lo & b.lo, a.zx || b.zx, id));
++                    else if (a.kind == Kind::Range || b.kind == Kind::Range)
++                        def(s, in.rd, range(0, std::min(hiOf(a), hiOf(b)), zxOf(a) || zxOf(b), id));
++                    else
++                        def(s, in.rd, top(id));
++                    return;
++                case SPECIAL_SLT:
++                    def(s, in.rd, range(0, 1, true, id));
++                    return;
++                case SPECIAL_SLTU:
++                    def(s, in.rd, range(0, 1, true, id));
++                    if (in.rd != 0u && in.rs != 0u && isConst(b) && b.zx)
++                        s.f[in.rd] = Fact{a.id, b.lo};
++                    return;
++                case SPECIAL_MOVZ:
++                case SPECIAL_MOVN:
++                    def(s, in.rd, joinVal(a, get(s, in.rd), a.id == get(s, in.rd).id ? a.id : id));
++                    return;
++                case SPECIAL_SYNC: case SPECIAL_BREAK:
++                    s.cells.clear();
++                    return;
++                case SPECIAL_JR: case SPECIAL_SYSCALL: case SPECIAL_MTHI:
++                case SPECIAL_MTLO: case SPECIAL_MTSA: case SPECIAL_DIV: case SPECIAL_DIVU: case SPECIAL_TGE:
++                case SPECIAL_TGEU: case SPECIAL_TLT: case SPECIAL_TLTU: case SPECIAL_TEQ: case SPECIAL_TNE:
++                    return;
++                default: // shifts by register, MFHI/MFLO, MULT (EE: also rd), MFSA, ...
++                    def(s, in.rd, top(id));
++                    return;
++                }
++            }
++        };
++
++        bool isLikely(const Instruction &in)
++        {
++            switch (in.opcode)
++            {
++            case OPCODE_BEQL: case OPCODE_BNEL: case OPCODE_BLEZL: case OPCODE_BGTZL:
++                return true;
++            case OPCODE_REGIMM:
++                return in.rt == REGIMM_BLTZL || in.rt == REGIMM_BGEZL || in.rt == REGIMM_BLTZALL || in.rt == REGIMM_BGEZALL;
++            case OPCODE_COP0: case OPCODE_COP1: case OPCODE_COP2:
++                return (in.rt & 2u) != 0u; // BCxFL / BCxTL
++            default:
++                return false;
++            }
++        }
++
++        bool isConditionalBranch(const Instruction &in)
++        {
++            switch (in.opcode)
++            {
++            case OPCODE_BEQ: case OPCODE_BNE: case OPCODE_BLEZ: case OPCODE_BGTZ:
++            case OPCODE_BEQL: case OPCODE_BNEL: case OPCODE_BLEZL: case OPCODE_BGTZL:
++                return true;
++            case OPCODE_REGIMM:
++                return in.rt <= REGIMM_BGEZL || (in.rt >= REGIMM_BLTZAL && in.rt <= REGIMM_BGEZALL);
++            case OPCODE_COP0:
++                return in.rs == COP0_BC;
++            case OPCODE_COP1:
++                return in.rs == COP1_BC;
++            case OPCODE_COP2:
++                return in.rs == COP2_BC;
++            default:
++                return false;
++            }
++        }
++
++        bool isControl(const Instruction &in)
++        {
++            return isConditionalBranch(in) || in.opcode == OPCODE_J || in.opcode == OPCODE_JAL ||
++                   (in.opcode == OPCODE_SPECIAL &&
++                    (in.function == SPECIAL_JR || in.function == SPECIAL_JALR || in.function == SPECIAL_SYSCALL)) ||
++                   (in.opcode == OPCODE_COP0 && in.rs == COP0_CO && in.function == COP0_CO_ERET);
++        }
++
++        void clobberCall(State &s)
++        {
++            static constexpr uint32_t kSaved[] = {16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30};
++            for (uint32_t r = 1; r < 32; ++r)
++                if (r != 29u && r != 30u && s.r[r].kind == Kind::Stack)
++                    s.escaped = true; // the callee can reach the frame through it
++            for (uint32_t r = 1; r < 32; ++r)
++                if (std::find(std::begin(kSaved), std::end(kSaved), r) == std::end(kSaved))
++                {
++                    s.r[r] = top(kFresh + r);
++                    s.f[r] = Fact{};
++                }
++            if (s.escaped)
++                s.slots.clear();
++            s.cells.clear();
++            canonicalize(s);
++        }
++    }
++
++    std::optional<std::unordered_map<uint32_t, std::vector<uint32_t>>> proveJumpTableTargets(
++        const Function &function, const std::vector<Instruction> &instructions,
++        const std::unordered_set<uint32_t> &unresolved,
++        const std::unordered_map<uint32_t, std::vector<uint32_t>> &knownTables,
++        const std::vector<Section> &sections, const std::unordered_set<uint32_t> &foreignEntries,
++        const std::vector<uint32_t> &unreachedStarts)
++    {
++        const size_t n = instructions.size();
++        std::unordered_map<uint32_t, size_t> indexOf;
++        indexOf.reserve(n);
++        for (size_t i = 0; i < n; ++i)
++            if (instructions[i].address >= function.start && instructions[i].address < function.end)
++                indexOf.emplace(instructions[i].address, i);
++        const auto startIt = indexOf.find(function.start);
++        if (startIt == indexOf.end())
++            return std::nullopt;
++
++        Analysis an{instructions, sections};
++        std::vector<State> in(n);
++        std::vector<int> changes(n, 0);
++        std::vector<bool> queued(n, false);
++        std::deque<size_t> work;
++        bool failed = false;
++
++        auto flow = [&](size_t i, const State &s)
++        {
++            if (!s.live)
++                return;
++            if (join(in[i], s, changes[i] >= kWidenAfter))
++            {
++                ++changes[i];
++                if (!queued[i])
++                {
++                    queued[i] = true;
++                    work.push_back(i);
++                }
++            }
++        };
++        auto flowTo = [&](uint32_t address, const State &s)
++        {
++            const auto it = indexOf.find(address);
++            if (it != indexOf.end())
++                flow(it->second, s); // elsewhere: the flow leaves the function
++        };
++        auto next = [&](size_t i, size_t k, const State &s) // fall through to instruction i + k
++        {
++            if (i + k < n && instructions[i + k].address == instructions[i].address + 4u * k)
++                flow(i + k, s);
++        };
++
++        // The words a register jump can load: those at the aligned addresses of its proven range.
++        auto tableWords = [&](const Val &v, std::vector<uint32_t> &words) -> bool
++        {
++            if (v.kind != Kind::Word)
++                return false;
++            const uint64_t first = (uint64_t(v.lo) + 3u) & ~uint64_t(3);
++            if (first > v.hi || (v.hi - first) / 4u + 1u > kMaxTableWords)
++                return first > v.hi; // no aligned word: the load faults, no target
++            for (uint64_t address = first; address <= v.hi; address += 4u)
++            {
++                const Section *section = nullptr;
++                for (const Section &candidate : sections)
++                    if (candidate.data && !candidate.isBSS && address >= candidate.address &&
++                        address + 4u <= uint64_t(candidate.address) + candidate.size)
++                        section = &candidate;
++                if (!section)
++                    return false;
++                uint32_t word = 0;
++                std::memcpy(&word, section->data + (address - section->address), 4);
++                words.push_back(word);
++            }
++            return true;
++        };
++
++        auto process = [&](size_t i)
++        {
++            const Instruction &inst = instructions[i];
++            State s = in[i];
++            if (!isControl(inst))
++            {
++                an.step(s, i);
++                next(i, 1, s);
++                return;
++            }
++            if (inst.opcode == OPCODE_COP0) // ERET: leaves
++                return;
++            if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_SYSCALL)
++            {
++                clobberCall(s);
++                next(i, 1, s);
++                return;
++            }
++
++            // A branch or jump and its delay slot. The jump reads its registers before the slot runs.
++            const bool haveSlot = i + 1 < n && instructions[i + 1].address == inst.address + 4u;
++            if (!haveSlot || isControl(instructions[i + 1]))
++            {
++                failed = true; // no delay slot, or a branch in it
++                return;
++            }
++            const State before = s;
++            State after = s;
++            an.step(after, i + 1);
++
++            if (inst.opcode == OPCODE_J)
++            {
++                flowTo(buildAbsoluteJumpTarget(inst.address, inst.target), after);
++                return;
++            }
++            if (inst.opcode == OPCODE_JAL)
++            {
++                const uint32_t target = buildAbsoluteJumpTarget(inst.address, inst.target);
++                if (indexOf.contains(target)) // a call into this function: its own entry, nothing known
++                    flowTo(target, unknownState());
++                clobberCall(after);
++                next(i, 2, after);
++                return;
++            }
++            if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JALR)
++            {
++                clobberCall(after);
++                next(i, 2, after);
++                return;
++            }
++            if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JR)
++            {
++                if (inst.rs == 31u || inst.rs == 0u)
++                    return;
++                if (const auto known = knownTables.find(inst.address); known != knownTables.end())
++                {
++                    for (uint32_t target : known->second)
++                        flowTo(target, after);
++                    return;
++                }
++                if (!unresolved.contains(inst.address))
++                    return;
++                std::vector<uint32_t> words;
++                if (!tableWords(get(before, inst.rs), words))
++                {
++                    failed = true;
++                    return;
++                }
++                for (uint32_t target : words)
++                    flowTo(target, after);
++                return;
++            }
++
++            // Conditional branch. A compare result tested against zero bounds the compared value on the
++            // edge where it is set, applied after the delay slot (ids follow its writes).
++            const bool link = inst.opcode == OPCODE_REGIMM && inst.rt >= REGIMM_BLTZAL;
++            uint32_t cond = 0;
++            bool takenWhenSet = false;
++            switch (inst.opcode)
++            {
++            case OPCODE_BEQ: case OPCODE_BEQL: case OPCODE_BNE: case OPCODE_BNEL:
++                if (inst.rt == 0u || inst.rs == 0u)
++                {
++                    cond = inst.rt == 0u ? inst.rs : inst.rt;
++                    takenWhenSet = inst.opcode == OPCODE_BNE || inst.opcode == OPCODE_BNEL;
++                }
++                break;
++            case OPCODE_BLEZ: case OPCODE_BLEZL:
++                cond = inst.rs; // a compare result is 0 or 1
++                break;
++            case OPCODE_BGTZ: case OPCODE_BGTZL:
++                cond = inst.rs;
++                takenWhenSet = true;
++                break;
++            default:
++                break;
++            }
++            const Fact fact = cond != 0u ? before.f[cond] : Fact{};
++
++            // The branch decides on the values before its delay slot: refine those, then run the slot.
++            const int32_t offset = int32_t(int16_t(inst.simmediate)) * 4;
++            const uint32_t target = static_cast<uint32_t>(int64_t(inst.address) + 4 + offset);
++            State taken = after;
++            State fallthrough = isLikely(inst) ? before : after;
++            if (fact.id != 0u)
++            {
++                State &edge = takenWhenSet ? taken : fallthrough;
++                edge = before;
++                if (!refine(edge, fact))
++                    edge.live = false;
++                else if (takenWhenSet || !isLikely(inst))
++                    an.step(edge, i + 1);
++            }
++            if (link)
++                clobberCall(taken);
++            if (link)
++                next(i, 2, taken); // the call returns after the delay slot
++            else
++                flowTo(target, taken);
++            next(i, 2, fallthrough);
++        };
++
++        auto run = [&]()
++        {
++            while (!work.empty() && !failed)
++            {
++                const size_t i = work.front();
++                work.pop_front();
++                queued[i] = false;
++                process(i);
++            }
++        };
++
++        flow(startIt->second, entryState());
++        for (uint32_t address : foreignEntries)
++            if (address != function.start)
++                flowTo(address, unknownState());
++        run();
++        // Blocks no known flow reaches are routines the boundary scan merged into this one, entered from
++        // outside: they start with nothing known.
++        for (bool seeded = true; seeded && !failed;)
++        {
++            seeded = false;
++            for (uint32_t address : unreachedStarts)
++                if (const auto it = indexOf.find(address); it != indexOf.end() && !in[it->second].live)
++                {
++                    flow(it->second, unknownState());
++                    seeded = true;
++                }
++            run();
++        }
++        if (failed)
++            return std::nullopt;
++
++        std::unordered_map<uint32_t, std::vector<uint32_t>> result;
++        for (uint32_t jump : unresolved)
++        {
++            const auto it = indexOf.find(jump);
++            if (it == indexOf.end())
++                return std::nullopt;
++            std::vector<uint32_t> &words = result[jump];
++            if (in[it->second].live && !tableWords(get(in[it->second], instructions[it->second].rs), words))
++                return std::nullopt;
++            std::sort(words.begin(), words.end());
++            words.erase(std::unique(words.begin(), words.end()), words.end());
++        }
++        return result;
++    }
++}
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index 19d692e..ea7e264 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -1,6 +1,7 @@
+ #include "ps2recomp/ps2_recompiler.h"
+ #include "ps2recomp/instructions.h"
+ #include "ps2recomp/types.h"
++#include "ps2recomp/control_flow_utils.h"
+ #include "ps2recomp/elf_parser.h"
+ #include "ps2recomp/r5900_decoder.h"
+ #include "ps2_runtime_calls.h"
+@@ -2275,6 +2276,39 @@ namespace ps2recomp
+             return prefixMaxEnd[idx] > address;
+         };
+ 
++        // Where code enters a function other than at its start from outside it: configured entries, function
++        // starts nested in another range, static branches and jumps from other functions, and (found below)
++        // jump-table words of other functions. Jump-table bounds are proven against these entries.
++        std::unordered_set<uint32_t> foreignEntryTargets = guestFallbackEntryAddresses;
++        for (const auto &function : m_functions)
++        {
++            foreignEntryTargets.insert(function.start);
++            const auto decodedIt = m_decodedFunctions.find(function.start);
++            if (decodedIt == m_decodedFunctions.end())
++            {
++                continue;
++            }
++            for (const Instruction &inst : decodedIt->second)
++            {
++                uint32_t target = 0u;
++                if (inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL)
++                    target = buildAbsoluteJumpTarget(inst.address, inst.target);
++                else if (inst.isBranch && inst.opcode != OPCODE_SPECIAL)
++                    target = inst.address + 4u + (static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(inst.simmediate))) << 2);
++                else
++                    continue;
++                if (target < function.start || target >= function.end)
++                    foreignEntryTargets.insert(target);
++            }
++        }
++
++        const auto internalEntryTargets = m_resumeEntryTargetsByOwner;
++        for (bool foreignGrew = true; foreignGrew;)
++        {
++        foreignGrew = false;
++        m_codeGenerator->setForeignEntryTargets(foreignEntryTargets);
++        m_resumeEntryTargetsByOwner = internalEntryTargets;
++        std::vector<uint32_t> newForeignTargets;
+         for (const auto &function : m_functions)
+         {
+             if (!function.isRecompiled || function.isStub || function.isSkipped)
+@@ -2307,6 +2341,11 @@ namespace ps2recomp
+ 
+             for (uint32_t target : analysisResult.externalEntryPoints)
+             {
++                if (!foreignEntryTargets.contains(target))
++                {
++                    newForeignTargets.push_back(target);
++                }
++
+                 const Function *owner = findContainingFunction(target);
+                 if (!owner)
+                 {
+@@ -2322,6 +2361,13 @@ namespace ps2recomp
+                 targets.push_back(target);
+             }
+         }
++        // A table word entering another function changes what that function's bounds can assume: prove again.
++        if (!newForeignTargets.empty())
++        {
++            foreignEntryTargets.insert(newForeignTargets.begin(), newForeignTargets.end());
++            foreignGrew = true;
++        }
++        }
+ 
+         const size_t postTransferTargets =
+             collectPostTransferEntryTargetsImpl(m_functions, m_decodedFunctions, m_resumeEntryTargetsByOwner);
+diff --git a/ps2xRecomp/src/lib/recompiler_reporter.cpp b/ps2xRecomp/src/lib/recompiler_reporter.cpp
+index 85a5ea4..49b212c 100644
+--- a/ps2xRecomp/src/lib/recompiler_reporter.cpp
++++ b/ps2xRecomp/src/lib/recompiler_reporter.cpp
+@@ -125,6 +125,12 @@ namespace ps2recomp
+         ++m_counters.correctnessCriticalFailures;
+     }
+ 
++    void RecompilerReporter::recordProvenJumpTables(size_t count)
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        m_counters.provenJumpTables += count;
++    }
++
+     void RecompilerReporter::recordIndirectFallbackPromotion(const std::string &functionName,
+                                                              const std::vector<uint32_t> &jumpAddresses,
+                                                              size_t promotedEntryCount)
+@@ -194,6 +200,7 @@ namespace ps2recomp
+         os << "Generated functions: " << m_counters.generatedFunctions << std::endl;
+         os << "Indirect fallback promotions: " << m_counters.indirectFallbackPromotions
+            << " (" << m_counters.indirectFallbackEntries << " fallback entries)" << std::endl;
++        os << "Jump tables bounded by dataflow: " << m_counters.provenJumpTables << std::endl;
+         os << "Unhandled instructions: " << m_counters.unhandledInstructions << std::endl;
+         os << "Correctness-critical guest fallbacks: " << m_counters.correctnessCriticalGuestFallbacks
+            << ", failures: " << m_counters.correctnessCriticalFailures << std::endl;
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index 2ff2775..f6da087 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -2252,6 +2252,143 @@ void register_code_generator_tests()
+                       "a store to the slot between the loads must not reuse the earlier bound");
+         });
+ 
++        tc.Run("jump table bound proven through a stack reload across a call", [](TestCase &t) {
++            // Black sub_002B7550: the index is spilled at entry, checked, and reloaded after calls; the
++            // pattern search stops at the call and promoted all 1,219 labels of the function.
++            constexpr uint32_t tableAddress = 0x00200000u;
++            constexpr uint8_t sp = 29, v0 = 2, v1 = 3, a0 = 4, a1 = 5, a2 = 6, ra = 31;
++            auto rtype = [](uint32_t function, uint8_t rd, uint8_t rs, uint8_t rt, uint8_t sa = 0)
++            {
++                Instruction inst{};
++                inst.opcode = OPCODE_SPECIAL;
++                inst.function = function;
++                inst.rd = rd;
++                inst.rs = rs;
++                inst.rt = rt;
++                inst.sa = sa;
++                inst.modificationInfo.modifiesGPR = true;
++                return inst;
++            };
++            auto beqz = [](uint8_t rs, uint32_t from, uint32_t to)
++            {
++                Instruction inst = makeIType(0, OPCODE_BEQ, rs, 0, static_cast<uint16_t>((to - from - 4u) / 4u));
++                inst.isBranch = true;
++                inst.hasDelaySlot = true;
++                return inst;
++            };
++            auto writes = [](Instruction inst)
++            {
++                inst.modificationInfo.modifiesGPR = true;
++                return inst;
++            };
++
++            // indexSource: the instruction that makes the index (spilled a2, or a mask of a1).
++            auto build = [&](bool escapeBeforeCall, bool masked, Function &func, uint32_t &jrAddress,
++                             uint32_t &reload, std::vector<uint32_t> &cases)
++            {
++                func = Function{};
++                func.name = "jr_stack_reload";
++                func.start = 0x2000u;
++                func.isRecompiled = true;
++                std::vector<Instruction> code;
++                uint32_t address = func.start;
++                auto push = [&](Instruction inst)
++                {
++                    inst.address = address;
++                    address += 4u;
++                    code.push_back(inst);
++                };
++                const uint32_t defaultLabel = 0x2000u + 4u * (masked ? 23u : 24u);
++                push(writes(makeAddiu(0, sp, sp, 0xFFC0u)));              // addiu sp, sp, -0x40
++                if (masked)
++                    push(writes(makeIType(0, OPCODE_ANDI, a1, a2, 3)));    // andi a2, a1, 3
++                push(makeSw(0, a2, sp, 0x10));                            // sw a2, 0x10(sp)
++                if (!masked)
++                {
++                    push(writes(makeIType(0, OPCODE_SLTIU, a2, v0, 3)));   // sltiu v0, a2, 3
++                    push(beqz(v0, address, defaultLabel));                 // beqz v0, default
++                    push(makeNop(0));
++                }
++                push(escapeBeforeCall ? writes(makeAddiu(0, a0, sp, 0x20)) // addiu a0, sp, 0x20 (frame escapes)
++                                      : makeNop(0));
++                push(makeJal(0, 0x9000u));                                // jal elsewhere
++                push(makeNop(0));
++                reload = address;
++                push(writes(makeLw(0, a0, sp, 0x10)));                    // lw a0, 0x10(sp)
++                push(writes(makeLui(0, v1, static_cast<uint16_t>(tableAddress >> 16))));
++                push(writes(makeAddiu(0, v1, v1, static_cast<uint16_t>(tableAddress & 0xFFFFu))));
++                push(rtype(SPECIAL_SLL, a0, 0, a0, 2));                   // sll a0, a0, 2
++                push(rtype(SPECIAL_ADDU, a0, a0, v1));                    // addu a0, a0, v1
++                push(writes(makeLw(0, a0, a0, 0)));                       // lw a0, 0(a0)
++                jrAddress = address;
++                push(makeJr(0, a0));
++                push(makeNop(0));
++                cases.clear();
++                for (uint32_t i = 0; i < (masked ? 4u : 3u); ++i)
++                {
++                    cases.push_back(address);
++                    push(makeJr(0, ra));
++                    push(makeNop(0));
++                }
++                while (address < defaultLabel)
++                    push(makeNop(0));
++                push(makeJr(0, ra));                                      // default
++                push(makeNop(0));
++                func.end = address;
++                return code;
++            };
++
++            std::vector<uint8_t> table(16u);
++            Section rodata{};
++            rodata.name = ".rodata";
++            rodata.address = tableAddress;
++            rodata.size = static_cast<uint32_t>(table.size());
++            rodata.isData = true;
++            rodata.isReadOnly = true;
++            rodata.data = table.data();
++            const std::vector<Symbol> symbols;
++            const std::vector<Section> sections{rodata};
++
++            for (const bool masked : {false, true})
++            {
++                Function func;
++                uint32_t jrAddress = 0, reload = 0;
++                std::vector<uint32_t> cases;
++                const std::vector<Instruction> code = build(false, masked, func, jrAddress, reload, cases);
++                std::memset(table.data(), 0, table.size());
++                std::memcpy(table.data(), cases.data(), cases.size() * 4u);
++
++                CodeGenerator unknown(symbols, sections);
++                t.IsFalse(unknown.collectInternalBranchTargets(func, code).jumpTableTargets.contains(jrAddress),
++                          "without the program's foreign entries nothing is proven");
++
++                CodeGenerator gen(symbols, sections);
++                gen.setForeignEntryTargets({});
++                const CodeGenerator::AnalysisResult analysis = gen.collectInternalBranchTargets(func, code);
++                t.IsTrue(analysis.jumpTableTargets.contains(jrAddress) &&
++                             analysis.jumpTableTargets.at(jrAddress) == cases,
++                         masked ? "a masked index bounds the table" : "the spilled, checked index bounds the table");
++                t.IsTrue(analysis.indirectFallbackEntryPoints.empty(), "a proven table promotes no labels");
++
++                CodeGenerator entered(symbols, sections);
++                entered.setForeignEntryTargets({reload});
++                t.IsFalse(entered.collectInternalBranchTargets(func, code).jumpTableTargets.contains(jrAddress),
++                          "code entered from elsewhere at the reload knows nothing of the slot");
++                t.IsFalse(entered.collectInternalBranchTargets(func, code).indirectFallbackEntryPoints.empty(),
++                          "an unproven table still promotes every label");
++            }
++
++            Function func;
++            uint32_t jrAddress = 0, reload = 0;
++            std::vector<uint32_t> cases;
++            const std::vector<Instruction> escaped = build(true, false, func, jrAddress, reload, cases);
++            std::memcpy(table.data(), cases.data(), cases.size() * 4u);
++            CodeGenerator gen(symbols, sections);
++            gen.setForeignEntryTargets({});
++            t.IsFalse(gen.collectInternalBranchTargets(func, escaped).jumpTableTargets.contains(jrAddress),
++                      "a callee given a frame address may rewrite the spilled index");
++        });
++
+         tc.Run("code after a return is a callable entry of its owner", [](TestCase &t) {
+             // Killzone 0x2f71d0: a thread entry right after "jr $ra; nop", merged into sub_002F6B90.
+             Function func;
