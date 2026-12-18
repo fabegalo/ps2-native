@@ -3759,6 +3759,19 @@
           "ps2xVu/src/vu_recompiler.cpp": "bf0d94081f3df3ee45003feac27addfc760dfbc8d8c1d8260aa2de52845dc31d"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0264-portable-gs-spin-and-memory-utility.patch",
+        "sha256": "d8e19274ae5d5eb71c06bff818402809e37ef4044eeb17ac35a84bc0cc79a6a2",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "eb6d7fc295e4f92860c57dbb1e61def2294cb898ca42cfb187729f605bab5725",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c99d0ff2c39274ae4f8365da4365902067a23ab6cdf18586d31c07112df91a05"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "86ca75df85433ca112df5710714093a2751fd6113a0bccd5f17cf595addc3499",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "2c4700764fd1534ad46986e644dd4f23249c0229087ab2ffef23b083b4253005"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

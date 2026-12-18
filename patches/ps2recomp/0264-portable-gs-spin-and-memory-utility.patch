@@ -1,0 +1,59 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+@@ -1,11 +1,16 @@
+ #include "runtime/gs/gs_packet_thread.h"
+ #include "runtime/gs/gs_frontend.h"
+ 
++#if defined(USE_SSE2NEON)
++#include "sse2neon.h"
++#include <chrono>
++#else
+ #include <immintrin.h>
+ #if defined(_MSC_VER)
+ #include <intrin.h>
+ #else
+ #include <x86intrin.h>
++#endif
+ #endif
+ 
+ #include <atomic>
+@@ -38,9 +43,15 @@
+         bool sleeping = false; // the loop waits on workCv (under mutex): only then does a post notify
+     };
+ 
++#if defined(USE_SSE2NEON)
++    constexpr auto kSpinDuration = std::chrono::microseconds(20);
++    inline auto spinNow() { return std::chrono::steady_clock::now(); }
++#else
+     // About 20 microseconds at the TSC rates of current hosts: the next packet usually comes sooner than a
+     // sleep and a wake-up cost.
+-    constexpr uint64_t kSpinTicks = 60000;
++    constexpr uint64_t kSpinDuration = 60000;
++    inline uint64_t spinNow() { return __rdtsc(); }
++#endif
+ 
+     std::mutex g_threadMutex; // creation and shutdown
+     PacketThread *g_thread = nullptr;
+@@ -55,8 +66,8 @@
+             PacketThread::Packet packet;
+             if (self->pending.load(std::memory_order_acquire) == 0u)
+             {
+-                const uint64_t until = __rdtsc() + kSpinTicks;
+-                while (self->pending.load(std::memory_order_acquire) == 0u && __rdtsc() < until)
++                const auto until = spinNow() + kSpinDuration;
++                while (self->pending.load(std::memory_order_acquire) == 0u && spinNow() < until)
+                     _mm_pause();
+             }
+             {
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -20,6 +20,7 @@
+ #include <stdexcept>
+ #include <algorithm>
+ #include <type_traits>
++#include <utility>
+ #include <string>
+ #include <vector>
+ 
