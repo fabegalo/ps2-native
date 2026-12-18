@@ -6,8 +6,9 @@
   reportada. Rotinas dentro de intervalos de stub são achadas por análise.
 - VU: microcódigo achado no executável e nos módulos xff2; cada entrada
   confere só os bytes que alcança. Sem registros de sessão: Simpsons 100%,
-  Black e SotC >99,9%, GoW 99,2% compilados; Killzone VU1 ainda 0% (código
-  montado em execução). Detalhes e pendências em [NEXT-TASK](docs/NEXT-TASK.md).
+  Black e SotC >99,9%, GoW 99,2% compilados. No Killzone, a amostra
+  posterior registrou 7,4 M pares VU1 compilados e 0,49 M escalares
+  (6,3% escalares). Detalhes em [NEXT-TASK](docs/NEXT-TASK.md).
 
 ## Runtime atual: somente AOT/nativo com PS2Recomp — 08/11/2026
 
