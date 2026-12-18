@@ -3803,6 +3803,21 @@
           "ps2xTest/src/code_generator_tests.cpp": "58bbba972bc49215473e84e54a5b812da49d7f7b1f895a3a0c5c5ff06f2038e4"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0266-dense-entry-function-form-per-compiler.patch",
+        "sha256": "6ed270ee5b3e5e6ce05f5410b65d368480a4a1e4c381189ed910e3bcf8fdb9a3",
+        "base_files": {
+          "ps2xRecomp/src/lib/function_emitter.cpp": "5b433d7df5163a3bca323344896afe00e8f783143fd6873a00ad35d575316c73",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "55bd60cd28f77866fcb56fec51d5808092e710e17bddae334c8d9e029a5f1fdc",
+          "ps2xTest/src/code_generator_tests.cpp": "58bbba972bc49215473e84e54a5b812da49d7f7b1f895a3a0c5c5ff06f2038e4"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/function_emitter.cpp": "3ab35900d8f62efcfefefffb32451cde97421716b1c44514aebb2c693ac1ef26",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "773aa80f989517d9cfd86e41873eff83e7d6eb3e2added31276bbf2ea1efb2f2",
+          "ps2xTest/src/code_generator_tests.cpp": "3db495639ada1553c87f854ee51c860ff59a6ec4c44ed51a3af5f02eb49aac8d"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

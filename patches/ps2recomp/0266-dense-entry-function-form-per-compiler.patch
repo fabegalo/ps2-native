@@ -1,0 +1,116 @@
+A function entered at every instruction carries one form per compiler.
+
+When a register jump stays unbounded, every instruction of its function is an entry. clang pays minutes for
+the locals form of such a function (each label joins every GPR local) and seconds for the classic form, once
+each entry label is a compiler barrier (value numbering across the switch edge found nothing and took most of
+the time). MSVC is the other way round: it stops optimizing the locals form of a large one by size (C4883)
+and compiles it in seconds, while it optimizes the classic form for minutes. The generated file holds both,
+under `#if defined(_MSC_VER) && !defined(__clang__)`; they do the same thing.
+
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index 7a4b05f..d92787d 100644
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -329,14 +329,16 @@ namespace ps2recomp
+         std::sort(resumeTargets.begin(), resumeTargets.end());
+         resumeTargets.erase(std::unique(resumeTargets.begin(), resumeTargets.end()), resumeTargets.end());
+         // An unresolved register jump makes every instruction an entry. With the GPRs in locals each of those labels
+-        // joins every local the function keeps, which the C++ compiler pays for per label and per local (minutes for
+-        // one function); the classic form keeps every entry and reads ctx at each instruction.
++        // joins every local the function keeps, which clang pays for per label and per local (minutes for one
++        // function); the classic form, which reads ctx at each instruction, takes it seconds. MSVC is the other way
++        // round: it gives up optimizing the locals form of a large one by size (C4883) in seconds, and optimizes the
++        // classic form for minutes. The file carries both, each compiler builds its own; they do the same thing.
++        std::string denseClassic;
+         if (locals && !analysisResult.indirectFallbackEntryPoints.empty())
+         {
+             t_forceClassic = true;
+-            std::string classic = emit(function, instructions, useHeaders);
++            denseClassic = emit(function, instructions, false);
+             t_forceClassic = false;
+-            return classic;
+         }
+         for (uint32_t target : resumeTargets)
+         {
+@@ -344,8 +346,12 @@ namespace ps2recomp
+         }
+ 
+         const std::unordered_set<uint32_t> &internalTargets = analysisResult.entryPoints;
++        // Every instruction is an entry: see PS2_ENTRY_BARRIER.
++        const bool denseEntries = !locals && !analysisResult.indirectFallbackEntryPoints.empty();
++        const std::string labelEnd = denseEntries ? ": PS2_ENTRY_BARRIER();\n" : ":\n";
+         ConstantRegisterState constantRegisters;
+         GifDmaKickPlan gifDmaKickPlan{};
++        const size_t functionTextStart = ss.str().size();
+         ss << "// Function: " << function.name << "\n";
+         ss << "// Address: 0x" << std::hex << function.start << " - 0x" << function.end << std::dec << "\n";
+ 
+@@ -425,7 +431,7 @@ namespace ps2recomp
+             {
+                 advanceQ();
+                 constantRegisters.clear();
+-                out(ChunkKind::Label, "label_" + hex(inst.address) + ":\n");
++                out(ChunkKind::Label, "label_" + hex(inst.address) + labelEnd);
+             }
+ 
+             if (cg.m_emitInstructionComments)
+@@ -470,7 +476,7 @@ namespace ps2recomp
+ 
+                     if (hasDecodedDelaySlot && internalTargets.contains(delaySlot->address))
+                     {
+-                        out(ChunkKind::Label, "label_" + hex(delaySlot->address) + ":\n");
++                        out(ChunkKind::Label, "label_" + hex(delaySlot->address) + labelEnd);
+                     }
+ 
+                     if (gifDmaKickPlan.valid &&
+@@ -562,6 +568,11 @@ namespace ps2recomp
+             const std::string body = buildLocalsBody(chunks, switchText.str() + "    ctx->pc = " + cg.codeAddress(function.start, true) + ";\n\n",
+                                                      cg.codeAddress(function.end, true),
+                                                      !instructions.empty() && !lastInstructionWasControlFlow);
++            if (!body.empty() && !denseClassic.empty())
++            {
++                return headerText.substr(0, functionTextStart) + "#if defined(_MSC_VER) && !defined(__clang__)\n" +
++                       headerText.substr(functionTextStart) + body + "}\n#else\n" + denseClassic + "#endif\n";
++            }
+             if (!body.empty())
+             {
+                 return headerText + body + "}\n";
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index f04a667..fa8140d 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -15,6 +15,15 @@
+ #include "ps2_runtime.h"
+ #include "ps2fp.h"
+ 
++// An entry label of a function whose every instruction is an entry (an unresolved register jump can land
++// anywhere in it): the switch edge into it knows nothing of memory, so value numbering across it finds nothing,
++// and clang spent minutes looking. Changes nothing the code does.
++#if defined(_MSC_VER) && !defined(__clang__)
++#define PS2_ENTRY_BARRIER() ((void)0)
++#else
++#define PS2_ENTRY_BARRIER() __asm__ __volatile__("" ::: "memory")
++#endif
++
+ static PS2_FORCEINLINE int32_t Ps2ExtractEpi32(__m128i v, int index)
+ {
+     switch (index & 3)
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index f6da087..09b6be4 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -2038,6 +2038,14 @@ void register_code_generator_tests()
+                      "unresolved JR should hand the dynamic target back through ctx->pc");
+             t.IsTrue(generated.find("PS2Runtime::GuestBranchKind::IndirectJump") != std::string::npos,
+                      "unresolved non-RA JR should use indirect-jump diagnostics");
++            const size_t msvcForm = generated.find("#if defined(_MSC_VER) && !defined(__clang__)\n// Function:");
++            const size_t otherForm = generated.find("}\n#else\n// Function:");
++            t.IsTrue(msvcForm != std::string::npos && otherForm != std::string::npos && msvcForm < otherForm &&
++                         generated.size() >= 7u && generated.compare(generated.size() - 7u, 7u, "#endif\n") == 0,
++                     "a function entered at every instruction carries one form per compiler");
++            t.IsTrue(generated.find("label_140c: PS2_ENTRY_BARRIER();", otherForm) != std::string::npos &&
++                         generated.find("PS2_ENTRY_BARRIER", msvcForm) > otherForm,
++                     "only the classic form marks its entry labels as barriers");
+         });
+ 
+         tc.Run("JR jump table bound check far above the table load still resolves", [](TestCase &t) {
