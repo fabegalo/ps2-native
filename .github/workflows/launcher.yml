@@ -163,7 +163,7 @@ jobs:
           fi
           cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
 
-      - name: Configure (Windows / MSVC)
+      - name: Configure and build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |

@@ -61,3 +61,9 @@ endforeach()
 set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
 # Pinned SDL headers must precede a host SDL installation (notably Homebrew).
 add_subdirectory("${PROJECT_SOURCE_DIR}/external/sdl3" sdl3 EXCLUDE_FROM_ALL)
+# SDL 3.4.22 inherits C++20 and opts into CMP0155, but its Windows C++
+# sources use headers only. Avoid invoking a host clang-scan-deps with
+# the pinned clang-cl. Ninja still tracks headers via compiler depfiles.
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set_property(TARGET SDL3-static PROPERTY CXX_SCAN_FOR_MODULES OFF)
+endif()
