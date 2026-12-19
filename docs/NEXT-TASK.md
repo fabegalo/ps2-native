@@ -1,4 +1,20 @@
-# Próxima execução — Killzone, God of War, Simpsons, Shadow of the Colossus & Super Bust-A-Move
+# PS2 — validação atual e próximos testes
+
+## Browser da BIOS USA — 19/12/2026
+
+Windows x64 Release, MSVC, paraLLEl-GS Vulkan em Fidelity, RTX 4070. A partir da ROM0 USA 2.00 de 14/06/2004 (`6d23d001daf2…`), em árvore de preparação separada, sem disco e sem arquivos de sessão, execute:
+
+```text
+ps2n prepare-bios <ROM0> SCPH-70012:GH-032-22 --virtual-nvm
+```
+
+O descompactador gera a imagem EE do OSDSYS (`ea33e53c55aa…`, 823.156 bytes, entrada `0x200000`) e o recibo antes do primeiro boot. Em `7abbad7`, uma saída com código zero ocultou um destino de JR ausente antes do menu. O patch 0267 reconhece tabelas com salvamentos de pilha intercalados e permitiu chegar à escolha de idioma. X revelou um JALR sem tradução. O patch 0268 identifica funções em tabelas de registros referenciadas pelo código alcançável. A análise usa os bytes originais, sem endereços importados de execuções. O código EE foi regenerado em diretórios de conteúdo vazios. As bibliotecas do runtime da compilação nova foram mantidas.
+
+O Ninja agora acompanha a presença de `generated` e `game.txt`. O teste `prepared-content-refresh` intercala a configuração de um módulo EE e a conclusão da preparação, verifica o alvo e exige reuso sem nova configuração.
+
+**Resultado na revisão com 0267 e 0268.** O primeiro boot do executável gerado, com NVM virtual e cartões de teste vazios, passou por idioma e preferências até a tela de conclusão. O menu original abriu o Browser e mostrou o cartão 1. No segundo processo, apenas a EEPROM de teste foi copiada. O controle simulado acionou X, círculo e X. As imagens confirmaram cartão 1, retorno ao menu e reentrada. As duas sessões encerraram pelo comando de parada, sem alvo EE ausente. Repetir o preparo manteve hashes e datas da ROM, do OSDSYS, da imagem descompactada, do recibo, das duas configurações e do executável.
+
+**Limites e próximo teste.** Sessão sem disco, áudio em dispositivo simulado. A VU1 registrou zero programas compilados e 4.536.309 e 10.681.479 pares escalares nas duas execuções. Investigar a origem dos microprogramas na preparação offline. A validação não cobre controle físico, formatação, áudio audível, desempenho sustentado ou outras BIOS. A falha histórica de formatação continua em aberto.
 
 ## Atual — preparação integralmente offline nos seis jogos (15/12/2026)
 
@@ -22,7 +38,7 @@ Pendências, em ordem:
 2. Killzone: o resíduo VU1 são os stubs de 2–3 pares montados em execução (`IADDIU vi1,vi0,imm; JALR`, fim `NOP[E]`), com imediatos escolhidos pelo EE. Alternativas: (a) entradas com imediato mascarado, que mudam o contrato do registro VU; (b) avaliação estática da rotina EE que monta os programas; (c) manter, pois são poucos pares por chamada e o núcleo é exato.
 3. GoW `0x1238` (16 M): rotina curta que retorna por JR nos primeiros pares, onde a equivalência de tempo recusa estados em voo.
 4. SotC: a partida lenta não é VU. É o unwind de exceções C++ do escalonador EE (`blockCurrent`, `sleepCurrent`, `waitSemaphore`, `transferIfRequested`), e trocar esse mecanismo é decisão de fronteira do runtime HLE.
-5. Dependências de sessão (regra offline de 15/12): módulos EE fora do xff2 (Killzone `MODULES/*.REL` em SNR2, overlays) só entram pelo laço de captura `guest-load` de `ps2n run`; o Browser aprende a entrada do OSDSYS num primeiro boot (`--prepare-exec`). Ambos precisam de derivação estática.
+5. Dependências de sessão (regra offline de 15/12): módulos EE fora do xff2 (Killzone `MODULES/*.REL` em SNR2, overlays) só entram pelo laço de captura `guest-load` de `ps2n run`; para o Browser, `--prepare-exec` ainda existe como caminho legado quando falta o módulo. O preparo validado acima gera a entrada diretamente da ROM. Não use capturas para completar traduções.
 6. Tabelas sem limite provado. Nos artefatos locais anteriores, somando uma promoção por função em `recomp.log`, GoW teve 12.743 entradas, Killzone 5.717, Simpsons 347, Super Bust-A-Move 149 e SotC 134. O log de Black estava vazio. Começar por `sub_002A5B20` de GoW (11.768 casos de retomada em 86.965 linhas). Conferir todos os caminhos até o salto, inclusive reentradas, antes de restringir destinos. Comparar com geração a frio da mesma revisão e ABI, pois os logs antigos misturam builds.
 7. ps2fp, "Formatting failed" e savestates anteriores a 1ff3f2c (recusados: o componente MVU_ saiu com o microVU).
 
@@ -31,10 +47,14 @@ Pendências, em ordem:
 | EE executável principal | análise estática do ELF | nenhuma |
 | Módulos xff2 (SotC) | `link_xff_file` e importações declaradas | nenhuma |
 | Outros módulos/overlays EE | só captura `guest-load` | obrigatória (lacuna 5) |
-| BIOS/Browser | OSDSYS descompactado offline | entrada aprendida no boot (lacuna 5) |
+| BIOS/Browser | imagem EE e entrada do OSDSYS extraídas da ROM | nenhuma para a preparação USA acima. Outras revisões exigem teste próprio |
 | IOP | residentes da ROM e substitutos SIF do disco | nenhuma; IRX restantes interpretados com aviso |
 | VU0/VU1 | MPG, bibliotecas cruas, corpos de rotina | nenhuma; `PS2N_VU_RECORD=1` só diagnostica |
 | Pipelines GS (VkPipelineCache) | — | cache opcional de desempenho |
+
+---
+
+**Histórico por assunto.** As seções abaixo preservam as evidências nas datas indicadas. Para retomar, use primeiro os resultados e as pendências acima.
 
 ## Atual — alpha nativa e CI de release em seis plataformas (07/12/2026)
 

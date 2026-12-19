@@ -1,5 +1,9 @@
 # STATUS — ps2-native
 
+## Browser original em preparação nova — 19/12/2026
+
+Windows x64, ROM0 USA 2.00, SCPH-70012:GH-032-22. O Browser original concluiu a configuração inicial com NVM virtual nova. No segundo boot, X abriu o cartão, círculo voltou ao menu e X abriu novamente. A VU1 executou pelo caminho escalar e a formatação do cartão continua sem validação neste teste. Ver [preparação, teste e limites](docs/NEXT-TASK.md).
+
 ## Preparação única, VU estática nos seis jogos — 15/12/2026
 
 - EE: entradas não são mais aprendidas em sessão; um alvo ausente é lacuna
@@ -10,7 +14,9 @@
   posterior registrou 7,4 M pares VU1 compilados e 0,49 M escalares
   (6,3% escalares). Detalhes em [NEXT-TASK](docs/NEXT-TASK.md).
 
-## Runtime atual: somente AOT/nativo com PS2Recomp — 08/11/2026
+## Histórico de validação — resultados e limitações nas datas indicadas
+
+### Transição para o runtime AOT/nativo com PS2Recomp — 08/11/2026
 
 - Interpretadores removidos (07/11/2026). `ps2n_core` é o único runtime;
   tradução ausente para com erro explícito. HLE EE e serviços IOP vêm do
