@@ -5,7 +5,12 @@ endif()
 if(PS2N_BUILD_GAME)
     list(APPEND PS2N_CONFIGURED_GAMES "${PS2N_BUILD_GAME}")
 endif()
-file(GLOB _ps2n_games LIST_DIRECTORIES true CONFIGURE_DEPENDS "${PS2N_GAMES_DIR}/*")
+# During import an EE module can trigger a configure before the game
+# is complete. Track both inputs, even when the game directory already exists.
+file(GLOB _ps2n_games LIST_DIRECTORIES true CONFIGURE_DEPENDS
+    "${PS2N_GAMES_DIR}/*/generated" "${PS2N_GAMES_DIR}/*/game.txt")
+list(TRANSFORM _ps2n_games REPLACE "/(generated|game[.]txt)$" "")
+list(REMOVE_DUPLICATES _ps2n_games)
 foreach(_game IN LISTS _ps2n_games)
     get_filename_component(_id "${_game}" NAME)
     if(PS2N_BUILD_GAME AND NOT _id IN_LIST PS2N_CONFIGURED_GAMES)

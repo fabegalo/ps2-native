@@ -195,6 +195,12 @@ if(BUILD_TESTING)
     add_executable(ps2n-sdk-function-table-tests tests/sdk_function_table_tests.cpp)
     target_include_directories(ps2n-sdk-function-table-tests PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRecomp/include")
     add_test(NAME sdk-function-table COMMAND ps2n-sdk-function-table-tests)
+    if(CMAKE_GENERATOR STREQUAL "Ninja")
+        add_test(NAME prepared-content-refresh COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/prepared_content_tests.py" "${CMAKE_COMMAND}"
+            "${CMAKE_MAKE_PROGRAM}" "${PROJECT_SOURCE_DIR}/cmake/PreparedContent.cmake")
+        set_tests_properties(prepared-content-refresh PROPERTIES TIMEOUT 60)
+    endif()
     add_executable(ps2n-preparation-receipt-tests tests/preparation_receipt_tests.cpp)
     target_include_directories(ps2n-preparation-receipt-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${PS2N_PS2RECOMP_DIR}/ps2xIOP/include")
     target_link_libraries(ps2n-preparation-receipt-tests PRIVATE ps2n_content ps2xVu)
