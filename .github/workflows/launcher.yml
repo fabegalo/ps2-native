@@ -86,10 +86,14 @@ jobs:
             libswscale-dev libswresample-dev
           echo "QT_PREFIX=/usr" >> "$GITHUB_ENV"
 
-      - name: Install Qt 6 (Homebrew)
+      - name: Install Qt 6 and media libraries (macOS)
         if: runner.os == 'macOS'
         run: |
-          if [ "${{ inputs.package_all }}" = "true" ]; then
+          if [ "$RUNNER_ARCH" = X64 ]; then
+            brew install ninja pkgconf nasm sevenzip
+            bash scripts/setup-intel-ffmpeg.sh
+            python3 scripts/setup-macos-qt.py "$RUNNER_TEMP/qt-native"
+          elif [ "${{ inputs.package_all }}" = "true" ]; then
             brew install ninja ffmpeg pkgconf sevenzip
             python3 scripts/setup-macos-qt.py "$RUNNER_TEMP/qt-native"
           else
