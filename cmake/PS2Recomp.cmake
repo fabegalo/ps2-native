@@ -118,6 +118,11 @@ endif()
 # results the hardware does not (sdk-vu-aot).
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC can still fold x * 1 with dynamic rounding alone. Preserve the
+    # operation so the guest FP mode also flushes subnormal VF operands.
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:CXX>:-frounding-math>
+        $<$<COMPILE_LANGUAGE:CXX>:-fsignaling-nans>)
 elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # VF0 broadcasts make x - 0 and x * 1 look redundant. They must still
     # execute under the VU's FP environment to flush subnormal operands.
