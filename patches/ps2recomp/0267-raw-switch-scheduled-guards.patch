@@ -1,0 +1,61 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2769,6 +2769,28 @@
+                     pattern[i++] = decoded;
+                 }
+             }
++            // In a prologue GCC can schedule stack saves between SLTIU and BEQZ.
++            // Only cross reachable, contiguous stack stores, never a new entry or a delay slot.
++            const auto stackSave = [](const Instruction& op) {
++                return op.rs == GPR_SP &&
++                    (op.opcode == OPCODE_SD || op.opcode == OPCODE_SW || op.opcode == OPCODE_SWC1);
++            };
++            uint32_t boundPc = pc - span;
++            if (!hoistedBase && !hoistedShift && stackSave(pattern[0])) {
++                if (pattern[1].opcode != OPCODE_BEQ || starts.contains(pattern[1].address)) return;
++                do {
++                    if (boundPc == base || starts.contains(boundPc)) return;
++                    boundPc -= 4u;
++                    if (!m_rawReachable[(boundPc - base) / 4u]) return;
++                    pattern[0] = decoder.decodeInstruction(boundPc, readWord(boundPc), false);
++                } while (stackSave(pattern[0]));
++                if (boundPc > base && m_rawReachable[(boundPc - base) / 4u - 1u] &&
++                    IsControlTransfer(readWord(boundPc - 4u))) return;
++            }
++            // BEQ executes its delay slot on the table path. SLL and LUI may
++            // trade places as long as they define distinct registers.
++            const bool scaledInDelay = !independentDelay && !hoistedShift && pattern[3].opcode == OPCODE_LUI;
++            if (scaledInDelay) std::swap(pattern[2], pattern[3]);
+             const auto& bound = pattern[0]; const auto& guard = pattern[1];
+             const auto& high = pattern[2]; const auto& shift = pattern[3];
+             const auto& low = pattern[4]; const auto& sum = pattern[5];
+@@ -2844,7 +2866,7 @@
+                 shift.opcode != OPCODE_SPECIAL || shift.function != SPECIAL_SLL || shift.sa != 2 ||
+                 shift.rt != bound.rs || !shift.rd || shift.rd == high.rt ||
+                 low.opcode != OPCODE_ADDIU || low.rs != high.rt || !low.rt ||
+-                (!hoistedBase && low.rt != high.rt) || low.rt == shift.rd ||
++                (!hoistedBase && !scaledInDelay && low.rt != high.rt) || low.rt == shift.rd ||
+                 sum.opcode != OPCODE_SPECIAL || sum.function != SPECIAL_ADDU || !sum.rd ||
+                 !((sum.rs == shift.rd && sum.rt == low.rt) || (sum.rt == shift.rd && sum.rs == low.rt)) ||
+                 load.opcode != OPCODE_LW || load.rs != sum.rd || !load.rt ||
+@@ -2866,8 +2888,8 @@
+                            delay.opcode == OPCODE_SLTI || delay.opcode == OPCODE_SLTIU ||
+                            delay.opcode == OPCODE_LW) {
+                     written = delay.rt;
+-                } else if ((delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD) &&
+-                           (delay.rs == GPR_SP || delay.rs == GPR_GP)) {
++                } else if (stackSave(delay) || (delay.rs == GPR_GP &&
++                           (delay.opcode == OPCODE_SW || delay.opcode == OPCODE_SD))) {
+                     // An ABI stack/global spill leaves the switch registers intact; retain the guest store.
+                     written = 0u;
+                 } else {
+@@ -2878,7 +2900,7 @@
+                     return;
+             }
+             const uint32_t fallback = decoder.getBranchTarget(guard);
+-            if (fallback >= pc - span && fallback <= pc + 4u) return;
++            if (fallback >= boundPc && fallback <= pc + 4u) return;
+             const int64_t table = (uint32_t(high.immediate) << 16) + int64_t(int16_t(low.immediate)) + int16_t(load.immediate);
+             const uint64_t tableSize = uint64_t(bound.immediate) * 4u;
+             if (table < base || (table & 3) || uint64_t(table) + tableSize > uint64_t(base) + bytes.size()) return;

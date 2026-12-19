@@ -3818,6 +3818,28 @@
           "ps2xTest/src/code_generator_tests.cpp": "3db495639ada1553c87f854ee51c860ff59a6ec4c44ed51a3af5f02eb49aac8d"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0267-raw-switch-scheduled-guards.patch",
+        "sha256": "df10538640fb807f12dfed7d1774f6708c4683e7104498be7855d35382c7aa7b",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "ea10b8f3a60e8547ed4e15e4e161d491c51e7e200688333e6123697bd5cd982d"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "ecf2497c9a1a03e4a121c864d82144b8ffc85dbc8df6c2b8607382b22ac91ba8"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0268-raw-callback-records.patch",
+        "sha256": "d4b7608a76b998ad9407895da7cb5de3f91f2e1053c824f846c5afa655ab9ecc",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "ecf2497c9a1a03e4a121c864d82144b8ffc85dbc8df6c2b8607382b22ac91ba8"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "5c5d29911385464f016533e975debc98fda48c20e7ebb5ba8e39b24aba394722"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

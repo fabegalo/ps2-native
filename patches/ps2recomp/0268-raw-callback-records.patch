@@ -1,0 +1,129 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -1272,7 +1272,8 @@
+ 
+     void ScanMaterializedCodeAddresses(const std::vector<ps2recomp::Section> &sections,
+                                        std::unordered_set<uint32_t> &starts,
+-                                       const std::vector<uint8_t> *reachableWords = nullptr)
++                                       const std::vector<uint8_t> *reachableWords = nullptr,
++                                       std::unordered_set<uint32_t> *referencedData = nullptr)
+     {
+         for (const auto &section : sections)
+         {
+@@ -1427,6 +1428,7 @@
+ 
+                     if (TryCompleteCodeAddress(raw, upperValue, state.trackedGprs, target, valueReg))
+                     {
++                        if (referencedData && valueReg != GPR_ZERO) referencedData->insert(target);
+                         IsMaterializedAddressConsumed(sections,
+                                                       section,
+                                                       target,
+@@ -1436,6 +1438,10 @@
+                                                       regionEnd,
+                                                       false,
+                                                       starts, reachableWords);
++                        // A single LUI can form both the descriptor header and its array.
++                        // Continue only with upper-half aliases the ADDIU/ORI did not overwrite.
++                        if (referencedData)
++                            enqueue(state.offset + MIPS_INSTRUCTION_SIZE, PropagateTrackedGprs(raw, state.trackedGprs));
+                         continue;
+                     }
+ 
+@@ -1446,6 +1452,7 @@
+                         const bool hasDelay = ReadSectionWord(section, state.offset + MIPS_INSTRUCTION_SIZE, delayRaw);
+                         if (hasDelay && TryCompleteCodeAddress(delayRaw, upperValue, delayAliases, target, valueReg))
+                         {
++                            if (referencedData && valueReg != GPR_ZERO) referencedData->insert(target);
+                             const bool currentIsCall = IsCallInstruction(raw);
+                             const uint32_t firstUseOffset = state.offset + (2u * MIPS_INSTRUCTION_SIZE);
+                             IsMaterializedAddressConsumed(sections,
+@@ -2968,6 +2975,69 @@
+             for (uint32_t i = 0; i < bound.immediate; ++i)
+                 enqueue(readWord(uint32_t(table) + i * 4u), true);
+         };
++        // An indexed call walks fixed-size records: LW a0,field(header);
++        // JAL visitor; ADDU a0,a0,index (delay); ADDIU index,index,stride.
++        // Record the layout, never an address or a result from a running guest.
++        std::unordered_set<uint32_t> recordLayouts;
++        const auto indexedCall = [&](uint32_t pc) {
++            if (pc < base + 8u || !valid(pc + 8u)) return;
++            const auto add = readWord(pc + 4u), step = readWord(pc + 8u);
++            const auto index = RS(step);
++            if (OPCODE(step) != OPCODE_ADDIU || index != RT(step) ||
++                !(kCalleePreservedGprMask & (1u << index)) || index == GPR_SP || index == GPR_GP ||
++                SIMMEDIATE(step) < 8 || (IMMEDIATE(step) & 3u) ||
++                OPCODE(add) != OPCODE_SPECIAL || (FUNCTION(add) != SPECIAL_ADDU && FUNCTION(add) != SPECIAL_DADDU) ||
++                RD(add) != GPR_A0 || !((RS(add) == GPR_A0 && RT(add) == index) ||
++                                      (RT(add) == GPR_A0 && RS(add) == index))) return;
++            for (uint32_t back : {4u, 8u}) {
++                const auto at = pc - back;
++                if (!traversed[(at - base) / 4u]) return;
++                const auto raw = readWord(at);
++                if (OPCODE(raw) == OPCODE_LW && RT(raw) == GPR_A0 && RS(raw) && SIMMEDIATE(raw) >= 0) {
++                    recordLayouts.insert((uint32_t(IMMEDIATE(raw)) << 16u) | IMMEDIATE(step));
++                    return;
++                }
++                if (IsControlTransfer(raw) || WritesGpr(raw, GPR_A0) || WritesGpr(raw, index)) return;
++            }
++        };
++        const auto discoverRecords = [&](const auto& references, auto& discovered) {
++            for (const auto layout : recordLayouts) for (const auto header : references) {
++                if (!valid(header) || m_rawReachable[(header - base) / 4u]) continue;
++                const uint32_t field = header + (layout >> 16u), stride = layout & 0xffffu;
++                if (!valid(field) || !valid(field + 4u) || m_rawReachable[(field - base) / 4u] ||
++                    m_rawReachable[(field - base) / 4u + 1u]) continue;
++                const uint32_t array = readWord(field), count = readWord(field + 4u);
++                // Both ends of the pointer must be materialized independently in reachable code.
++                if (!references.contains(array) || !valid(array) || count < 2u ||
++                    uint64_t(array) + uint64_t(count) * stride > base + bytes.size()) continue;
++                std::unordered_set<uint32_t> callbacks;
++                unsigned completeColumns = 0;
++                for (uint32_t column = 0; column < stride; column += 4u) {
++                    uint32_t populated = 0;
++                    bool validColumn = true;
++                    for (uint32_t row = 0; row < count; ++row) {
++                        const auto slot = array + row * stride + column;
++                        const auto target = readWord(slot);
++                        if (m_rawReachable[(slot - base) / 4u]) { validColumn = false; break; }
++                        if (!target) continue;
++                        if (!valid(target) || !readWord(target)) { validColumn = false; break; }
++                        auto boundary = target;
++                        while (boundary > base && !FollowsControlTransfer(m_sections, boundary) &&
++                               !readWord(boundary - 4u)) boundary -= 4u;
++                        if (!FollowsControlTransfer(m_sections, boundary) ||
++                            !LooksLikeCallableEntry(m_sections, target, true, true)) { validColumn = false; break; }
++                        ++populated;
++                    }
++                    if (!validColumn || !populated) continue;
++                    if (populated == count) ++completeColumns;
++                    for (uint32_t row = 0; row < count; ++row)
++                        if (auto target = readWord(array + row * stride + column)) callbacks.insert(target);
++                }
++                // At least two full method columns anchor any optional (nullable) callbacks.
++                if (completeColumns >= 2 && callbacks.size() >= 3)
++                    discovered.insert(callbacks.begin(), callbacks.end());
++            }
++        };
+         const auto enqueueWordTable = [&](uint32_t pc) {
+             matchWordTable(pc, false);
+             matchWordTable(pc, true);
+@@ -2982,7 +3052,9 @@
+                 // Reuse ELF callback discovery only from proven reachable instructions.
+                 // Newly found callbacks may register more callbacks, so drain to a fixed point.
+                 auto discovered = starts;
+-                ScanMaterializedCodeAddresses(m_sections, discovered, &m_rawReachable);
++                std::unordered_set<uint32_t> references;
++                ScanMaterializedCodeAddresses(m_sections, discovered, &m_rawReachable, &references);
++                discoverRecords(references, discovered);
+                 for (uint32_t candidate : discovered)
+                     if (!starts.contains(candidate)) enqueue(candidate, true);
+                 if (pending.empty()) break;
+@@ -3016,6 +3088,7 @@
+                     }
+                     else
+                     {
++                        if (inst.opcode == OPCODE_JAL) indexedCall(pc);
+                         if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JR && inst.rs != 31)
+                             enqueueWordTable(pc);
+                         if (inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL)

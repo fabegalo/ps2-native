@@ -185,6 +185,35 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     bad[2] = 0x8fa40010  # A stack load changes the switch index.
     cases = table(bad)
     assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Stack load clobbering the index was accepted'
+    # Function prologues can schedule stack saves between SLTIU and BEQZ.
+    # The delay slot can also save an FPR. Discovery must preserve the stores.
+    for saves, delay in (([0xffb00010, 0xffb10020, 0xffb20030], 0xafa00004),
+                         ([0xffb00010, 0xafb10020], 0xe7b40030)):
+        scheduled = independent.copy()
+        scheduled[:10 + len(saves)] = [switch[0], *saves, switch[1] - len(saves),
+                                       delay, *independent[3:10]]
+        cases = table(scheduled)
+        assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+                   for pc in (0x200080, 0x200090)), 'Stack saves separated a switch from its bound'
+        code = b'\n'.join(value[0] for name, value in cases.items() if name.endswith('_0x200000.cpp'))
+        assert b'WRITE64(' in code and b'WRITE32(' in code, 'A guest stack save was removed'
+        for slot, word in ((1, 0x8fa40010), (2, 0x24020001), (1, 0xfcb00010),
+                           (1, 0x10000001), (2 + len(saves), 0xe4b40030),
+                           (1 + len(saves), 0x1040fffe), (65, 0x200091)):
+            bad = scheduled.copy()
+            bad[slot] = word
+            assert not any(name.endswith('_0x200080.cpp') for name in table(bad)), 'Unproven spill guard'
+    # An ordinary BEQ can scale the index in its delay slot before constructing
+    # the table base. ADDIU can then reuse the original index register.
+    scaled = switch.copy()
+    scaled[2:6] = [0x00041080, 0x3c050020, 0x24a40100, 0x00441821]
+    cases = table(scaled)
+    assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+               for pc in (0x200080, 0x200090)), 'Delay-slot scaling lost the table'
+    for slot, word in ((1, 0x50400016), (2, 0x000410c0), (3, 0x3c020020), (4, 0x24a20100)):
+        bad = scaled.copy()
+        bad[slot] = word
+        assert not any(name.endswith('_0x200080.cpp') for name in table(bad)), 'Unproven delay-slot scale'
     # The scaled switch index can be hoisted before the bounds check.
     hoisted = switch.copy()
     hoisted[:9] = [0x00049080, 0x2c820002, 0x10400015, 0x3c020020,
@@ -304,6 +333,28 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
         else: bad[5] = 0
         cases = table(bad)
         assert not any(name.endswith('_0x200080.cpp') for name in cases), 'Unproven callback boundary after return padding was accepted'
+    # A referenced {array, count} whose records feed an indexed call.
+    records = [0x74000000] * 108
+    records[:13] = [0x3c080020, 0x25090140, 0x250a0160, 0x0000802d,
+                    0x8d240004, 0x26730001, 0x0c080010, 0x00902021,
+                    0x26100010, 0x03e00008, 0, 0, 0]
+    records[16:20] = [0x8c820008, 0x0040f809, 0, 0x03e00008]
+    records[20] = 0
+    for word in (32, 40, 48, 56):
+        records[word-2:word+5] = [0x03e00008, 0, 0x27bdffe0, 0xffbf0010, 0xdfbf0010, 0x03e00008, 0x27bd0020]
+    records[80:83] = [7, 0x200160, 3]
+    records[88:100] = [1, 0x200080, 0x2000a0, 0x2000e0,
+                       2, 0x2000a0, 0x2000c0, 0,
+                       3, 0x2000c0, 0x200080, 0]
+    cases = table(records)
+    assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+               for pc in (0x200080, 0x2000a0, 0x2000c0, 0x2000e0)), 'Indexed callbacks were not translated'
+    for field, value in ((1, 0), (2, 0), (5, 0x24040001), (7, 0x0000202d),
+                         (8, 0x26100012), (81, 0x200161), (82, 0xffffffff),
+                         (89, 0x200081), (31, 0x03e00008), (90, 0x200084)):
+        bad = records.copy()
+        bad[field] = value
+        assert not any(name.endswith('_0x2000e0.cpp') for name in table(bad)), 'Unproven callback records'
     # Passing the address in a call delay slot is also address-taken evidence.
     delayed = callbacks.copy()
     delayed[:6] = [0x3c080020, 0x0c080010, 0x25040080, 0x03e00008, 0, 0]
