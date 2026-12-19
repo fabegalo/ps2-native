@@ -1,0 +1,16 @@
+--- a/util/timer.cpp
++++ b/util/timer.cpp
+@@ -151,7 +151,13 @@
+ 
+ 	// Spin the rest of the way.
+ 	while (get_current_time_nsecs() < timepoint)
++	{
++#if defined(__SSE2__)
++		_mm_pause();
++#elif defined(__aarch64__) || defined(__arm__)
+ 		__builtin_arm_yield();
++#endif
++	}
+ #else
+ 	constexpr auto timebase = CLOCK_MONOTONIC;
+ 	struct timespec ts = {};

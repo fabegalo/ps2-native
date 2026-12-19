@@ -3915,17 +3915,24 @@
       "files": 899,
       "directory": "external/parallel-gs/Granite",
       "archive": "out/dependencies/graphics-granite.tar.gz",
-      "tree_sha256": "3b846daa97d44ef2c40e35c22698384e9eca2f2c5d054fa271f7e611ff7d0e4f",
+      "tree_sha256": "99d819186eee708a7d83e9ca92866fcb67fd6a16c072545e63ad9a191d68bbc8",
       "excluded_directories": [
         "third_party/volk",
         "third_party/khronos/vulkan-headers",
         "third_party/rapidjson"
       ],
-      "patch": {
-        "file": "patches/granite/0002-native-platform-ports.patch",
-        "sha256": "9af059b5fb4d64759793cff37d9c0e93ef296bb6d26c59b9a13f4d2900f6c8cc",
-        "base_tree_sha256": "2486a5c4c4650dde06601a26f2ad43c45247ab2628e7ecb3fbbfab52059bb0da"
-      }
+      "patches": [
+        {
+          "file": "patches/granite/0002-native-platform-ports.patch",
+          "sha256": "9af059b5fb4d64759793cff37d9c0e93ef296bb6d26c59b9a13f4d2900f6c8cc",
+          "base_tree_sha256": "2486a5c4c4650dde06601a26f2ad43c45247ab2628e7ecb3fbbfab52059bb0da"
+        },
+        {
+          "file": "patches/granite/0003-macos-spin-hint.patch",
+          "sha256": "0865a8b87185a44fc886fe26f541bc0a82cecbd231cf8fab6581ecacf0db5504",
+          "base_tree_sha256": "3b846daa97d44ef2c40e35c22698384e9eca2f2c5d054fa271f7e611ff7d0e4f"
+        }
+      ]
     },
     {
       "name": "volk",
