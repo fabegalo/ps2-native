@@ -9,6 +9,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "gs_command_backend.h"
 #include "parallel_gs.h"
+#include "gs_enhanced.h"
 #include "pcsx2_gs_dump.h"
 #include "runtime/ps2_memory.h"
 #include "ps2x/iop/state_io.h"
@@ -145,6 +146,31 @@ static void gsOption(const char* key, const char* value) {
     if (value) setenv(key, value, 1);
     else unsetenv(key);
 #endif
+}
+
+static void enhancedSettings() {
+    for (const auto* key : {"PS2N_GS_SHARPEN", "PS2N_GS_AO", "PS2N_GS_SMAA", "PS2N_GS_TEXTURES"})
+        gsOption(key, nullptr);
+    for (const auto* key : {"PS2N_GS_SHARPEN", "PS2N_GS_AO"}) {
+        gsOption(key, "-0");
+        require(!GsEnhanced{}.active(), "Zero GS effect enabled");
+        for (const auto* valid : {".5", "1.", "5e-1", "1E+0"}) {
+            gsOption(key, valid);
+            require(GsEnhanced{}.active(), "Incorrect GS effect strength");
+        }
+        for (const auto* invalid : {" 1", "1 ", "+1", "0,5", "0x1p-1", "1e", "nan", "inf",
+                                    "1e999", "1e-999", "-0.1", "1.01", "0.5x"}) {
+            gsOption(key, invalid);
+            try {
+                GsEnhanced effect;
+            } catch (const std::runtime_error& e) {
+                if (e.what() == std::string("Invalid ") + key) continue;
+                throw;
+            }
+            throw std::runtime_error(std::string("Accepted invalid GS strength ") + invalid);
+        }
+        gsOption(key, nullptr);
+    }
 }
 
 static void enhancedScene(const std::filesystem::path& cache) {
@@ -978,6 +1004,7 @@ static void signedQTexture(Vulkan::Device& device) {
 }
 
 int main() try {
+    enhancedSettings();
     Util::register_thread_index(0);
     GSMem::InitLookupTables();
     {

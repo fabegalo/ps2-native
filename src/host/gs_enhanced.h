@@ -9,6 +9,11 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#ifdef __APPLE__
+#include <cerrno>
+#include <type_traits>
+#include <xlocale.h>
+#endif
 
 // Presentation-only. No replacement image or post-process output can become a GS texture,
 // framebuffer, local-to-host transfer or part of a saved state.
@@ -35,9 +40,30 @@ class GsEnhanced final : public ParallelGS::GSInterface::DrawObserver {
         if (!raw) return fallback;
         const auto end = raw + std::char_traits<char>::length(raw);
         T result{};
-        const auto parsed = std::from_chars(raw, end, result);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(result) ||
-            result < low || result > high)
+        bool valid;
+#ifdef __APPLE__
+        // Xcode 16 libc++ lacks floating-point from_chars. Keep its C-locale
+        // decimal grammar, including signed exponents but no leading plus.
+        if constexpr (std::is_floating_point_v<T>) {
+            const std::string_view text(raw);
+            if (text.empty() || text.front() == '+' ||
+                text.find_first_not_of("0123456789.-+eE") != std::string_view::npos)
+                throw std::runtime_error(std::string("Invalid ") + key);
+            auto locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+            if (!locale) throw std::runtime_error("Cannot create GS numeric locale");
+            char* tail = nullptr;
+            errno = 0;
+            result = strtof_l(raw, &tail, locale);
+            // A representable subnormal may set ERANGE too.
+            valid = tail == end && !(errno == ERANGE && result == 0);
+            freelocale(locale);
+        } else
+#endif
+        {
+            const auto parsed = std::from_chars(raw, end, result);
+            valid = parsed.ec == std::errc{} && parsed.ptr == end;
+        }
+        if (!valid || !std::isfinite(result) || result < low || result > high)
             throw std::runtime_error(std::string("Invalid ") + key);
         return result;
     }
