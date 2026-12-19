@@ -177,6 +177,9 @@ jobs:
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
           $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests", "ps2n-setup-tests")
           if ("${{ inputs.package_all }}" -eq "true") {
+            # The package step runs in a fresh shell. Keep the toolset used by clang-cl.
+            if (-not $env:VCToolsInstallDir) { throw "MSVC toolset directory missing after Enter-VsDevShell" }
+            "VCToolsInstallDir=$env:VCToolsInstallDir" >> $env:GITHUB_ENV
             $extra += @("-DPS2N_PARALLEL_GS=ON")
             $targets = @("ps2n-release-checks")
           }
