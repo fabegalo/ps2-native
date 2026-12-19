@@ -118,6 +118,10 @@ endif()
 # results the hardware does not (sdk-vu-aot).
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
+elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # VF0 broadcasts make x - 0 and x * 1 look redundant. They must still
+    # execute under the VU's FP environment to flush subnormal operands.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:-frounding-math>)
 endif()
 
 # Recompiler and analyzer: the upstream top-level build, tools only.

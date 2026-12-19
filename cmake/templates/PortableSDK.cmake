@@ -40,6 +40,10 @@ endif()
 # (the EE, VU and GS threads run with the PS2's MXCSR); clang-cl also needs SSE4.1 enabled.
 if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     add_compile_options(-msse4.1 $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
+elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # VF0 broadcasts make x - 0 and x * 1 look redundant. They must still
+    # execute under the VU's FP environment to flush subnormal operands.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:-frounding-math>)
 endif()
 set(PS2N_GAMES_DIR "" CACHE PATH "Prepared user content")
 file(TO_CMAKE_PATH "${PS2N_GAMES_DIR}" PS2N_GAMES_DIR)
