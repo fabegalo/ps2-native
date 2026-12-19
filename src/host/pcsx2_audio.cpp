@@ -200,8 +200,3 @@ void PCSX2Audio::advance(uint64_t c) {
 }
 uint64_t PCSX2Audio::nextEvent() { return kzspu2NextEventCycle(); }
 uint32_t PCSX2Audio::takeEvents() { const auto e = events_; events_ = 0; return e; }
-#ifdef PS2N_NO_SPU2_STATE
-// pcsx2_audio_state.cpp needs kzspu2's compile flags, which this toolchain only has in kzspu2's own clang-cl build.
-void PCSX2Audio::saveState(ps2x::state::Writer&) { throw std::runtime_error("SPU2 savestates are not built for this toolchain"); }
-void PCSX2Audio::loadState(ps2x::state::Reader&) { throw std::runtime_error("SPU2 savestates are not built for this toolchain"); }
-#endif
