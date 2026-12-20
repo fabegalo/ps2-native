@@ -4056,6 +4056,16 @@
       "LICENSE.md": "46d9b612667d324da59b8a7bb0adf3be40f6a3eff68ade1b246d667181564edf"
     }
   },
+  "windows_achievements": {
+    "native-achievements": {
+      "repository": "fabegalo/native-achievements",
+      "commit": "87c18d346c17f536ff9e6bc3bf70f8bc89333c6b"
+    },
+    "rcheevos": {
+      "repository": "RetroAchievements/rcheevos",
+      "commit": "1433173220a7eaede6a9ed7a18e94117be1821e0"
+    }
+  },
   "windows_alpha_tools": {
     "python": {
       "version": "3.15.3",

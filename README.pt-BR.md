@@ -26,12 +26,16 @@ Versão alfa experimental. O Browser original e um conjunto pequeno de jogos já
 2. Abra `ps2-native.exe` no Windows, `./ps2-native` no Linux ou `ps2-native.app` no macOS. Importe a BIOS e escolha o perfil correspondente ao seu console.
 3. Inicie o console para testar o Browser ou importe um disco e selecione **Jogar**. A primeira preparação pode levar vários minutos e consumir vários GiB.
 
+No Windows, abra **Configurações → RetroAchievements → Conta** para ativar conquistas casuais em discos compatíveis. Você pode jogar sem entrar na conta.
+
 Use somente arquivos que você tem autorização para usar. O projeto não inclui jogos, firmware do console ou chaves.
 
 <details>
 <summary>Compilar a partir do código</summary>
 
 ## Compilar e testar
+
+Para compilar com RetroAchievements no Windows, use [Native Achievements](https://github.com/fabegalo/native-achievements). O empacotamento do Windows usa as duas revisões de `deps.lock.json`.
 
 Requisitos: **CMake 3.21+**, **compilador C++20** e **Ninja** (ou gerador nativo compatível). Não há SDK externo obrigatório nem exigência de instruções AVX.
 

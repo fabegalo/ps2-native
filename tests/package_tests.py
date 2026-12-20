@@ -287,13 +287,35 @@ class PackageIntegrity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Non-x64'):
                 verify.verify(root)
 
+    def test_windows_achievements_package_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk = root / 'sdk'
+            with self.assertRaisesRegex(ValueError, 'NativeAchievements'):
+                package.stage_achievements({}, sdk)
+            with self.assertRaisesRegex(ValueError, 'RetroAchievements'):
+                verify.verify_achievements(root, False)
+            prefix = root / 'Local SDK'
+            for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+                         'cmake/NativeAchievementsTargets-release.cmake', 'lib/NativeAchievements.lib',
+                         'native_achievements.hpp', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt', 'unrelated.log'):
+                (prefix / name).parent.mkdir(exist_ok=True, parents=True)
+                (prefix / name).write_bytes(b'fixture')
+            package.stage_achievements({'NativeAchievements_DIR': str(prefix)}, sdk)
+            self.assertFalse((sdk / 'achievements/unrelated.log').exists())
+            with self.assertRaisesRegex(ValueError, 'license'):
+                verify.verify_achievements(sdk, True)
+            (sdk / 'achievements/lib/NativeAchievements.lib').unlink()
+            with self.assertRaisesRegex(ValueError, 'NativeAchievements.lib'):
+                verify.verify_achievements(sdk, True)
+
     def test_content_and_membership_are_verified(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             file = root / 'artifact'
             file.write_bytes(b'original')
             (root / 'package-manifest.json').write_text(json.dumps({
-                'format': 1, 'platform': 'windows-x64', 'version': 'test',
+                'format': 1, 'platform': 'linux-x64', 'version': 'test',
                 'files': {'artifact': hashlib.sha256(b'original').hexdigest()}}))
             verify.verify(root)
             file.write_bytes(b'modified')

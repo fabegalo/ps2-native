@@ -44,6 +44,26 @@ def verify_binary(path, name, target):
             raise ValueError('Invalid Windows binary: ' + name)
 
 
+def verify_achievements(root, sdk):
+    service = (root if sdk else root / 'sdk') / 'achievements'
+    for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+                 'cmake/NativeAchievementsTargets-release.cmake', 'native_achievements.hpp',
+                 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+        file = service / name
+        if not file.is_file() or not file.stat().st_size:
+            raise ValueError('Missing Windows RetroAchievements dependency: ' + name)
+    licenses = {'LICENSE-rcheevos.txt': 'bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219',
+                'LICENSE-native-achievements.txt': '531195e4df6ea313688ac3e2fa84e3f0073b013751caa9ab164b99355a8bf4b7'}
+    for name, expected in licenses.items():
+        license_text = (service / name).read_bytes().replace(b'\r\n', b'\n')
+        if hashlib.sha256(license_text).hexdigest() != expected:
+            raise ValueError('Incorrect achievement license: ' + name)
+    if not sdk:
+        launcher = (root / 'ps2-native.exe').read_bytes()
+        if not all(symbol in launcher for symbol in (b'CredUIPromptForCredentialsW', b'WinHttpSendRequest')):
+            raise ValueError('Launcher missing RetroAchievements account support')
+
+
 def verify(root, sdk=False):
     root = root.resolve()
     manifest_name = 'ps2n-sdk.json' if sdk else 'package-manifest.json'
@@ -74,6 +94,8 @@ def verify(root, sdk=False):
         if have != manifest['files'][name]:
             raise ValueError('Package file missing or modified: ' + name)
         verify_binary(path, name, manifest['platform'])
+    if manifest['platform'].startswith('windows-'):
+        verify_achievements(root, sdk)
     return manifest
 
 

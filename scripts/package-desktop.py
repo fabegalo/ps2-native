@@ -135,8 +135,21 @@ def link_items(words):
             yield word, False
 
 
+def stage_achievements(cache, sdk):
+    # Copy only the runtime development files. The Qt adapter is linked into the launcher.
+    prefix = cache.get('NativeAchievements_DIR')
+    if not prefix or not Path(prefix).is_absolute():
+        raise ValueError('Windows packages require a configured NativeAchievements SDK')
+    for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+                 'cmake/NativeAchievementsTargets-release.cmake', 'lib/NativeAchievements.lib',
+                 'native_achievements.hpp', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+        copy(Path(prefix) / name, sdk / 'achievements' / name)
+
+
 def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     sdk = destination / 'sdk'
+    if target_platform.startswith('windows-'):
+        stage_achievements(cache, sdk)
     probe = target_model(build, 'ps2n-sdk-probe')
     includes = probe['compileGroups'][0]['includes']
     # Keep relative header relationships inside each verified source tree.
@@ -336,6 +349,19 @@ def deploy_build_tools(tools, architecture="x64"):
         (tools / 'ninja.exe').write_bytes(files.read('ninja.exe'))
 
 
+def archive_achievement_sources(archive):
+    pins = json.loads((ROOT / 'deps.lock.json').read_text())['windows_achievements']
+    for name, scope in [('native-achievements', []), ('rcheevos', ['src', 'include', 'LICENSE'])]:
+        source = ROOT / 'out/dependencies' / name
+        if run(['git', 'rev-parse', 'HEAD'], cwd=source).strip() != pins[name]['commit']:
+            raise ValueError('Unexpected achievement source revision: ' + name)
+        if run(['git', 'status', '--porcelain', '--', *scope], cwd=source):
+            raise ValueError('Modified achievement sources: ' + name)
+        for path in run(['git', 'ls-files', '-z', '--', *scope], cwd=source).split('\0'):
+            if path:
+                archive.write(source / path, 'ps2-native/build-dependencies/' + name + '/' + path)
+
+
 def source_archive(destination, build):
     # Tracked project files and locked upstream sources, never out/games/BIOS/user state.
     names = run(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=ROOT).splitlines()
@@ -348,6 +374,8 @@ def source_archive(destination, build):
         for path in sorted(files):
             archive.write(path, 'ps2-native/' + path.relative_to(ROOT).as_posix())
         directories = list((build / '_deps').glob('*-src')) + list((build / 'ps2recomp-tools/_deps').glob('*-src'))
+        if (destination.parent / 'sdk/achievements').is_dir():
+            archive_achievement_sources(archive)
         for directory in directories:
             for path in sorted(directory.rglob('*')):
                 if path.is_file() and '.git' not in path.parts and '__pycache__' not in path.parts:

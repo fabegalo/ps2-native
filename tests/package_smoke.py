@@ -55,7 +55,10 @@ subprocess.run([str(cmake), '--fresh', '-S', str(payload / 'sdk'), '-B', str(bui
                 '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON', *compilers,
                 '-DCMAKE_MAKE_PROGRAM=' + str(ninja), '-DPython3_EXECUTABLE=' + str(python)], env=env, check=True, timeout=600)
 subprocess.run([str(cmake), '--build', str(build), '--parallel', '2', '--target', 'ps2n-sdk-probe'], env=env, check=True, timeout=600)
-subprocess.run([str(build / ('bin/ps2n-sdk-probe' + suffix))], env=env, check=True, timeout=30)
+probe = subprocess.check_output([str(build / ('bin/ps2n-sdk-probe' + suffix))], env=env, timeout=30)
+if windows and b'RetroAchievements offline session linked' not in probe:
+    raise ValueError('Prepared SDK probe did not link RetroAchievements')
+print(probe.decode(errors='replace'))
 env['QT_QPA_PLATFORM'] = 'offscreen'
 env['QT_QUICK_BACKEND'] = 'software'
 subprocess.run([str(payload / ('ps2-native' + suffix)), '--automate', '--data-dir', str(data / 'launcher'),

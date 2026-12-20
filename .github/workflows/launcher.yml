@@ -167,6 +167,36 @@ jobs:
           fi
           cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
 
+      - name: Read locked achievement dependencies
+        if: runner.os == 'Windows' && inputs.package_all
+        id: achievements
+        shell: pwsh
+        run: |
+          $lock = (Get-Content -Raw deps.lock.json | ConvertFrom-Json).windows_achievements
+          foreach ($name in 'native-achievements', 'rcheevos') {
+            $pin = $lock.$name.commit
+            if ($pin -cnotmatch '^[a-f0-9]{40}$') { throw "Invalid commit for $name" }
+            "$name=$pin" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Check out Native Achievements
+        if: runner.os == 'Windows' && inputs.package_all
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: fabegalo/native-achievements
+          ref: ${{ steps.achievements.outputs.native-achievements }}
+          path: out/dependencies/native-achievements
+          persist-credentials: false
+
+      - name: Check out rcheevos
+        if: runner.os == 'Windows' && inputs.package_all
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: RetroAchievements/rcheevos
+          ref: ${{ steps.achievements.outputs.rcheevos }}
+          path: out/dependencies/rcheevos
+          persist-credentials: false
+
       - name: Configure and build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -184,7 +214,19 @@ jobs:
             # The package step runs in a fresh shell. Keep the toolset used by clang-cl.
             if (-not $env:VCToolsInstallDir) { throw "MSVC toolset directory missing after Enter-VsDevShell" }
             "VCToolsInstallDir=$env:VCToolsInstallDir" >> $env:GITHUB_ENV
-            $extra += @("-DPS2N_PARALLEL_GS=ON")
+            # Use the same pinned clang-cl (x64) or native MSVC (ARM64) as the host.
+            $sdk = Join-Path $pwd "out/achievements-sdk"
+            cmake -S out/dependencies/native-achievements -B out/achievements-build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+              "-DCMAKE_PROJECT_NativeAchievements_INCLUDE_BEFORE=$pwd/cmake/WindowsCompiler.cmake" `
+              "-DRCHEEVOS_SOURCE_DIR=$pwd/out/dependencies/rcheevos" "-DCMAKE_INSTALL_PREFIX=$sdk"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build out/achievements-build --parallel 2
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            ctest --test-dir out/achievements-build --no-tests=error --output-on-failure
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --install out/achievements-build
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $extra += @("-DPS2N_PARALLEL_GS=ON", "-DNativeAchievements_DIR=$sdk")
             $targets = @("ps2n-release-checks")
           }
           if ("${{ inputs.package_all }}" -eq "true") {

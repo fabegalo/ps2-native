@@ -26,6 +26,8 @@ Experimental alpha. The original Browser and a small set of games have run on Wi
 2. Open `ps2-native.exe` on Windows, `./ps2-native` on Linux or `ps2-native.app` on macOS. Import your BIOS and choose the matching console profile.
 3. Start the console to try the Browser, or import a disc and choose **Play**. The first preparation can take several minutes and several GiB.
 
+On Windows, open **Settings → RetroAchievements → Account** to enable casual achievements for supported discs. You can play without signing in.
+
 Use only files you have permission to use. Games, console firmware and keys are not included.
 
 <details>
@@ -33,7 +35,7 @@ Use only files you have permission to use. Games, console firmware and keys are 
 
 ## Build and test
 
-[Optional RetroAchievements support on Windows](integrations/retroachievements/README.md) runs in casual mode.
+To include RetroAchievements in a Windows source build, use [Native Achievements](https://github.com/fabegalo/native-achievements). The Windows packaging workflow selects both commits from `deps.lock.json`.
 
 Requirements: **CMake 3.21+**, a **C++20 compiler** and **Ninja** (or a supported native build generator). No mandatory external SDK or AVX instruction-set requirement.
 
