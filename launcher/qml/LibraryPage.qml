@@ -105,6 +105,11 @@ Item {
             GridView {
                 id: grid
                 anchors.fill: parent
+                // Cards sit GameCard.bleed (10 px) inside their cells for the hover lift and glow
+                // ring; the view reaches into the page padding by that much, so covers line up with
+                // the header, the filters and the list rows.
+                anchors.topMargin: -10
+                anchors.leftMargin: -10
                 visible: page.gridView && Launcher.games.count > 0
                 clip: true
                 readonly property int columns: Math.max(2, Math.floor((width + 4) / 184))
