@@ -30,6 +30,13 @@
 
 namespace ps2n_vu {
 
+// Align independent source images and separate their upload runs with a non-VIF word.
+inline void append_image(std::vector<uint8_t>& input, const std::vector<uint8_t>& image) {
+    if (image.empty()) return;
+    if (!input.empty()) input.resize((input.size() + 4 + 15) / 16 * 16, 0xFF);
+    input.insert(input.end(), image.begin(), image.end());
+}
+
 struct Image {
     std::vector<uint8_t> code = std::vector<uint8_t>(0x4000, 0); // micro memory bytes
     std::vector<uint8_t> present = std::vector<uint8_t>(0x4000 / 8, 0); // per pair: uploaded by the run

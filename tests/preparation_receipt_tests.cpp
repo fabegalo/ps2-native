@@ -117,6 +117,23 @@ int main(int argc, char** argv) {
         firmware.unpacked = UnpackedEeImage{0x200000, {8, 0, 0xe0, 3, 0, 0, 0, 0}};
         Game browser = game;
         browser.rom0_sha256 = firmware.bios.sha256;
+        browser.rom0 = "fixture";
+        // A VIF NOP, then MPG of 16 NOP pairs, with E on the penultimate pair.
+        std::vector<uint8_t> payload;
+        auto word = [&](uint32_t bits) {
+            for (int i = 0; i < 4; ++i) payload.push_back(static_cast<uint8_t>(bits >> (8 * i)));
+        };
+        word(0); word(0x4A100000u);
+        for (int i = 0; i < 16; ++i) {
+            word(0x8000033Cu);
+            word(i == 14 ? 0x400002FFu : 0x000002FFu);
+        }
+        const auto vu = owned / "vu/programs_0.cpp";
+        generate_vu_programs(browser, payload);
+        require(fs::exists(vu), "Packed loader hid VU uploads from its expanded payload");
+        generate_vu_programs(browser, {});
+        require(!fs::exists(vu), "Previous payload left stale VU programs");
+
         require(!exec_module(browser, firmware), "Missing executable receipt invented a module");
         ps2native::create_directories(owned / "exec");
         const auto identity = sha256_hex(firmware.unpacked->bytes);

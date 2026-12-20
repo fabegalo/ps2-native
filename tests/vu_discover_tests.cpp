@@ -45,6 +45,16 @@ void expect(bool ok, const char* what) {
 
 int main() {
     {
+        // The packed loader has no uploads. Its expanded EE payload supplies the VU program.
+        std::vector<uint8_t> loader(13, 0xFF), payload;
+        ps2n_vu::append_image(loader, {});
+        expect(loader.size() == 13 && ps2n_vu::discover(loader).images == 0, "no payload, no program");
+        upload(payload, 0, program(16, 1));
+        ps2n_vu::append_image(loader, payload);
+        const auto found = ps2n_vu::discover(loader);
+        expect(found.images == 1 && found.programs.size() == 1, "aligned payload supplies one program");
+    }
+    {
         // Two programs uploaded to address 0, one after the other in the file: two images, not one overwritten.
         std::vector<uint8_t> bytes;
         upload(bytes, 0, program(16, 1));
@@ -74,8 +84,9 @@ int main() {
         upload(joined, 0, program(16, 3));
         upload(joined, 0x400, program(16, 4));
         upload(separated, 0, program(16, 3));
-        for (int i = 0; i < 4; ++i) put(separated, 0xFFFFFFFFu);
-        upload(separated, 0x400, program(16, 4));
+        std::vector<uint8_t> next;
+        upload(next, 0x400, program(16, 4));
+        ps2n_vu::append_image(separated, next);
         expect(ps2n_vu::discover(joined).images == 1, "uploads to distinct addresses in one run form one image");
         expect(ps2n_vu::discover(separated).images == 2, "a non-VIF word ends the upload run");
     }

@@ -853,7 +853,7 @@ std::vector<ExecModule> xff_modules(const Game& game) {
 // game executable and its xff2 modules (ps2n_vu_discover.h), so the first run already has it. Preparation reads
 // only the original files; what a session ran without a translation (vu/programs.txt) is a diagnostic, never an
 // input. A program matches by content at run time, so one that never runs only costs code size.
-void generate_vu_programs(const Game& game) {
+void generate_vu_programs(const Game& game, const std::vector<uint8_t>& unpacked) {
     const auto directory = game.dir / "vu";
     // The content's own executable; for the Browser also every disc prepared for its session, so a game started
     // from the Browser runs the same compiled programs as when launched directly.
@@ -869,17 +869,12 @@ void generate_vu_programs(const Game& game) {
     std::vector<ps2n_vu::Program> programs;
     std::map<std::pair<uint32_t, std::vector<uint32_t>>, size_t> index;
     for (const auto& elf_path : sources) {
-        // The executable, then the xff2 modules beside it (their uploads are data the game links itself), each
-        // starting 16-byte aligned after a word no VIF code uses, so no upload runs from one file into the next.
         std::vector<uint8_t> elf;
-        std::vector<fs::path> files;
-        if (fs::is_regular_file(elf_path)) files.push_back(elf_path);
-        for (const auto& module : xff_files(elf_path.parent_path())) files.push_back(module);
-        for (const auto& path : files) {
-            if (!elf.empty()) elf.resize((elf.size() + 4 + 15) / 16 * 16, 0xFF);
-            const auto bytes = read_file(path);
-            elf.insert(elf.end(), bytes.begin(), bytes.end());
-        }
+        if (fs::is_regular_file(elf_path)) elf = read_file(elf_path);
+        // Packed OSDSYS keeps VU uploads in the payload extracted from ROM0. Never mix it into a disc.
+        if (elf_path == sources.front()) ps2n_vu::append_image(elf, unpacked);
+        for (const auto& module : xff_files(elf_path.parent_path()))
+            ps2n_vu::append_image(elf, read_file(module));
         auto discovery = ps2n_vu::discover(elf);
         if (discovery.images)
             std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images ("
@@ -963,11 +958,13 @@ bool restore_runtime_stubs(const Game& game);
 
 void ensure_prepared(Game& game, bool configure = false) {
     configure = attach_console_firmware(game) || configure;
+    std::vector<uint8_t> unpacked;
     if (game.browser()) {
-        const auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
+        auto firmware = load_browser_firmware_files(from_utf8(game.rom0), game.console_profile,
             from_utf8(game.nvm), {game.rom0_sha256}, {game.nvm_sha256});
         if (sha256_file(game.dir / "cd" / from_utf8(game.elf)) != sha256_hex(firmware.program.bytes))
             throw std::runtime_error("Prepared OSDSYS differs from the selected ROM0");
+        if (firmware.unpacked) unpacked = std::move(firmware.unpacked->bytes);
     }
     const auto prepare_modules = [&] {
         if (game.browser()) {
@@ -1026,7 +1023,7 @@ void ensure_prepared(Game& game, bool configure = false) {
     run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");
     if (!generation_current(game)) recompile(game);
-    generate_vu_programs(game);
+    generate_vu_programs(game, unpacked);
     build(game, configure);
 }
 
