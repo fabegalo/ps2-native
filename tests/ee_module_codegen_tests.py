@@ -355,6 +355,23 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
         bad = records.copy()
         bad[field] = value
         assert not any(name.endswith('_0x2000e0.cpp') for name in table(bad)), 'Unproven callback records'
+    # A descriptor can also be proven by a direct indexed call. The array address
+    # itself is never materialized, only the descriptor and an aligned stride.
+    dispatch = records.copy()
+    dispatch[:21] = [0x24090010, 0x3c080020, 0x00a95018, 0x250b0140,
+                     0x8d6c0004, 0x0200302d, 0x0240382d, 0x018a2021,
+                     0x8c820008, 0x0040f809, 0, 0x03e00008, 0] + [0x74000000] * 8
+    cases = table(dispatch)
+    assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
+               for pc in (0x200080, 0x2000a0, 0x2000c0, 0x2000e0)), 'Descriptor call not translated'
+    for field, value in ((0, 0x2409000f), (1, 0), (2, 0x00a90018), (3, 0x250b0144),
+                         (4, 0x8d6c0008), (5, 0x240a0004), (6, 0x240c0004),
+                         (7, 0x018a2023), (8, 0x8c82000c), (8, 0x8c820010),
+                         (8, 0x8c820009), (9, 0x0060f809), (81, 0x200161),
+                         (82, 1), (82, 0xffffffff), (89, 0x200081), (90, 0x200084)):
+        bad = dispatch.copy()
+        bad[field] = value
+        assert not any(name.endswith('_0x2000e0.cpp') for name in table(bad)), f'Unproven dispatch {field}'
     # Passing the address in a call delay slot is also address-taken evidence.
     delayed = callbacks.copy()
     delayed[:6] = [0x3c080020, 0x0c080010, 0x25040080, 0x03e00008, 0, 0]

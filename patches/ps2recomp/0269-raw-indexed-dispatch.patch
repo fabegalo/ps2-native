@@ -1,0 +1,111 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -3000,16 +3000,70 @@
+                 if (IsControlTransfer(raw) || WritesGpr(raw, GPR_A0) || WritesGpr(raw, index)) return;
+             }
+         };
++        // Some programs load the array only through the descriptor. Prove that use
++        // locally: MULT writes index * stride to rd on the EE, then LW through
++        // array + offset supplies the actual JALR target. Never add the array to
++        // the general reference set or share this evidence with other headers.
++        struct Dispatch { uint32_t header, layout, column; };
++        std::vector<Dispatch> dispatches;
++        const auto indexedDispatch = [&](uint32_t pc, uint32_t callee) {
++            enum Kind { Unknown, Upper, Header, Stride, Offset, Array, Record, Method };
++            struct Value { Kind kind; uint32_t address, layout, column; };
++            std::array<Value, 32> regs{};
++            const auto span = std::min(pc - base, 12u * 4u);
++            for (auto at = pc - span; at < pc; at += 4u) {
++                const auto raw = readWord(at);
++                if (!traversed[(at - base) / 4u]) { regs = {}; continue; }
++                if (!raw) continue;
++                const auto rs = RS(raw), rt = RT(raw);
++                auto left = regs[rs], right = regs[rt];
++                auto dest = rt;
++                Value value{};
++                uint32_t target = 0, reg = 0;
++                if (OPCODE(raw) == OPCODE_LUI && !rs) {
++                    value = {Upper, IMMEDIATE(raw) << 16u, 0, 0};
++                } else if (left.kind == Upper && TryCompleteCodeAddress(raw, left.address, 1u << rs, target, reg)) {
++                    value = {Header, target, 0, 0};
++                } else if (OPCODE(raw) == OPCODE_ADDIU && !rs && SIMMEDIATE(raw) >= 8 && !(raw & 3u)) {
++                    value = {Stride, 0, IMMEDIATE(raw), 0};
++                } else if (OPCODE(raw) == OPCODE_SPECIAL && !SA(raw) && FUNCTION(raw) == SPECIAL_MULT) {
++                    dest = RD(raw);
++                    if (right.kind == Stride) std::swap(left, right);
++                    if (rs && rt && left.kind == Stride && right.kind == Unknown)
++                        value = {Offset, 0, left.layout, 0};
++                } else if (OPCODE(raw) == OPCODE_SPECIAL && !SA(raw) &&
++                           (FUNCTION(raw) == SPECIAL_ADDU || FUNCTION(raw) == SPECIAL_DADDU)) {
++                    dest = RD(raw);
++                    if (right.kind == Array) std::swap(left, right);
++                    if (left.kind == Array && right.kind == Offset)
++                        value = {Record, left.address, left.layout | right.layout, 0};
++                } else if (OPCODE(raw) == OPCODE_LW && SIMMEDIATE(raw) >= 0 && !(raw & 3u)) {
++                    if (left.kind == Header)
++                        value = {Array, left.address, IMMEDIATE(raw) << 16u, 0};
++                    if (left.kind == Record && IMMEDIATE(raw) < (left.layout & 0xffffu))
++                        value = {Method, left.address, left.layout, IMMEDIATE(raw)};
++                } else {
++                    // No evidence survives an unknown write or a control transfer.
++                    regs = {};
++                    continue;
++                }
++                if (dest) regs[dest] = value;
++            }
++            const auto value = regs[callee];
++            if (value.kind == Method) dispatches.push_back({value.address, value.layout, value.column});
++        };
+         const auto discoverRecords = [&](const auto& references, auto& discovered) {
+-            for (const auto layout : recordLayouts) for (const auto header : references) {
+-                if (!valid(header) || m_rawReachable[(header - base) / 4u]) continue;
++            const auto inspect = [&](uint32_t layout, uint32_t header, uint32_t columnUsed) {
++                const bool direct = columnUsed != UINT32_MAX;
++                if (!valid(header) || m_rawReachable[(header - base) / 4u]) return;
+                 const uint32_t field = header + (layout >> 16u), stride = layout & 0xffffu;
+-                if (!valid(field) || !valid(field + 4u) || m_rawReachable[(field - base) / 4u] ||
+-                    m_rawReachable[(field - base) / 4u + 1u]) continue;
++                if (field < header || field > UINT32_MAX - 4u || !valid(field) || !valid(field + 4u) || m_rawReachable[(field - base) / 4u] ||
++                    m_rawReachable[(field - base) / 4u + 1u]) return;
+                 const uint32_t array = readWord(field), count = readWord(field + 4u);
+-                // Both ends of the pointer must be materialized independently in reachable code.
+-                if (!references.contains(array) || !valid(array) || count < 2u ||
+-                    uint64_t(array) + uint64_t(count) * stride > base + bytes.size()) continue;
++                // A visitor still requires independent references to both addresses.
++                const uint64_t end = uint64_t(array) + uint64_t(count) * stride;
++                if ((!direct && !references.contains(array)) || !valid(array) || count < 2u ||
++                    end > uint64_t(base) + bytes.size() || (direct && array < field + 8ull && header < end)) return;
+                 std::unordered_set<uint32_t> callbacks;
+                 unsigned completeColumns = 0;
+                 for (uint32_t column = 0; column < stride; column += 4u) {
+@@ -3028,6 +3082,7 @@
+                             !LooksLikeCallableEntry(m_sections, target, true, true)) { validColumn = false; break; }
+                         ++populated;
+                     }
++                    if (column == columnUsed && (!validColumn || populated != count)) return;
+                     if (!validColumn || !populated) continue;
+                     if (populated == count) ++completeColumns;
+                     for (uint32_t row = 0; row < count; ++row)
+@@ -3036,7 +3091,11 @@
+                 // At least two full method columns anchor any optional (nullable) callbacks.
+                 if (completeColumns >= 2 && callbacks.size() >= 3)
+                     discovered.insert(callbacks.begin(), callbacks.end());
+-            }
++            };
++            for (const auto layout : recordLayouts)
++                for (const auto header : references) inspect(layout, header, UINT32_MAX);
++            for (const auto &call : dispatches)
++                if (references.contains(call.header)) inspect(call.layout, call.header, call.column);
+         };
+         const auto enqueueWordTable = [&](uint32_t pc) {
+             matchWordTable(pc, false);
+@@ -3089,6 +3148,8 @@
+                     else
+                     {
+                         if (inst.opcode == OPCODE_JAL) indexedCall(pc);
++                        if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JALR &&
++                            inst.rd == GPR_RA && !inst.rt && !SA(inst.raw)) indexedDispatch(pc, inst.rs);
+                         if (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JR && inst.rs != 31)
+                             enqueueWordTable(pc);
+                         if (inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL)

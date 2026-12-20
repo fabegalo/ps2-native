@@ -3840,6 +3840,17 @@
           "ps2xRecomp/src/lib/elf_parser.cpp": "5c5d29911385464f016533e975debc98fda48c20e7ebb5ba8e39b24aba394722"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0269-raw-indexed-dispatch.patch",
+        "sha256": "4e29c1cfff9174c93973c6c06d6b5cd0d0fee617eaac47c930356426a755adf2",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "5c5d29911385464f016533e975debc98fda48c20e7ebb5ba8e39b24aba394722"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "b15ef64b0faaa544dccaa9ce70d630c3a566255ea5619ebd0fd5349ba6a6806c"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
