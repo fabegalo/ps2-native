@@ -178,15 +178,19 @@ function(ps2n_add_vu_programs target content_directory)
     target_sources(${target} PRIVATE "${_source}")
 endfunction()
 
+function(ps2n_attach_achievements target source)
+    if(TARGET Native::NativeAchievements)
+        native_achievements_attach("${target}" "${source}")
+        set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS PS2N_ACHIEVEMENTS)
+    endif()
+endfunction()
+
 function(ps2n_add_game id generated)
     file(GLOB _sources CONFIGURE_DEPENDS "${generated}/*.cpp")
     # The generated EE sources enter through their unity groups (ps2x_group_ee_aot_sources below).
     add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_vu_bench.cpp")
-    if(TARGET Native::NativeAchievements)
-        native_achievements_attach(ps2n-game-${id} "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp")
-    endif()
     target_include_directories(ps2n-game-${id} PRIVATE "${generated}")
     # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
     target_precompile_headers(ps2n-game-${id} PRIVATE <stdexcept> [["ps2_runtime_macros.h"]] [["ps2_runtime.h"]]
@@ -231,6 +235,8 @@ function(ps2n_add_game id generated)
     # The host reads the runtime's SIF RPC history (an SDK-internal header) for its opt-in trace.
     set_source_files_properties("${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
         INCLUDE_DIRECTORIES "${_ps2recomp}/ps2xRuntime/src/lib;${PROJECT_SOURCE_DIR}/include")
+    # Attach after assigning the host include directories or the SDK header is lost.
+    ps2n_attach_achievements(ps2n-game-${id} "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp")
     if(MSVC)
         target_compile_options(ps2n-game-${id} PRIVATE /FS /bigobj)
         # Same workaround as ps2EntryRunner: WinAPI and raylib both define CloseWindow.

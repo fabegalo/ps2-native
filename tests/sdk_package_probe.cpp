@@ -6,12 +6,13 @@
 // The same content-free EE table used by the SDK regression executables.
 #include "../external/ps2recomp/ps2xTest/src/test_function_table.cpp"
 
-#ifdef PS2N_PROBE_ACHIEVEMENTS
-#include <native_achievements.hpp>
+#ifdef PS2N_ACHIEVEMENTS
+#include "ps2native/achievements.hpp"
+static_assert(static_cast<unsigned>(ps2native::achievement_console) == 21);
 #endif
 
 int main() {
-#ifdef PS2N_PROBE_ACHIEVEMENTS
+#ifdef PS2N_ACHIEVEMENTS
     // Exercise the same session boundary as a newly prepared game, without login or media.
     native_ra::Session session;
     session.frame({});

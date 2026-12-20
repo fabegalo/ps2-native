@@ -5,8 +5,8 @@
 // The working directory is the extracted disc (cdrom0:); <cd-image> holds the
 // 2048-byte user sectors for raw LBN reads.
 #include "ps2_runtime.h"
-#if __has_include(<native_achievements.hpp>)
-#include <native_achievements.hpp>
+#ifdef PS2N_ACHIEVEMENTS
+#include "ps2native/achievements.hpp"
 #include <functional>
 void ps2SetHostFieldObserver(std::function<void()>);
 #endif
@@ -722,7 +722,7 @@ int run_game(int argc, char** argv) {
                 std::fprintf(stderr, "[pad-test] input ended; host pad restored\n");
             });
         }
-#if __has_include(<native_achievements.hpp>)
+#ifdef PS2N_ACHIEVEMENTS
         native_ra::Session achievements;
         struct ClearFieldObserver {
             ~ClearFieldObserver() { ps2SetHostFieldObserver({}); }
@@ -731,7 +731,7 @@ int run_game(int argc, char** argv) {
             ps2SetHostFieldObserver({});
             achievements.stop();
             if (image.empty() || prepareExec || std::getenv("PS2N_PREPARE_EXEC")) return;
-            achievements.start(native_ra::Console::PS2, ps2native::path_utf8(image).c_str());
+            achievements.start(ps2native::achievement_console, ps2native::path_utf8(image).c_str());
             ps2SetHostFieldObserver([&] {
                 achievements.frame({runtime.memory().getRDRAM(), PS2_RAM_SIZE,
                                     ps2GetScratchpadHostPtr(), PS2_SCRATCHPAD_SIZE});
@@ -753,7 +753,7 @@ int run_game(int argc, char** argv) {
             ps2_stubs::mcFlushStorage();
             ps2SetEeMissingCodeHook({});
             const auto mediaPaths = PS2Runtime::getIoPaths();
-#if __has_include(<native_achievements.hpp>)
+#ifdef PS2N_ACHIEVEMENTS
             selectDisc({});
 #endif
             runtime.resetConsole();
@@ -767,7 +767,7 @@ int run_game(int argc, char** argv) {
         } catch (const GuestExecutableRequest& request) {
             if (console && request.syscall == 6) {
                 console->loadExecutable(runtime, request);
-#if __has_include(<native_achievements.hpp>)
+#ifdef PS2N_ACHIEVEMENTS
                 selectDisc(console->activeContent().empty() ? std::filesystem::path{} : PS2Runtime::getIoPaths().cdImage);
 #endif
                 if (console->activeContent().empty()) ps2SetEeMissingCodeHook({});

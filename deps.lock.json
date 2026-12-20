@@ -4059,7 +4059,7 @@
   "windows_achievements": {
     "native-achievements": {
       "repository": "fabegalo/native-achievements",
-      "commit": "87c18d346c17f536ff9e6bc3bf70f8bc89333c6b"
+      "commit": "763629eaa593b8c5160abe68c8002cc2ad17c0ee"
     },
     "rcheevos": {
       "repository": "RetroAchievements/rcheevos",

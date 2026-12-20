@@ -26,6 +26,7 @@ qt_add_executable(ps2-native WIN32 MACOSX_BUNDLE
     src/qt_support.hpp src/translation.hpp)
 if(TARGET Native::NativeAchievements)
     native_achievements_attach(ps2-native src/main.cpp)
+    set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS2N_ACHIEVEMENTS)
 endif()
 set_target_properties(ps2-native PROPERTIES
     AUTOMOC ON
