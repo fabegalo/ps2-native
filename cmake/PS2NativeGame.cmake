@@ -184,6 +184,9 @@ function(ps2n_add_game id generated)
     add_executable(ps2n-game-${id} EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_hw_watch.cpp"
         "${PROJECT_SOURCE_DIR}/tools/ps2n_vu_bench.cpp")
+    if(TARGET Native::NativeAchievements)
+        native_achievements_attach(ps2n-game-${id} "${PROJECT_SOURCE_DIR}/tools/ps2n_game_main.cpp")
+    endif()
     target_include_directories(ps2n-game-${id} PRIVATE "${generated}")
     # Every generated EE source starts with these includes; parsing them took ~4 s of each ~5 s unit.
     target_precompile_headers(ps2n-game-${id} PRIVATE <stdexcept> [["ps2_runtime_macros.h"]] [["ps2_runtime.h"]]

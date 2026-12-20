@@ -72,6 +72,11 @@ target_compile_definitions(ps2n PRIVATE
     PS2N_ANALYZER_EXE="${PS2N_ANALYZER_EXE}"
     PS2N_EXE_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")
 
+# Optional host-only SDK. Ordinary builds remain offline.
+if(WIN32 AND NativeAchievements_DIR)
+    find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)
+endif()
+
 # Each prepared game becomes the target ps2n-game-<id>.
 include(cmake/PreparedContent.cmake)
 

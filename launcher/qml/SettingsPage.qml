@@ -48,6 +48,22 @@ Flickable {
                 }
             }
         }
+        Card {
+            Layout.fillWidth: true
+            visible: typeof AchievementAccount !== "undefined"
+            SettingRow {
+                anchors.fill: parent
+                title: "RetroAchievements"
+                description: qsTr("Optional casual achievements for supported discs. Sign out to disable.")
+                iconName: "settings"
+                AppButton {
+                    text: qsTr("Account")
+                    compact: true
+                    enabled: typeof AchievementAccount !== "undefined" && AchievementAccount.enabled
+                    onClicked: AchievementAccount.trigger()
+                }
+            }
+        }
         // Library
         Card {
             Layout.fillWidth: true

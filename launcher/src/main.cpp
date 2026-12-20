@@ -11,6 +11,9 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
+#if __has_include(<native_achievements_qt.hpp>)
+#include <native_achievements_qt.hpp>
+#endif
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStandardPaths>
@@ -71,6 +74,9 @@ int main(int argc, char* argv[]) {
     qmlRegisterUncreatableType<ps2launcher::EntryFilterModel>("PS2Native.Backend", 1, 0, "EntryFilterModel", QStringLiteral("backend"));
 
     QQmlApplicationEngine engine;
+#if __has_include(<native_achievements_qt.hpp>)
+    native_ra::install(engine, native_ra::Console::PS2);
+#endif
     ps2launcher::Translation translation;
     QString appliedLanguage;
     const auto translate = [&] {

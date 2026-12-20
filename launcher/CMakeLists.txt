@@ -24,6 +24,9 @@ qt_add_executable(ps2-native WIN32 MACOSX_BUNDLE
     src/icon_provider.cpp src/icon_provider.hpp
     src/automation.cpp src/automation.hpp
     src/qt_support.hpp src/translation.hpp)
+if(TARGET Native::NativeAchievements)
+    native_achievements_attach(ps2-native src/main.cpp)
+endif()
 set_target_properties(ps2-native PROPERTIES
     AUTOMOC ON
     # Same directory as ps2n, which Play runs.

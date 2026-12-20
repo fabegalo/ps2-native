@@ -1,0 +1,32 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -13,11 +13,20 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
++#include <functional>
+ #include "runtime/ps2_savestate.h"
+ #include <limits>
+ #include <stdexcept>
+ 
+ namespace ps2_stubs { void resetSifState(); }
++
++// Installed by the single console host outside runtime.run(). Independent
++// of rendering, including fields with no presentation.
++static std::function<void()> s_hostField;
++void ps2SetHostFieldObserver(std::function<void()> observer)
++{
++    s_hostField = std::move(observer);
++}
+ 
+ namespace { thread_local uint32_t g_lastDispatchedPc = 0u; thread_local uint32_t g_recent[16][2] = {}; thread_local uint32_t g_recentAt = 0u; }
+ 
+@@ -2401,6 +2410,7 @@
+         m_vsyncFlagAddress = 0u;
+         m_vsyncTickAddress = 0u;
+         completeVSync(m_vsyncTick);
++        if (s_hostField) s_hostField();
+         if (m_gsVSyncCallback != 0u && m_runtime.hasFunction(m_gsVSyncCallback))
+         {
+             GuestInvocation invocation{};

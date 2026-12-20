@@ -33,6 +33,8 @@ Use only files you have permission to use. Games, console firmware and keys are 
 
 ## Build and test
 
+[Optional RetroAchievements support on Windows](integrations/retroachievements/README.md) runs in casual mode.
+
 Requirements: **CMake 3.21+**, a **C++20 compiler** and **Ninja** (or a supported native build generator). No mandatory external SDK or AVX instruction-set requirement.
 
 ```sh

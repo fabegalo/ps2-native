@@ -3851,6 +3851,17 @@
           "ps2xRecomp/src/lib/elf_parser.cpp": "b15ef64b0faaa544dccaa9ce70d630c3a566255ea5619ebd0fd5349ba6a6806c"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0270-host-field-observer.patch",
+        "sha256": "86af8e2c3d56f9640aa50ccb2de715b0e88daf3d5b87e50439f4bba495c103e4",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "94ce3dd1eb23c8ea954194b7ad352a6fb80a652e20c5d6de0242791e61ed2509"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "67be9b829c939d3e3f2f0c2577098259e3a3dc09e9bc3c01a9c24828397659cd"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
