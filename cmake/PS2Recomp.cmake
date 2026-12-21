@@ -94,40 +94,27 @@ set(PS2N_PS2RECOMP_DIR "${_ps2recomp}")
 
 # ARM64 hosts: PS2Recomp's SSE code goes through sse2neon, pinned in deps.lock.json host_libraries.
 set(_ps2n_sse2neon "${PROJECT_SOURCE_DIR}/external/sse2neon")
-set(_ps2n_cpu "${CMAKE_SYSTEM_PROCESSOR}")
-if(MSVC)
-    set(_ps2n_cpu "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
-endif()
-if(_ps2n_cpu MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     if(NOT EXISTS "${_ps2n_sse2neon}/sse2neon.h")
         message(FATAL_ERROR "sse2neon missing; run scripts/fetch-pcsx2-components.py --group host_libraries")
     endif()
     include_directories(SYSTEM "${_ps2n_sse2neon}")
     add_compile_definitions(USE_SSE2NEON)
-    if(MSVC)
-        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/Zc:preprocessor>)  # sse2neon rejects the traditional preprocessor
+else()
+    add_compile_options(-msse4.1)  # PS2Recomp's 128-bit code uses SSE4.1 intrinsics
+endif()
+# Clang keeps the arithmetic the guest threads run: no FMA fusion of a*b+c, and no float operation folded at compile
+# time in the default rounding mode, since the EE, VU and GS threads run with the PS2's MXCSR (toward zero, DAZ).
+# Clang folds SSE intrinsics as ordinary arithmetic, and VF0 broadcasts make x - 0 and x * 1 look redundant; without
+# -frounding-math it gave results the hardware does not, since they must still flush subnormal operands (sdk-vu-aot).
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:-frounding-math>)
+# The pinned toolchain of this tree, for the ExternalProjects (Compiler.cmake).
+set(PS2N_TOOLCHAIN_ARGS -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+foreach(_tool CMAKE_AR CMAKE_RANLIB CMAKE_RC_COMPILER CMAKE_MT CMAKE_LINKER_TYPE)
+    if(${_tool})
+        list(APPEND PS2N_TOOLCHAIN_ARGS -D${_tool}=${${_tool}})
     endif()
-elseif(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # PS2Recomp's 128-bit code uses SSE4.1 intrinsics; MSVC x64 accepts them without a flag, Clang and GCC
-    # (clang-cl included) need the target feature.
-    add_compile_options(-msse4.1)
-endif()
-# clang-cl keeps the arithmetic the guest threads run: no FMA fusion of a*b+c (MSVC does not fuse), and no float
-# operation folded at compile time in the default rounding mode, since the EE, VU and GS threads run with the PS2's
-# MXCSR (toward zero, DAZ). Clang folds SSE intrinsics as ordinary arithmetic; without -frounding-math it gave
-# results the hardware does not (sdk-vu-aot).
-if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:/clang:-frounding-math>)
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    # GCC can still fold x * 1 with dynamic rounding alone. Preserve the
-    # operation so the guest FP mode also flushes subnormal VF operands.
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:CXX>:-frounding-math>
-        $<$<COMPILE_LANGUAGE:CXX>:-fsignaling-nans>)
-elseif(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    # VF0 broadcasts make x - 0 and x * 1 look redundant. They must still
-    # execute under the VU's FP environment to flush subnormal operands.
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off> $<$<COMPILE_LANGUAGE:C,CXX>:-frounding-math>)
-endif()
+endforeach()
 
 # Recompiler and analyzer: the upstream top-level build, tools only.
 set(PS2N_PS2RECOMP_TOOLS_DIR "${CMAKE_BINARY_DIR}/ps2recomp-tools")
@@ -135,7 +122,7 @@ ExternalProject_Add(ps2recomp_tools
     SOURCE_DIR "${_ps2recomp}"
     BINARY_DIR "${PS2N_PS2RECOMP_TOOLS_DIR}"
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF
-        -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+        ${PS2N_TOOLCHAIN_ARGS}
         "-DFETCHCONTENT_SOURCE_DIR_SSE2NEON=${_ps2n_sse2neon}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build "${PS2N_PS2RECOMP_TOOLS_DIR}" --config Release --target ps2_recomp ps2_analyzer
     INSTALL_COMMAND ""

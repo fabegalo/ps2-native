@@ -22,22 +22,30 @@ for name in ['INCLUDE', 'LIB', 'LIBPATH', 'VCINSTALLDIR', 'VSINSTALLDIR', 'QTDIR
     env.pop(name, None)
 if windows:
     env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
-    env['VSLANG'] = '1033'
 env['PS2N_DATA_DIR'] = str(data)
 sdk_metadata = json.loads((payload / 'sdk/ps2n-sdk.json').read_text(encoding='utf-8'))
 compilers = []
-if windows and sdk_metadata.get('compiler_id') == 'Clang':
-    # A clang-cl SDK needs its pinned LLVM: install it the way the launcher does, then check like the launcher.
+if sdk_metadata.get('compiler_id') == 'Clang':
+    # The SDK's pinned LLVM: install it the way the launcher (Windows) or ps2n (Linux) does.
     toolchains = data / 'toolchains'
-    shell = Path(env['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-                    str(payload / 'sdk/scripts/setup-windows.ps1'), '-SdkRoot', str(payload / 'sdk'), '-Architecture', 'x64',
-                    '-ToolchainRoot', str(toolchains), '-CacheDirectory', str(data / 'cache/setup'), '-Install'],
-                   env=env, check=True, timeout=3600)
-    bin = toolchains / ('llvm-' + sdk_metadata['llvm']['version'] + '-x64/bin')
-    compilers = ['-DCMAKE_C_COMPILER=' + str(bin / 'clang-cl.exe'), '-DCMAKE_CXX_COMPILER=' + str(bin / 'clang-cl.exe'),
-                 '-DCMAKE_LINKER=' + str(bin / 'lld-link.exe'), '-DCMAKE_AR=' + str(bin / 'llvm-lib.exe'),
-                 '-DCMAKE_MT=' + str(bin / 'llvm-mt.exe')]
+    architecture = metadata['platform'].split('-')[1]
+    if windows:
+        shell = Path(env['SYSTEMROOT']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                        str(payload / 'sdk/scripts/setup-windows.ps1'), '-SdkRoot', str(payload / 'sdk'), '-Architecture', architecture,
+                        '-ToolchainRoot', str(toolchains), '-CacheDirectory', str(data / 'cache/setup'), '-Install'],
+                       env=env, check=True, timeout=3600)
+        tools = {'CMAKE_C_COMPILER': 'clang', 'CMAKE_CXX_COMPILER': 'clang++', 'CMAKE_AR': 'llvm-ar',
+                 'CMAKE_RC_COMPILER': 'llvm-rc', 'CMAKE_MT': 'llvm-mt'}
+    else:
+        subprocess.run([shutil.which('cmake'), '-DSDK_JSON=' + str(payload / 'sdk/ps2n-sdk.json'), '-DARCH=' + architecture,
+                        '-DTOOLCHAIN_ROOT=' + str(toolchains), '-P', str(payload / 'sdk/cmake/InstallLLVM.cmake')],
+                       env=env, check=True, timeout=3600)
+        tools = {'CMAKE_C_COMPILER': 'clang', 'CMAKE_CXX_COMPILER': 'clang++', 'CMAKE_AR': 'llvm-ar',
+                 'CMAKE_RANLIB': 'llvm-ranlib'}
+    bin = toolchains / ('llvm-' + sdk_metadata['llvm']['version'] + '-' + architecture) / 'bin'
+    compilers = ['-D' + variable + '=' + str(bin / (tool + suffix)) for variable, tool in tools.items()]
+    compilers.append('-DCMAKE_LINKER_TYPE=LLD')
 subprocess.run([str(payload / ('ps2n' + suffix)), '--check-setup'], env=env, check=True, timeout=120)
 if windows:
     cmd = Path(env['SYSTEMROOT']) / 'System32/cmd.exe'

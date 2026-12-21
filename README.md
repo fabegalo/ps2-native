@@ -37,7 +37,7 @@ Use only files you have permission to use. Games, console firmware and keys are 
 
 To include RetroAchievements in a Windows source build, use [Native Achievements](https://github.com/fabegalo/native-achievements). The Windows packaging workflow selects both commits from `deps.lock.json`.
 
-Requirements: **CMake 3.21+**, a **C++20 compiler** and **Ninja** (or a supported native build generator). No mandatory external SDK or AVX instruction-set requirement.
+Requirements: **CMake 3.29+**, **Ninja** and, on Windows, **Visual Studio Build Tools** (MSVC STL, CRT and Windows SDK; the compiler is the pinned LLVM described below). No AVX instruction-set requirement.
 
 ```sh
 git submodule update --init external/ps2recomp
@@ -47,7 +47,7 @@ cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
 
-On Windows x64, a new Ninja tree compiles with clang-cl from the pinned official LLVM, which configure installs once (verified by SHA-256) into `out/dependencies/toolchains`; run it from the MSVC developer environment, which still provides the STL, CRT and Windows SDK. Add `-DPS2N_COMPILER=msvc` to use MSVC instead; an existing tree keeps its compiler. The Visual Studio CMake generator is also supported (MSVC, or `-T ClangCL`); pass `--config Release` when building and testing a multi-configuration build.
+ps2-native has one compiler, the same as x360-native: on Windows (x64/ARM64) and Linux (x64/ARM64) the pinned official LLVM 23.1.7 `clang`/`clang++` with `lld`, which configure installs once (verified by SHA-256) into `out/dependencies/toolchains`; on macOS, Xcode's Apple clang. On Windows, run CMake from the Visual Studio developer environment, which provides the MSVC STL, CRT and Windows SDK the compiler targets. MSVC `cl`, clang-cl, GCC and the Visual Studio generators are not supported; a tree configured with them must be configured anew.
 
 For the desktop launcher, provide Qt 6.4+ through `CMAKE_PREFIX_PATH`, configure with `-DPS2N_LAUNCHER=ON`, and build `ps2-native`. Qt runtime libraries and plugins must be available to the executable. Import a BIOS, choose its profile under **BIOS → Console & NVM**, then select **Enter PS2 Browser** or a disc's **Play** action. With no NVM attached, supported profiles use persistent virtual NVM; an attached missing or invalid dump is refused. The launcher and CLI share console storage; `--data-dir` selects the launcher's library, settings and cover cache.
 

@@ -40,11 +40,7 @@ target_compile_definitions(ps2-native PRIVATE PS2N_VERSION="${PS2N_VERSION_LABEL
 target_include_directories(ps2-native PRIVATE src)
 target_link_libraries(ps2-native PRIVATE ps2n_content
     Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
-if(MSVC)
-    target_compile_options(ps2-native PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
-else()
-    target_compile_options(ps2-native PRIVATE -Wall -Wextra)
-endif()
+target_compile_options(ps2-native PRIVATE -Wall -Wextra)
 
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(ps2-native

@@ -1,6 +1,6 @@
-# Installs the pinned official LLVM subset that compiles prepared games (clang-cl, lld-link, llvm-lib, llvm-mt and
-# Clang's own headers) into <ToolchainRoot>\llvm-<Version>-x64, shared by every game. Only preparation uses it: a
-# prepared game runs on the MSVC runtime alone. The archive is verified by SHA-256 before anything is extracted, and
+# Installs the pinned official LLVM subset ps2-native compiles with (clang, clang++, lld-link, llvm-ar, llvm-rc, llvm-mt
+# and Clang's own headers) into <ToolchainRoot>\llvm-<Version>-<Architecture>, shared by every game. Only building uses
+# it: a prepared game runs on the MSVC runtime alone. The archive is verified by SHA-256 before anything is extracted, and
 # the extraction goes to a staging folder renamed into place, so a partial install never looks installed.
 param(
     [Parameter(Mandatory=$true)][string]$ToolchainRoot,
@@ -10,13 +10,14 @@ param(
     [Parameter(Mandatory=$true)][string[]]$Members,
     [string]$CacheDirectory,
     [string]$Archive,       # an already downloaded copy of the pinned archive (still verified)
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [switch]$Check          # report only: exit 0 when installed, 2 when not
 )
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 $Sha256 = $Sha256.ToLowerInvariant()
 $Members = @($Members | ForEach-Object { $_ -split ',' } | Where-Object { $_ })  # -File passes a list as one string
-$target = Join-Path ([IO.Path]::GetFullPath($ToolchainRoot)) "llvm-$Version-x64"
+$target = Join-Path ([IO.Path]::GetFullPath($ToolchainRoot)) "llvm-$Version-$Architecture"
 $manifest = Join-Path $target '.ps2n-toolchain.json'
 
 function Test-Installed {
@@ -58,7 +59,7 @@ try {
     $staging = "$target.staging-$([guid]::NewGuid().ToString('N'))"
     $null = New-Item -ItemType Directory -Path $staging
     try {
-        Write-Output "Extracting the LLVM components preparation uses..."
+        Write-Output "Extracting the LLVM components ps2-native uses..."
         & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf $Archive -C $staging --strip-components 1 ($Members | ForEach-Object { "$prefix/$_" })
         if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE." }
         foreach ($member in $Members) { if (-not (Test-Path -LiteralPath (Join-Path $staging $member))) { throw "The archive lacks $member." } }

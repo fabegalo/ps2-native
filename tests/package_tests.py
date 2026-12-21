@@ -234,19 +234,12 @@ class PackageIntegrity(unittest.TestCase):
 
     def test_old_and_new_cmake_architecture_format(self):
         for architecture in ['x64', '"x64"']:
-            contract = 'set(CMAKE_CXX_COMPILER_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n'
-            self.assertTrue(package.is_msvc_arch(contract, "x64"))
-            self.assertFalse(package.is_msvc_arch(contract.replace('x64', 'ARM64'), 'x64'))
-            self.assertFalse(package.is_msvc_arch(contract.replace('MSVC', 'Clang'), 'x64'))
-
-    def test_msvc_response_preserves_unicode_paths(self):
-        with tempfile.TemporaryDirectory() as directory:
-            response = Path(directory) / 'link.rsp'
-            text = '"C:/pasta portátil/sdk/lib/runtime.lib"\n'
-            response.write_bytes(text.encode('utf-8'))
-            helper = Path(__file__).parents[1] / 'scripts/msvc-link.py'
-            check = 'import pathlib,sys; assert pathlib.Path(sys.argv[1][1:]).read_text(encoding="utf-16") == sys.argv[2]'
-            subprocess.run([sys.executable, str(helper), sys.executable, '-c', check, '@' + str(response), text], check=True)
+            contract = ('set(CMAKE_CXX_COMPILER_ID "Clang")\nset(CMAKE_CXX_COMPILER_FRONTEND_VARIANT "GNU")\n'
+                        'set(CMAKE_CXX_SIMULATE_ID "MSVC")\nset(CMAKE_CXX_COMPILER_ARCHITECTURE_ID ' + architecture + ')\n')
+            self.assertTrue(package.is_windows_clang(contract, "x64"))
+            self.assertFalse(package.is_windows_clang(contract.replace('x64', 'ARM64'), 'x64'))
+            self.assertFalse(package.is_windows_clang(contract.replace('"GNU"', '"MSVC"'), 'x64'))  # clang-cl
+            self.assertFalse(package.is_windows_clang(contract.replace('"Clang"', '"MSVC"'), 'x64'))
 
     def test_zip_and_checksum_preserve_unicode_and_existing_output(self):
         with tempfile.TemporaryDirectory() as directory:

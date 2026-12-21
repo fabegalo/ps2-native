@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SdkRoot,
     [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
     [string]$CacheDirectory,
-    # Shared LLVM for clang-cl SDKs; defaults to ps2n's data directory (PS2N_DATA_DIR or %LOCALAPPDATA%\ps2-native).
+    # Shared pinned LLVM; defaults to ps2n's data directory (PS2N_DATA_DIR or %LOCALAPPDATA%\ps2-native).
     [string]$ToolchainRoot,
     [switch]$Install,
     [switch]$DownloadOnly
@@ -67,17 +67,17 @@ function Get-ToolchainRoot {
     return Join-Path $data 'toolchains'
 }
 
-# A clang-cl SDK builds games with the pinned LLVM it names; MSVC still provides the STL, CRT and Windows SDK.
+# The SDK builds games with the pinned LLVM clang++ it names; Visual Studio Build Tools provide the MSVC STL, CRT and
+# Windows SDK.
 function Invoke-Llvm($Sdk, [switch]$Check) {
     $arguments = @{ ToolchainRoot = (Get-ToolchainRoot); Version = $Sdk.llvm.version; Url = $Sdk.llvm.url
-        Sha256 = $Sdk.llvm.sha256; Members = (@($Sdk.llvm.members) -join ',') }
+        Sha256 = $Sdk.llvm.sha256; Members = (@($Sdk.llvm.members) -join ','); Architecture = $Architecture }
     if ($Check) { $arguments.Check = $true } else { $arguments.CacheDirectory = $CacheDirectory }
     $text = & (Join-Path $PSScriptRoot 'setup-llvm.ps1') @arguments 2>&1
     return @{ Code = $LASTEXITCODE; Text = ($text | Out-String).Trim() }
 }
 
 function Get-LlvmIssue($Sdk) {
-    if ($Sdk.compiler_id -ne 'Clang') { return '' }
     if ((Invoke-Llvm $Sdk -Check).Code -eq 0) { return '' }
     return "The pinned LLVM $($Sdk.llvm.version) compiler is required."
 }
@@ -107,8 +107,7 @@ try {
     if ($Install -and $DownloadOnly) { throw 'Choose installation or download verification.' }
     $SdkRoot = (Resolve-Path -LiteralPath $SdkRoot).Path
     $sdk = Get-Content -LiteralPath (Join-Path $SdkRoot 'ps2n-sdk.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($sdk.format -ne 1 -or $sdk.compiler_id -notin @('MSVC', 'Clang') -or
-        ($sdk.compiler_id -eq 'Clang' -and ($Architecture -ne 'x64' -or -not $sdk.llvm)) -or
+    if ($sdk.format -ne 1 -or $sdk.compiler_id -ne 'Clang' -or -not $sdk.llvm -or
         $sdk.platform -ne "windows-$Architecture" -or $sdk.minimum_msvc -lt 1900) {
         throw 'Invalid or incompatible native SDK metadata.'
     }

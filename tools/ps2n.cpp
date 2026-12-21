@@ -51,11 +51,12 @@ fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text
 fs::path package_root;
 fs::path package_data;
 std::string read_text(const fs::path& path);
-// The packaged SDK's compiler builds every game. On Windows a clang-cl SDK builds with the pinned LLVM it names
-// (installed by setup-llvm.ps1 into <data>/toolchains, shared by all games) in a build tree of its own, named by
-// compiler and version: objects of MSVC and clang-cl never mix (they differ in ABI), flags are in each object's
-// command line (Ninja rebuilds on any change), and executables prepared by the other compiler stay where they are.
-struct Toolchain { std::string id = "MSVC", version; };
+// The packaged SDK's compiler builds every game: on Windows and Linux the pinned LLVM clang++ it names, installed into
+// <data>/toolchains and shared by all games (setup-llvm.ps1 from the launcher on Windows, cmake/InstallLLVM.cmake on
+// Linux); on macOS Xcode's Apple clang. Each compiler version builds in a tree of its own: flags are in each object's
+// command line (Ninja rebuilds on any change), and executables prepared by an earlier package's compiler stay where
+// they are until the game is prepared again.
+struct Toolchain { std::string id, version; };
 const Toolchain& sdk_toolchain() {
     static const Toolchain toolchain = [] {
         Toolchain result;
@@ -69,19 +70,20 @@ const Toolchain& sdk_toolchain() {
     }();
     return toolchain;
 }
-bool clang_sdk() {
-#ifdef _WIN32
-    return !package_root.empty() && sdk_toolchain().id == "Clang";
+bool clang_sdk() { return !package_root.empty() && sdk_toolchain().id == "Clang"; }  // not Apple clang
+#if defined(_M_ARM64) || defined(__aarch64__)
+constexpr const char* kHostArchitecture = "arm64";
 #else
-    return false;
+constexpr const char* kHostArchitecture = "x64";
 #endif
-}
 fs::path toolchain_root() { return package_data / "toolchains"; }
-fs::path llvm_bin() { return toolchain_root() / from_utf8("llvm-" + sdk_toolchain().version + "-x64") / "bin"; }
-fs::path msvc_build_root() { return package_data / "native/build"; }  // also every build made before clang-cl
+fs::path llvm_bin() {
+    return toolchain_root() / from_utf8("llvm-" + sdk_toolchain().version + "-" + kHostArchitecture) / "bin";
+}
+fs::path previous_build_root() { return package_data / "native/build"; }  // macOS, and every build before the pinned LLVM
 fs::path build_root() {
     if (package_root.empty()) return from_utf8(PS2N_BINARY_DIR);
-    return clang_sdk() ? package_data / "native" / from_utf8("build-clang-" + sdk_toolchain().version) : msvc_build_root();
+    return clang_sdk() ? package_data / "native" / from_utf8("build-clang-" + sdk_toolchain().version) : previous_build_root();
 }
 fs::path games_root() { return package_root.empty() ? from_utf8(PS2N_GAMES_DIR) : package_data / "native/games"; }
 fs::path recompiler() { return package_root.empty() ? from_utf8(PS2N_RECOMP_EXE) : package_root / from_utf8("tools/ps2_recomp" PS2N_EXE_SUFFIX); }
@@ -526,24 +528,14 @@ void apply_build_environment() {
         const int setup = run_process(fs::path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe",
             {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path_utf8(script),
              "-SdkRoot", path_utf8(package_root / "sdk"), "-ToolchainRoot", path_utf8(toolchain_root()), "-Architecture",
-#ifdef _M_ARM64
-             "arm64"
-#else
-             "x64"
-#endif
-            }, package_root / "sdk", setup_log);
+             kHostArchitecture}, package_root / "sdk", setup_log);
         if (setup == 2) throw SetupRequired("Windows build components need setup. Use the launcher to configure them. " + read_text(setup_log));
         if (setup != 0) throw std::runtime_error("Windows setup check failed. See " + path_utf8(setup_log));
         const auto log = build_root() / "msvc-setup.log";
         const auto* windows = _wgetenv(L"SystemRoot");
         if (!windows) throw std::runtime_error("SystemRoot is unavailable");
-        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd",
-#ifdef _M_ARM64
-                                     "arm64"
-#else
-                                     "x64"
-#endif
-                                     },
+        // Clang compiles against the MSVC STL, CRT and Windows SDK of Visual Studio Build Tools.
+        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd", kHostArchitecture},
                                      package_root / "sdk", log);
         if (code != 0)
             throw std::runtime_error("Install Visual Studio Build Tools: Desktop development with C++ (native MSVC and Windows SDK). See " + path_utf8(log));
@@ -569,15 +561,24 @@ void apply_build_environment() {
         }
         if (!have_include || !have_lib || !have_path)
             throw std::runtime_error("Incomplete MSVC environment; check the Windows SDK installation");
-        // Keep the compiler locale consistent between configuration and builds.
-        if (_wputenv_s(L"VSLANG", L"1033") != 0)
-            throw std::runtime_error("Cannot configure MSVC diagnostic language");
         initialized = true;
         return;
     }
 #else
     if (!package_root.empty()) {
-        for (const auto* tool : {"cmake", "ninja", "python3", "c++", "pkg-config"}) (void)host_tool(tool);
+        for (const auto* tool : {"cmake", "ninja", "python3", "pkg-config"}) (void)host_tool(tool);
+        if (!clang_sdk()) {
+            (void)host_tool("c++");  // Xcode's Apple clang
+            return;
+        }
+        // Linux: the SDK's pinned LLVM, installed once (downloaded from the official release and verified).
+        static bool installed = false;
+        if (installed) return;
+        ps2native::create_directories(toolchain_root());
+        run_tool(host_tool("cmake"), {"-DSDK_JSON=" + path_utf8(package_root / "sdk/ps2n-sdk.json"),
+            "-DARCH=" + std::string(kHostArchitecture), "-DTOOLCHAIN_ROOT=" + path_utf8(toolchain_root()),
+            "-P", path_utf8(package_root / "sdk/cmake/InstallLLVM.cmake")}, toolchain_root(), toolchain_root() / "llvm-setup.log");
+        installed = true;
         return;
     }
 #endif
@@ -640,13 +641,22 @@ void build(const Game& game, bool configure) {
 #endif
                 )};
             if (clang_sdk()) {
-                // MSVC still provides the STL, CRT and Windows SDK (the environment above); LLVM compiles and links.
+                // The pinned LLVM compiles and links (lld); on Windows the environment above provides the MSVC STL,
+                // CRT and Windows SDK.
                 const auto bin = llvm_bin();
-                for (const auto& [variable, tool] : {std::pair{"CMAKE_C_COMPILER", "clang-cl.exe"}, {"CMAKE_CXX_COMPILER", "clang-cl.exe"},
-                                                     {"CMAKE_LINKER", "lld-link.exe"}, {"CMAKE_AR", "llvm-lib.exe"}, {"CMAKE_MT", "llvm-mt.exe"}}) {
+                for (const auto& [variable, tool] : {
+#ifdef _WIN32
+                         std::pair{"CMAKE_C_COMPILER", "clang.exe"}, {"CMAKE_CXX_COMPILER", "clang++.exe"},
+                         {"CMAKE_AR", "llvm-ar.exe"}, {"CMAKE_RC_COMPILER", "llvm-rc.exe"}, {"CMAKE_MT", "llvm-mt.exe"}
+#else
+                         std::pair{"CMAKE_C_COMPILER", "clang"}, {"CMAKE_CXX_COMPILER", "clang++"},
+                         {"CMAKE_AR", "llvm-ar"}, {"CMAKE_RANLIB", "llvm-ranlib"}
+#endif
+                     }) {
                     if (!fs::exists(bin / tool)) throw SetupRequired("The pinned LLVM compiler is not installed. Use the launcher to set it up.");
                     args.emplace_back(std::string("-D") + variable + ":FILEPATH=" + path_utf8(bin / tool));
                 }
+                args.emplace_back("-DCMAKE_LINKER_TYPE=LLD");
             }
             if (fs::exists(cache)) {
                 const auto utf8 = (package_root / "sdk").generic_u8string();
@@ -1031,8 +1041,8 @@ fs::path game_executable(const Game& game) {
     const auto name = from_utf8("ps2n-game-" + game.id + PS2N_EXE_SUFFIX);
     const auto current = fs::path(runtime_directory()) / name;
     // A game prepared before the package changed compiler keeps running its own executable until it is prepared again.
-    if (!package_root.empty() && clang_sdk() && !fs::exists(current) && fs::exists(msvc_build_root() / "bin" / name))
-        return msvc_build_root() / "bin" / name;
+    if (!package_root.empty() && clang_sdk() && !fs::exists(current) && fs::exists(previous_build_root() / "bin" / name))
+        return previous_build_root() / "bin" / name;
     return current;
 }
 

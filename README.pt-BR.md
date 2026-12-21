@@ -37,7 +37,7 @@ Use somente arquivos que você tem autorização para usar. O projeto não inclu
 
 Para compilar com RetroAchievements no Windows, use [Native Achievements](https://github.com/fabegalo/native-achievements). O empacotamento do Windows usa as duas revisões de `deps.lock.json`.
 
-Requisitos: **CMake 3.21+**, **compilador C++20** e **Ninja** (ou gerador nativo compatível). Não há SDK externo obrigatório nem exigência de instruções AVX.
+Requisitos: **CMake 3.29+**, **Ninja** e, no Windows, **Visual Studio Build Tools** (STL, CRT e Windows SDK do MSVC; o compilador é o LLVM fixado descrito abaixo). Não há exigência de instruções AVX.
 
 ```sh
 git submodule update --init external/ps2recomp
@@ -47,7 +47,7 @@ cmake --build out/build --parallel
 ctest --test-dir out/build --output-on-failure
 ```
 
-No Windows x64, uma árvore Ninja nova compila com clang-cl do LLVM oficial fixado, que o configure instala uma vez (verificado por SHA-256) em `out/dependencies/toolchains`; execute-o no ambiente de desenvolvedor MSVC, que continua fornecendo STL, CRT e Windows SDK. Acrescente `-DPS2N_COMPILER=msvc` para usar o MSVC; uma árvore existente mantém seu compilador. Também é possível usar o gerador Visual Studio do CMake (MSVC, ou `-T ClangCL`); em builds com várias configurações, usar `--config Release` para compilar e testar.
+O ps2-native tem um único compilador, o mesmo do x360-native: no Windows (x64/ARM64) e no Linux (x64/ARM64), `clang`/`clang++` com `lld` do LLVM oficial 23.1.7 fixado, que o configure instala uma vez (verificado por SHA-256) em `out/dependencies/toolchains`; no macOS, o Apple clang do Xcode. No Windows, execute o CMake no ambiente de desenvolvedor do Visual Studio, que fornece a STL, o CRT e o Windows SDK do MSVC usados pelo compilador. MSVC `cl`, clang-cl, GCC e os geradores Visual Studio não são suportados; uma árvore configurada com eles precisa ser configurada de novo.
 
 Para o launcher desktop, indique o Qt 6.4+ em `CMAKE_PREFIX_PATH`, configure com `-DPS2N_LAUNCHER=ON` e compile `ps2-native`. As bibliotecas e os plugins Qt precisam estar disponíveis ao executável. Importe uma BIOS, escolha seu perfil em **BIOS → Console e NVM** e selecione **Abrir Browser do PS2** ou **Jogar** em um disco. Sem NVM anexada, perfis suportados usam NVM virtual persistente; um dump anexado ausente ou inválido é recusado. Launcher e CLI compartilham o armazenamento do console; `--data-dir` seleciona a biblioteca, as configurações e o cache de capas do launcher.
 

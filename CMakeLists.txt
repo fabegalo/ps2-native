@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
-include(cmake/WindowsCompiler.cmake)  # clang-cl by default on Windows x64; -DPS2N_COMPILER=msvc keeps MSVC
+include(cmake/Compiler.cmake)  # the pinned LLVM clang/clang++ (Apple clang on macOS), as in x360-native
 project(ps2-native LANGUAGES C CXX)
+set(PS2N_COMPILER_CHECK ON)
+include(cmake/Compiler.cmake)
+unset(PS2N_COMPILER_CHECK)
 # The version comes from Conventional Commits (scripts/compute-version.py): CI writes VERSION; a
 # development tree computes it at configure time and marks it -dev.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -26,12 +29,10 @@ add_library(ps2n_pcsx2_audio STATIC src/host/pcsx2_audio.cpp)
 target_include_directories(ps2n_pcsx2_audio PUBLIC "${PROJECT_SOURCE_DIR}/src/host")
 target_link_libraries(ps2n_pcsx2_audio PRIVATE kzspu2 ps2_runtime SDL3::SDL3-static)
 # The SPU2 savestate reads PCSX2's renamed globals, so it compiles with kzspu2's flags and forced include.
-if(TARGET kzspu2_flags)
-    add_library(ps2n_pcsx2_audio_state OBJECT src/host/pcsx2_audio_state.cpp)
-    target_include_directories(ps2n_pcsx2_audio_state PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xIOP/include")
-    target_link_libraries(ps2n_pcsx2_audio_state PRIVATE kzspu2_flags)
-    target_sources(ps2n_pcsx2_audio PRIVATE $<TARGET_OBJECTS:ps2n_pcsx2_audio_state>)
-endif() # Windows ARM64 compiles the adapter inside the separate kzspu2 build.
+add_library(ps2n_pcsx2_audio_state OBJECT src/host/pcsx2_audio_state.cpp)
+target_include_directories(ps2n_pcsx2_audio_state PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xIOP/include")
+target_link_libraries(ps2n_pcsx2_audio_state PRIVATE kzspu2_flags)
+target_sources(ps2n_pcsx2_audio PRIVATE $<TARGET_OBJECTS:ps2n_pcsx2_audio_state>)
 add_library(ps2n_sdl_pad STATIC src/host/sdl_pad.cpp)
 target_include_directories(ps2n_sdl_pad PUBLIC "${PROJECT_SOURCE_DIR}/src/host")
 target_link_libraries(ps2n_sdl_pad PRIVATE ps2_runtime SDL3::SDL3-static)
@@ -46,12 +47,7 @@ add_library(ps2n_content STATIC
     src/bios.cpp src/console.cpp src/nvm.cpp src/xff.cpp
     src/frontend/content.cpp src/frontend/library.cpp src/frontend/runtime.cpp)
 target_include_directories(ps2n_content PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-if(MSVC)
-    target_compile_options(ps2n_content PRIVATE /W4 /permissive-)
-    target_compile_options(ps2n_content PUBLIC /utf-8)
-else()
-    target_compile_options(ps2n_content PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+target_compile_options(ps2n_content PRIVATE -Wall -Wextra -Wpedantic)
 
 set(PS2N_GAMES_DIR "${CMAKE_BINARY_DIR}/games" CACHE PATH "Prepared games (extracted disc, PS2Recomp config and output)")
 foreach(_var IN ITEMS INCLUDE LIB LIBPATH PATH)
@@ -293,8 +289,7 @@ if(BUILD_TESTING)
         DEPENDS ps2n-sdk-vu-aot-emit
         COMMENT "Compiling VU test programs")
     add_executable(ps2n-sdk-vu-aot-tests tests/sdk_vu_aot_tests.cpp ${_vu_aot_programs})
-    set_source_files_properties(${_vu_aot_programs} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
-        COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/bigobj>")
+    set_source_files_properties(${_vu_aot_programs} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     target_link_libraries(ps2n-sdk-vu-aot-tests PRIVATE ps2_runtime)
     # Large generated functions: a few compilers at a time keep the build's memory bounded.
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS ps2n_vu_aot=2)

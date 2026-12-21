@@ -4263,21 +4263,6 @@
       "filename": "ninja-1.12.1-win.zip",
       "sha256": "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a"
     },
-    "llvm": {
-      "version": "23.1.7",
-      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz",
-      "filename": "clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz",
-      "sha256": "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0",
-      "size": 901266728,
-      "license": "Apache-2.0 WITH LLVM-exception",
-      "members": [
-        "bin/clang-cl.exe",
-        "bin/lld-link.exe",
-        "bin/llvm-lib.exe",
-        "bin/llvm-mt.exe",
-        "lib/clang/23/include"
-      ]
-    },
     "arm64": {
       "cmake": {
         "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-arm64.zip",
@@ -4293,6 +4278,71 @@
         "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-winarm64.zip",
         "filename": "ninja-1.13.2-winarm64.zip",
         "sha256": "e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391"
+      }
+    }
+  },
+  "llvm": {
+    "version": "23.1.7",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "why": "The one compiler of ps2-native, as in x360-native: official LLVM 23.1.7 clang/clang++ with lld on Windows (MSVC STL, CRT and Windows SDK from Visual Studio Build Tools) and Linux (system libstdc++). macOS uses the selected Xcode's Apple clang. MSVC cl, clang-cl and GCC are not supported.",
+    "platforms": {
+      "windows-x64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz",
+        "filename": "clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz",
+        "sha256": "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0",
+        "members": [
+          "bin/clang.exe",
+          "bin/clang++.exe",
+          "bin/lld-link.exe",
+          "bin/llvm-ar.exe",
+          "bin/llvm-rc.exe",
+          "bin/llvm-mt.exe",
+          "lib/clang/23/include"
+        ]
+      },
+      "windows-arm64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-aarch64-pc-windows-msvc.tar.xz",
+        "filename": "clang+llvm-23.1.7-aarch64-pc-windows-msvc.tar.xz",
+        "sha256": "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c",
+        "members": [
+          "bin/clang.exe",
+          "bin/clang++.exe",
+          "bin/lld-link.exe",
+          "bin/llvm-ar.exe",
+          "bin/llvm-rc.exe",
+          "bin/llvm-mt.exe",
+          "lib/clang/23/include"
+        ]
+      },
+      "linux-x64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.xz",
+        "filename": "LLVM-23.1.7-Linux-X64.tar.xz",
+        "sha256": "18d3b71c62d87d2593e10fb8043b2c7484f3467fd2628c0055ff4629bfe48d78",
+        "members": [
+          "bin/clang",
+          "bin/clang++",
+          "bin/clang-23",
+          "bin/lld",
+          "bin/ld.lld",
+          "bin/llvm-ar",
+          "bin/llvm-ranlib",
+          "lib/clang/23/include"
+        ]
+      },
+      "linux-arm64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-ARM64.tar.xz",
+        "filename": "LLVM-23.1.7-Linux-ARM64.tar.xz",
+        "sha256": "66cef051e42dd9b131130495079886549a51c6c03766636a7ec3d505c04ff153",
+        "members": [
+          "bin/clang",
+          "bin/clang++",
+          "bin/clang-23",
+          "bin/lld",
+          "bin/ld.lld",
+          "bin/llvm-ar",
+          "bin/llvm-ranlib",
+          "lib/clang/23/include"
+        ]
       }
     }
   }

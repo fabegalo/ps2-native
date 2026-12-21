@@ -4,22 +4,17 @@ set(_kzspu2_shared ${_spu2}/spu2sys.cpp ${_spu2}/ReadInput.cpp ${_spu2}/Reverb.c
     ${_spu2}/RegTable.cpp ${_spu2}/Dma.cpp "${_kzspu2}/shim/Kzspu2Shims.cpp" "${_kzspu2}/src/kzspu2.cpp")
 # Per-ISA code (PCSX2's pcsx2SPU2SourcesUnshared): GSVector picks SSE/AVX on x64 and NEON on ARM64.
 set(_kzspu2_unshared ${_spu2}/Mixer.cpp ${_spu2}/ReverbResample.cpp)
-# MSVC reports its target; the Visual Studio generator keeps the host in CMAKE_SYSTEM_PROCESSOR.
-set(_kzspu2_cpu "${CMAKE_SYSTEM_PROCESSOR}")
-if(MSVC)
-    set(_kzspu2_cpu "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
-endif()
-if(_kzspu2_cpu MATCHES "^(x86_64|AMD64|amd64|x64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(_kzspu2_x64 ON)
-elseif(_kzspu2_cpu MATCHES "^(aarch64|arm64|ARM64)$")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set(_kzspu2_x64 OFF)
 else()
-    message(FATAL_ERROR "SPU2: unsupported target processor ${_kzspu2_cpu}")
+    message(FATAL_ERROR "SPU2: unsupported target processor ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
-# MSVC x64 keeps kzspu2's runtime SSE4/AVX/AVX2 selection (its CPUID shim is MSVC-only).
-# shortcut: GCC/Clang x64 build the SSE4.1 baseline PCSX2 requires; add the AVX variants with a portable CPUID shim.
+# Windows x64 keeps kzspu2's runtime SSE4/AVX/AVX2 selection (its CPUID shim uses the MSVC intrinsics).
+# shortcut: Linux and macOS x64 build the SSE4.1 baseline PCSX2 requires; add the AVX variants with a portable CPUID shim.
 set(_kzspu2_multi OFF)
-if(MSVC AND _kzspu2_x64)
+if(WIN32 AND _kzspu2_x64)
     set(_kzspu2_multi ON)
 endif()
 
@@ -28,30 +23,17 @@ target_compile_features(kzspu2_flags INTERFACE cxx_std_20)
 target_compile_definitions(kzspu2_flags INTERFACE NOMINMAX)
 target_include_directories(kzspu2_flags INTERFACE "${_kzspu2}/shim/include" "${_kzspu2}/include" "${_pcsx2}"
     "${_pcsx2}/pcsx2" "${_pcsx2}/3rdparty/include" "${_pcsx2}/3rdparty/fmt/include" "${_pcsx2}/3rdparty/fast_float/include")
-# No FMA contraction anywhere: AArch64 compilers fuse the DC filter's a-b+k*c, changing the PCM vs x86.
-if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # clang-cl: PCSX2's Windows ARM64 toolchain (its NEON GSVector uses Clang vector extensions).
+# PCSX2's own Clang settings for this code: no strict aliasing, no fast-math, and no FMA contraction anywhere
+# (AArch64 compilers fuse the DC filter's a-b+k*c, changing the PCM vs x86).
+target_compile_options(kzspu2_flags INTERFACE -fno-strict-aliasing -ffp-contract=off -w
+    -include "${_kzspu2}/shim/include/kzspu2_prefix.h")
+if(WIN32)
     target_compile_definitions(kzspu2_flags INTERFACE WINVER=0x0A00 _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN
         _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS _SCL_SECURE_NO_WARNINGS _UNICODE UNICODE)
-    target_compile_options(kzspu2_flags INTERFACE /utf-8 /GS -w /clang:-fno-strict-aliasing /clang:-ffp-contract=off
-        "/FI${_kzspu2}/shim/include/kzspu2_prefix.h")
-    if(_kzspu2_x64)
-        target_compile_definitions(kzspu2_flags INTERFACE _M_X86=1)  # x64 clang-cl: PCSX2's x86 GSVector and CPUID shim
-    endif()
-elseif(MSVC)
-    target_compile_definitions(kzspu2_flags INTERFACE WINVER=0x0A00 _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN
-        _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS _SCL_SECURE_NO_WARNINGS _UNICODE UNICODE)
-    target_compile_options(kzspu2_flags INTERFACE /Zc:externConstexpr /Zc:__cplusplus /permissive- /Zc:preprocessor
-        /utf-8 /Zo /GS /W1 /wd4005 /wd4996 "/FI${_kzspu2}/shim/include/kzspu2_prefix.h")
-    if(_kzspu2_x64)
-        target_compile_definitions(kzspu2_flags INTERFACE _M_X86=1 __SSE4_1__=1)
-    endif()
-else()
-    # PCSX2's own GCC/Clang settings for this code: no strict aliasing, no fast-math.
-    target_compile_options(kzspu2_flags INTERFACE -fno-strict-aliasing -ffp-contract=off -w -include "${_kzspu2}/shim/include/kzspu2_prefix.h")
-    if(_kzspu2_x64)
-        target_compile_options(kzspu2_flags INTERFACE -msse4.1)
-    endif()
+endif()
+if(_kzspu2_x64)
+    target_compile_definitions(kzspu2_flags INTERFACE _M_X86=1)  # PCSX2's x86 GSVector and CPUID shim
+    target_compile_options(kzspu2_flags INTERFACE -msse4.1)
 endif()
 
 if(_kzspu2_multi)
@@ -64,9 +46,9 @@ if(_kzspu2_multi)
         target_link_libraries(kzspu2_${_isa} PRIVATE kzspu2_flags)
         target_compile_definitions(kzspu2_${_isa} PRIVATE MULTI_ISA_UNSHARED_COMPILATION=isa_${_isa} MULTI_ISA_IS_FIRST=${_first})
         if(_isa STREQUAL "avx")
-            target_compile_options(kzspu2_${_isa} PRIVATE /arch:AVX)
+            target_compile_options(kzspu2_${_isa} PRIVATE -mavx)
         elseif(_isa STREQUAL "avx2")
-            target_compile_options(kzspu2_${_isa} PRIVATE /arch:AVX2)
+            target_compile_options(kzspu2_${_isa} PRIVATE -mavx2 -mbmi -mbmi2 -mfma)  # as PCSX2 builds its AVX2 variant
         endif()
         list(APPEND _isa_libs kzspu2_${_isa})
         set(_first 0)

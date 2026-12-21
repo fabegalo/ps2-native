@@ -34,19 +34,18 @@ $invalid = Join-Path $Directory 'invalid-installer.exe'
 $rejected = $false
 try { Assert-MicrosoftInstaller $invalid } catch { $rejected = $true }
 Assert $rejected 'Unsigned installer accepted'
-# A clang-cl SDK needs the pinned LLVM it names, checked without downloading anything.
+# The SDK needs the pinned LLVM it names, checked without downloading anything.
 $ToolchainRoot = Join-Path ([IO.Path]::GetFullPath($Directory)) 'toolchains'
 $clang = [pscustomobject]@{ compiler_id = 'Clang'; llvm = [pscustomobject]@{ version = '23.1.7'; url = 'https://example.invalid/llvm.tar.xz'
-    sha256 = ('ab' * 32); members = @('bin/clang-cl.exe', 'lib/clang/23/include') } }
+    sha256 = ('ab' * 32); members = @('bin/clang++.exe', 'lib/clang/23/include') } }
 Assert ((Get-LlvmIssue $clang) -match 'LLVM 23\.1\.7') 'Missing LLVM accepted'
 $llvm = Join-Path $ToolchainRoot 'llvm-23.1.7-x64'
 $null = New-Item -ItemType Directory -Force -Path (Join-Path $llvm 'bin'), (Join-Path $llvm 'lib/clang/23/include')
-[IO.File]::WriteAllText((Join-Path $llvm 'bin/clang-cl.exe'), 'public fixture')
+[IO.File]::WriteAllText((Join-Path $llvm 'bin/clang++.exe'), 'public fixture')
 @{ version = '23.1.7'; sha256 = ('cd' * 32) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $llvm '.ps2n-toolchain.json')
 Assert ((Get-LlvmIssue $clang) -match 'LLVM') 'LLVM from another archive accepted'
 @{ version = '23.1.7'; sha256 = ('ab' * 32) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $llvm '.ps2n-toolchain.json')
 Assert (-not (Get-LlvmIssue $clang)) 'Installed LLVM rejected'
-Remove-Item -LiteralPath (Join-Path $llvm 'bin/clang-cl.exe')
+Remove-Item -LiteralPath (Join-Path $llvm 'bin/clang++.exe')
 Assert ((Get-LlvmIssue $clang) -match 'LLVM') 'Incomplete LLVM accepted'
-Assert (-not (Get-LlvmIssue ([pscustomobject]@{ compiler_id = 'MSVC' }))) 'MSVC SDK asked for LLVM'
 Write-Output 'Windows setup contracts passed; no installation executed.'

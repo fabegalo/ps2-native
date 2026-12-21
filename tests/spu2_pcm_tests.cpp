@@ -1,6 +1,6 @@
 // Bit-exact SPU2 mix: ADPCM decoding through all five filters, Gaussian interpolation at
 // non-unit pitch, exponential ADSR, reverb and both cores. The PCM hash must match on every
-// platform and vector ISA (OVERRIDE_VECTOR_ISA selects SSE4/AVX/AVX2 on MSVC x64).
+// platform and vector ISA (OVERRIDE_VECTOR_ISA selects SSE4/AVX/AVX2 on Windows x64).
 #include "kzspu2.h"
 #include "ps2native/sha256.hpp"
 

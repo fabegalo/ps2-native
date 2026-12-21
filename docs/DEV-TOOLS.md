@@ -200,7 +200,7 @@ continuam opções explícitas; nenhuma é ativada pelo orquestrador.
 
 `generator` e `architecture` selecionam o gerador e a plataforma CMake;
 `cmake_arg=-D...` permite definições repetidas de compilador/toolchain.
-Com Ninja/MSVC, execute no ambiente de desenvolvimento do compilador.
+Com Ninja no Windows, execute no ambiente de desenvolvimento do Visual Studio (STL/CRT/Windows SDK do clang).
 `engine=interpreter` não existe mais. Compare os artefatos nativos e seus estados em fronteiras equivalentes; código ausente deve ser preparado offline.
 `aot_arg` aceita somente raízes `--entry` e tabelas `--table` explícitas.
 
