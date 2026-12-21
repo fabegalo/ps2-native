@@ -44,13 +44,13 @@ if sdk_metadata.get('compiler_id') == 'Clang':
         tools = {'CMAKE_C_COMPILER': 'clang', 'CMAKE_CXX_COMPILER': 'clang++', 'CMAKE_AR': 'llvm-ar',
                  'CMAKE_RANLIB': 'llvm-ranlib'}
     bin = toolchains / ('llvm-' + sdk_metadata['llvm']['version'] + '-' + architecture) / 'bin'
-    compilers = ['-D' + variable + '=' + str(bin / (tool + suffix)) for variable, tool in tools.items()]
+    compilers = ['-D' + variable + '=' + (bin / (tool + suffix)).as_posix() for variable, tool in tools.items()]
     compilers.append('-DCMAKE_LINKER_TYPE=LLD')
 subprocess.run([str(payload / ('ps2n' + suffix)), '--check-setup'], env=env, check=True, timeout=120)
 if windows:
     cmd = Path(env['SYSTEMROOT']) / 'System32/cmd.exe'
     architecture = metadata['platform'].split('-')[1]
-    result = subprocess.check_output([str(cmd), '/d', '/u', '/c', 'msvc.cmd', architecture], cwd=payload / 'sdk', env=env, timeout=120)
+    result = subprocess.check_output([str(cmd), '/d', '/u', '/c', r'.\msvc.cmd', architecture], cwd=payload / 'sdk', env=env, timeout=120)
     for line in result.decode('utf-16-le').splitlines():
         name, separator, value = line.partition('=')
         if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:

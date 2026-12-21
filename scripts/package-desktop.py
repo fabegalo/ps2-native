@@ -194,6 +194,9 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     fragments = [word for fragment in probe['link']['commandFragments'] if fragment['role'] == 'libraries'
                  for word in shlex.split(fragment['fragment'], posix=not target_platform.startswith('windows-'))]
     for name, whole in link_items(fragments):
+        if target_platform.startswith('windows-') and re.fullmatch(r'-l[A-Za-z0-9_.-]+', name):
+            # The clang driver names Windows system libraries -lkernel32 or -lkernel32.lib; keep one spelling.
+            name = name[2:].removesuffix('.lib') + '.lib'
         if name.startswith(('-framework ', '-weak_framework ')):
             libraries.append(name)
             continue
@@ -239,10 +242,8 @@ def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     lines += [')', 'target_compile_definitions(ps2_runtime INTERFACE']
     lines += ['  ' + cmake_quote(x) for x in definitions]
     lines += [')']
-    if target_platform.startswith('windows-'):
-        lines += ['target_compile_options(ps2_runtime INTERFACE /utf-8)']
-    else:
-        libraries.append('PkgConfig::PS2N_FFMPEG')
+    if not target_platform.startswith('windows-'):
+        libraries.append('PkgConfig::PS2N_FFMPEG')  # clang reads and writes UTF-8 on every platform
     lines += ['target_link_libraries(ps2_runtime INTERFACE']
     lines += ['  "' + x + '"' for x in libraries]
     lines += [')', 'add_library(ps2_iop INTERFACE)', 'target_link_libraries(ps2_iop INTERFACE ps2_runtime)']

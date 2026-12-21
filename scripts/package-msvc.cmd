@@ -9,6 +9,8 @@ set "WindowsSdkDir="
 set "VCINSTALLDIR="
 set "VSINSTALLDIR="
 set "VSCMD_SKIP_SENDTELEMETRY=1"
+rem VsDevCmd runs vswhere.exe from the Installer directory; that needs the current directory in the search.
+set "NoDefaultCurrentDirectoryInExePath="
 if not defined PS2N_TARGET set "PS2N_TARGET=x64"
 if /I "%PS2N_TARGET%"=="arm64" (set "PS2N_COMPONENT=Microsoft.VisualStudio.Component.VC.Tools.ARM64") else (set "PS2N_COMPONENT=Microsoft.VisualStudio.Component.VC.Tools.x86.x64")
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"

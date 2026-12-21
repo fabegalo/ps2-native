@@ -534,8 +534,9 @@ void apply_build_environment() {
         const auto log = build_root() / "msvc-setup.log";
         const auto* windows = _wgetenv(L"SystemRoot");
         if (!windows) throw std::runtime_error("SystemRoot is unavailable");
-        // Clang compiles against the MSVC STL, CRT and Windows SDK of Visual Studio Build Tools.
-        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", "msvc.cmd", kHostArchitecture},
+        // Clang compiles against the MSVC STL, CRT and Windows SDK of Visual Studio Build Tools. The explicit .\ keeps
+        // cmd finding the script when NoDefaultCurrentDirectoryInExePath is set.
+        const int code = run_process(fs::path(windows) / "System32" / "cmd.exe", {"/d", "/u", "/c", ".\\msvc.cmd", kHostArchitecture},
                                      package_root / "sdk", log);
         if (code != 0)
             throw std::runtime_error("Install Visual Studio Build Tools: Desktop development with C++ (native MSVC and Windows SDK). See " + path_utf8(log));
@@ -654,7 +655,8 @@ void build(const Game& game, bool configure) {
 #endif
                      }) {
                     if (!fs::exists(bin / tool)) throw SetupRequired("The pinned LLVM compiler is not installed. Use the launcher to set it up.");
-                    args.emplace_back(std::string("-D") + variable + ":FILEPATH=" + path_utf8(bin / tool));
+                    const auto generic = (bin / tool).generic_u8string();  // CMake parses backslashes as escapes
+                    args.emplace_back(std::string("-D") + variable + ":FILEPATH=" + std::string(generic.begin(), generic.end()));
                 }
                 args.emplace_back("-DCMAKE_LINKER_TYPE=LLD");
             }
