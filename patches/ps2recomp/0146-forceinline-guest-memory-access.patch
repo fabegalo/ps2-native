@@ -14,7 +14,7 @@ index 0abd8c3..b280683 100644
          return Ps2IsSpecialAddress(addr);
      }
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index b65894e..084e259 100644
+index 7079d02..c8aad28 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -14,7 +14,7 @@
@@ -35,7 +35,7 @@ index b65894e..084e259 100644
  {
      if ((index & 1) == 0)
      {
-@@ -396,17 +396,17 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
+@@ -443,17 +443,17 @@ inline __m128 ps2_vmul(__m128 a, __m128 b)
  // Fast path: Direct RDRAM access (masked).
  // Slow path: Full runtime->Load/Store
  
@@ -56,7 +56,7 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
-@@ -426,7 +426,7 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
+@@ -473,7 +473,7 @@ static inline uint16_t Ps2FastRead16(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -65,7 +65,7 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
-@@ -446,7 +446,7 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
+@@ -493,7 +493,7 @@ static inline uint32_t Ps2FastRead32(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -74,16 +74,16 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
-@@ -466,7 +466,7 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
+@@ -513,7 +513,7 @@ static inline uint64_t Ps2FastRead64(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
 -static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
 +static PS2_FORCEINLINE __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
  {
-     const uint32_t offset = addr & PS2_RAM_MASK;
-     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
-@@ -486,12 +486,12 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
+     // EE LQ ignores the low 4 bits of the effective address (16-byte
+     // alignment is forced, not faulted). Gen code for LQ lands here, so an
+@@ -537,12 +537,12 @@ static inline __m128i Ps2FastRead128(const uint8_t *rdram, uint32_t addr)
      return value;
  }
  
@@ -98,7 +98,7 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint16_t)))
-@@ -507,7 +507,7 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
+@@ -558,7 +558,7 @@ static inline void Ps2FastWrite16(uint8_t *rdram, uint32_t addr, uint16_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
@@ -107,7 +107,7 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint32_t)))
-@@ -523,7 +523,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
+@@ -574,7 +574,7 @@ static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
@@ -116,16 +116,16 @@ index b65894e..084e259 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
      if (!Ps2FastRangeIsContiguous(offset, sizeof(uint64_t)))
-@@ -539,7 +539,7 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
+@@ -590,7 +590,7 @@ static inline void Ps2FastWrite64(uint8_t *rdram, uint32_t addr, uint64_t value)
      std::memcpy(rdram + offset, &value, sizeof(value));
  }
  
 -static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
 +static PS2_FORCEINLINE void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
  {
-     const uint32_t offset = addr & PS2_RAM_MASK;
-     if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
-@@ -567,103 +567,26 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
+     // EE SQ ignores the low 4 bits of the effective address — same as
+     // Ps2FastRead128 above.
+@@ -620,103 +620,26 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
  #define FAST_WRITE64(addr, val) Ps2FastWrite64(rdram, (uint32_t)(addr), (uint64_t)(val))
  #define FAST_WRITE128(addr, val) Ps2FastWrite128(rdram, (uint32_t)(addr), (val))
  
@@ -249,7 +249,7 @@ index b65894e..084e259 100644
  
  // Packed Compare Greater Than (PCGT)
  #define PS2_PCGTW(a, b) _mm_cmpgt_epi32((__m128i)(a), (__m128i)(b))
-@@ -1056,7 +979,7 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+@@ -1109,7 +1032,7 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
  #define GPR_S64(ctx_ptr, reg_idx) ((reg_idx == 0) ? 0LL : PS2_EXTRACT_EPI64_0(ctx_ptr->r[reg_idx]))
  #define GPR_VEC(ctx_ptr, reg_idx) ((reg_idx == 0) ? _mm_setzero_si128() : ctx_ptr->r[reg_idx])
  

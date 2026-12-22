@@ -4,30 +4,10 @@ power-of-two Booth multiply loss, MADD overflow, CVT.W.S saturation, compares, M
 all checked against results recorded on a real PS2 (ps2autotests tests/cpu/ee_fpu).
 
 diff --git a/ps2xRecomp/src/lib/fpu_translator.cpp b/ps2xRecomp/src/lib/fpu_translator.cpp
-index ab25f3d..42df287 100644
+index fbd43d6..99660c5 100644
 --- a/ps2xRecomp/src/lib/fpu_translator.cpp
 +++ b/ps2xRecomp/src/lib/fpu_translator.cpp
-@@ -30,14 +30,13 @@ namespace ps2recomp
-         case COP1_MT:
-             return fmt::format("{{ uint32_t bits = GPR_U32(ctx, {}); std::memcpy(&ctx->f[{}], &bits, sizeof(bits)); }}", ft, fs);
-         case COP1_CF:
--            if (fs == 31)
--                return fmt::format("SET_GPR_U32(ctx, {}, ctx->fcr31);", ft); // FCR31 contains status/control
--            if (fs == 0)
--                return fmt::format("SET_GPR_U32(ctx, {}, 0x00000000);", ft); // FCR0 is the FPU implementation register
--            return fmt::format("SET_GPR_U32(ctx, {}, 0); // Unimplemented FCR{}", ft, fs);
-+            // FCR0-15 read the implementation value, FCR16-31 read FCR31 (ps2autotests ee_fpu/fcr).
-+            if (fs >= 16)
-+                return fmt::format("SET_GPR_U32(ctx, {}, (ctx->fcr31 & PS2_FCR31_WRITABLE) | PS2_FCR31_FIXED);", ft);
-+            return fmt::format("SET_GPR_U32(ctx, {}, PS2_FCR0_VALUE);", ft);
-         case COP1_CT:
-             if (fs == 31)
--                return fmt::format("ctx->fcr31 = GPR_U32(ctx, {}) & 0x0183FFFF;", ft);
-+                return fmt::format("ctx->fcr31 = (GPR_U32(ctx, {}) & PS2_FCR31_WRITABLE) | PS2_FCR31_FIXED;", ft);
-             else
-                 return fmt::format("// CTC1 to FCR{} ignored", fs);
-             return "";
-@@ -47,19 +46,17 @@ namespace ps2recomp
+@@ -44,21 +44,17 @@ namespace ps2recomp
              switch (function)
              {
              case COP1_S_ADD:
@@ -41,23 +21,27 @@ index ab25f3d..42df287 100644
 +                return fmt::format("ctx->f[{}] = FPU_MUL_SF(ctx, ctx->f[{}], ctx->f[{}]);", fd, fs, ft);
              case COP1_S_DIV:
 -                // The EE has no Inf/NaN: x/0 gives +-max (sign of fs xor ft), see ps2_fdiv.
--                return fmt::format("{{ if (ctx->f[{}] == 0.0f) ctx->fcr31 |= 0x100000; /* DZ flag */ "
+-                // The flags are set from the operands before fd, which may be one of them, is written.
+-                return fmt::format("{{ ps2_fdiv_flags(ctx->fcr31, ctx->f[{}], ctx->f[{}]); "
 -                                   "ctx->f[{}] = FPU_DIV_S(ctx->f[{}], ctx->f[{}]); }}",
--                                   ft, fd, fs, ft);
+-                                   fs, ft, fd, fs, ft);
 +                // The EE has no Inf/NaN: x/0 gives +-max (sign of fs xor ft) and D, 0/0 gives I (ps2fp::div).
 +                return fmt::format("ctx->f[{}] = FPU_DIV_SF(ctx, ctx->f[{}], ctx->f[{}]);", fd, fs, ft);
              case COP1_S_SQRT:
                  // The R5900 encodes SQRT.S as fd, ft (fs is zero), unlike MIPS-I's fd, fs.
--                return fmt::format("ctx->f[{}] = FPU_SQRT_S(ctx->f[{}]);", fd, ft);
+-                return fmt::format("{{ ps2_fsqrt_flags(ctx->fcr31, ctx->f[{}]); ctx->f[{}] = FPU_SQRT_S(ctx->f[{}]); }}",
+-                                   ft, fd, ft);
 +                return fmt::format("ctx->f[{}] = FPU_SQRT_SF(ctx, ctx->f[{}]);", fd, ft);
              case COP1_S_ABS:
                  return fmt::format("ctx->f[{}] = FPU_ABS_S(ctx->f[{}]);", fd, fs);
              case COP1_S_MOV:
-@@ -78,25 +75,25 @@ namespace ps2recomp
+@@ -77,27 +73,25 @@ namespace ps2recomp
                  return fmt::format("{{ int32_t tmp = FPU_CVT_W_S(ctx->f[{}]); std::memcpy(&ctx->f[{}], &tmp, sizeof(tmp)); }}", fs, fd);
              case COP1_S_RSQRT:
                  // RSQRT.S fd, fs, ft computes fs / sqrt(ft), not 1 / sqrt(fs).
--                return fmt::format("ctx->f[{}] = FPU_RSQRT_S(ctx->f[{}], ctx->f[{}]);", fd, fs, ft);
+-                return fmt::format("{{ ps2_frsqrt_flags(ctx->fcr31, ctx->f[{}], ctx->f[{}]); "
+-                                   "ctx->f[{}] = FPU_RSQRT_S(ctx->f[{}], ctx->f[{}]); }}",
+-                                   fs, ft, fd, fs, ft);
 +                return fmt::format("ctx->f[{}] = FPU_RSQRT_SF(ctx, ctx->f[{}], ctx->f[{}]);", fd, fs, ft);
              case COP1_S_ADDA:
 -                return fmt::format("FPU_SET_ACC(ctx, FPU_ADD_S(ctx->f[{}], ctx->f[{}]));", fs, ft);
@@ -114,7 +98,7 @@ index fb18f91..ce52eb5 100644
          // Initialize VU0 registers. VF0 is hardwired to (0,0,0,1) in every context (threads, handlers).
          vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index c84c92c..f04a667 100644
+index f8b4d60..fad93ee 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -13,6 +13,7 @@
@@ -139,14 +123,24 @@ index c84c92c..f04a667 100644
  // Checked against the hardware results in ps2autotests (tests/cpu/ee_fpu).
  #if defined(_MSC_VER)
  #define PS2_FLOAT_NOINLINE __declspec(noinline)
-@@ -167,150 +168,242 @@ inline bool ps2_fspecial(float x)
+@@ -167,195 +168,258 @@ inline bool ps2_fspecial(float x)
      return t != 0u && (t - 0x00800000u) >= 0x7F000000u;
  }
  
 -inline double ps2_to_double(float x)
-+// Operands or results the host cannot represent go through the ps2fp integer reference (include/ps2fp.h),
-+// which also reports the FCR31 flags.
-+inline float ps2_fp_result(ps2fp::Result r, uint32_t *fcr31)
++// FCR31 bits as the EE Core Users Manual names them.
++constexpr uint32_t PS2_FCR31_I = 0x00020000u;  // invalid operation
++constexpr uint32_t PS2_FCR31_D = 0x00010000u;  // division by zero
++constexpr uint32_t PS2_FCR31_SI = 0x00000040u; // sticky I
++constexpr uint32_t PS2_FCR31_SD = 0x00000020u; // sticky D
++// Only these FCR31 bits can be written (C, I, D, O, U and the four sticky flags); bits 0 and 24 always read as 1.
++// FCR0 to FCR15 read the FPU revision, FCR16 to FCR31 read FCR31. All measured on hardware (ps2autotests ee_fpu/fcr).
++constexpr uint32_t PS2_FCR31_WRITABLE = 0x0083C078u;
++constexpr uint32_t PS2_FCR31_READ_ONES = 0x01000001u;
++constexpr uint32_t PS2_FCR0_REVISION = 0x00002E30u;
++
++// What CFC1 returns for FCR number fcr, given the stored FCR31.
++inline uint32_t ps2_fcr_read(uint32_t fcr, uint32_t fcr31)
  {
 -    uint32_t b = std::bit_cast<uint32_t>(x);
 -    const uint32_t exponent = b & PS2_FLOAT_EXP_MASK;
@@ -155,13 +149,13 @@ index c84c92c..f04a667 100644
 -    if (exponent == PS2_FLOAT_EXP_MASK)
 -        return static_cast<double>(std::bit_cast<float>(b - 0x00800000u)) * 2.0;
 -    return static_cast<double>(x);
-+    if (fcr31)
-+        *fcr31 |= ps2fp::eeFcr31Bits(r.flags);
-+    return std::bit_cast<float>(r.value);
++    return fcr < 16u ? PS2_FCR0_REVISION : ((fcr31 & PS2_FCR31_WRITABLE) | PS2_FCR31_READ_ONES);
  }
  
 -inline float ps2_from_double(double d)
-+PS2_FLOAT_NOINLINE inline float ps2_fadd_slow(float a, float b, uint32_t *fcr31 = nullptr)
++// Operands or results the host cannot represent go through the ps2fp integer reference (include/ps2fp.h),
++// which also reports the FCR31 flags.
++inline float ps2_fp_result(ps2fp::Result r, uint32_t *fcr31)
  {
 -    const double magnitude = std::fabs(d);
 -    const uint32_t sign = std::signbit(d) ? PS2_FLOAT_SIGN_MASK : 0u;
@@ -170,122 +164,64 @@ index c84c92c..f04a667 100644
 -    if (magnitude < 0x1p-126)
 -        return std::bit_cast<float>(sign);
 -    if (magnitude >= 0x1p128)
-+    return ps2_fp_result(ps2fp::add(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
-+}
-+
-+PS2_FLOAT_NOINLINE inline float ps2_fsub_slow(float a, float b, uint32_t *fcr31 = nullptr)
-+{
-+    return ps2_fp_result(ps2fp::sub(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
-+}
-+
-+PS2_FLOAT_NOINLINE inline float ps2_fmul_slow(float a, float b, uint32_t *fcr31 = nullptr)
-+{
-+    return ps2_fp_result(ps2fp::mul(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
-+}
-+
-+PS2_FLOAT_NOINLINE inline float ps2_fdiv_slow(float a, float b, uint32_t *fcr31 = nullptr)
-+{
-+    return ps2_fp_result(ps2fp::div(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
-+}
-+
-+PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a, uint32_t *fcr31 = nullptr)
-+{
-+    return ps2_fp_result(ps2fp::sqrt(std::bit_cast<uint32_t>(a)), fcr31);
-+}
-+
-+PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b, uint32_t *fcr31 = nullptr)
-+{
-+    return ps2_fp_result(ps2fp::rsqrt(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
-+}
-+
-+// True when the host result r of a op b is also the PS2 result, with no flags: a and b are zero or normal
-+// below exponent 255, and r is normal below FLT_MAX (an overflow chopped by the EE thread's rounding mode
-+// gives FLT_MAX) or a zero that a zero operand gave (a zero from nonzero operands may be a flushed underflow).
-+inline bool ps2_fall_normal(float a, float b, float r)
-+{
-+    const uint32_t ma = std::bit_cast<uint32_t>(a) & 0x7FFFFFFFu;
-+    const uint32_t mb = std::bit_cast<uint32_t>(b) & 0x7FFFFFFFu;
-+    const uint32_t mr = std::bit_cast<uint32_t>(r) & 0x7FFFFFFFu;
-+    const bool operands = (ma == 0u || ma - 0x00800000u < 0x7F000000u) && (mb == 0u || mb - 0x00800000u < 0x7F000000u);
-+    return operands && (mr - 0x00800000u < 0x7EFFFFFFu || (mr == 0u && (ma == 0u || mb == 0u)));
-+}
-+
-+// The multiplier's Booth rows: with a power-of-two multiplicand (fs mantissa 0) every row that ft makes
-+// negative below column 15 costs 2^15 of the product, one ulp of the result (ps2fp::mul). True when ft
-+// has such a row: an odd bit 1..15 that is set without both bits below it set.
-+inline bool ps2_fmul_booth_low(uint32_t fs, uint32_t ft)
-+{
-+    const uint32_t x = ft & 0xFFFFu;
-+    return (fs & 0x007FFFFFu) == 0u && (fs & 0x7F800000u) != 0u && (x & ~((x << 1) & (x << 2)) & 0xAAAAu) != 0u;
-+}
-+
-+// a + b with the smaller operand's bits below the larger operand's LSB cut first (ps2fp::add). The cut only
-+// matters to an effective subtraction, whose host result it makes exact; a same-sign sum chopped by the
-+// EE thread's rounding mode already equals the cut one.
-+inline float ps2_fadd_cut(uint32_t a, uint32_t b)
-+{
-+    if ((a ^ b) >> 31)
-     {
+-    {
 -        // Convert one exponent lower, then put the exponent back as 255.
 -        const uint32_t b = std::bit_cast<uint32_t>(static_cast<float>(d * 0.5));
 -        if ((b & PS2_FLOAT_EXP_MASK) == PS2_FLOAT_EXP_MASK)
 -            return std::bit_cast<float>(sign | PS2_FLOAT_MAX_BITS);
 -        return std::bit_cast<float>(b + 0x00800000u);
-+        uint32_t &small = (a & 0x7FFFFFFFu) < (b & 0x7FFFFFFFu) ? a : b;
-+        const uint32_t big = &small == &a ? b : a;
-+        const uint32_t gap = ((big >> 23) & 0xFFu) - ((small >> 23) & 0xFFu);
-+        small &= gap >= 24u ? 0x80000000u : ~((1u << gap) - 1u);
-     }
+-    }
 -    // A value that rounds up to 2^128 comes out as the host's Inf pattern, which is 2^128 on the PS2.
 -    return static_cast<float>(d);
-+    return std::bit_cast<float>(a) + std::bit_cast<float>(b);
++    if (fcr31)
++        *fcr31 |= ps2fp::eeFcr31Bits(r.flags);
++    return std::bit_cast<float>(r.value);
  }
  
 -PS2_FLOAT_NOINLINE inline float ps2_fadd_slow(float a, float b)
-+inline float ps2_fadd(float a, float b, uint32_t *fcr31 = nullptr)
++PS2_FLOAT_NOINLINE inline float ps2_fadd_slow(float a, float b, uint32_t *fcr31 = nullptr)
  {
 -    // Zero operands and results end up here too; the host result is right for them.
 -    const float r = a + b;
 -    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
 -        return r;
 -    return ps2_from_double(ps2_to_double(a) + ps2_to_double(b));
-+    const float r = ps2_fadd_cut(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b));
-+    return ps2_fall_normal(a, b, r) ? r : ps2_fadd_slow(a, b, fcr31);
++    return ps2_fp_result(ps2fp::add(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
  }
  
 -PS2_FLOAT_NOINLINE inline float ps2_fsub_slow(float a, float b)
-+inline float ps2_fsub(float a, float b, uint32_t *fcr31 = nullptr)
++PS2_FLOAT_NOINLINE inline float ps2_fsub_slow(float a, float b, uint32_t *fcr31 = nullptr)
  {
 -    // Zero operands and results end up here too; the host result is right for them.
 -    const float r = a - b;
 -    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
 -        return r;
 -    return ps2_from_double(ps2_to_double(a) - ps2_to_double(b));
-+    const float r = ps2_fadd_cut(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b) ^ 0x80000000u);
-+    return ps2_fall_normal(a, b, r) ? r : ps2_fsub_slow(a, b, fcr31);
++    return ps2_fp_result(ps2fp::sub(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
  }
  
 -PS2_FLOAT_NOINLINE inline float ps2_fmul_slow(float a, float b)
-+inline float ps2_fmul(float a, float b, uint32_t *fcr31 = nullptr)
++PS2_FLOAT_NOINLINE inline float ps2_fmul_slow(float a, float b, uint32_t *fcr31 = nullptr)
  {
 -    // Zero operands and results end up here too; the host result is right for them.
-     const float r = a * b;
+-    const float r = a * b;
 -    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
 -        return r;
 -    return ps2_from_double(ps2_to_double(a) * ps2_to_double(b));
-+    if (!ps2_fall_normal(a, b, r))
-+        return ps2_fmul_slow(a, b, fcr31);
-+    return ps2_fmul_booth_low(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b))
-+               ? std::bit_cast<float>(std::bit_cast<uint32_t>(r) - 1u)
-+               : r;
++    return ps2_fp_result(ps2fp::mul(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
++}
++
++// DIV.S, SQRT.S and RSQRT.S clear the I and D cause bits before setting their own; the sticky bits stay.
++inline float ps2_fp_divide_result(ps2fp::Result r, uint32_t *fcr31)
++{
++    if (fcr31)
++        *fcr31 &= ~(PS2_FCR31_I | PS2_FCR31_D);
++    return ps2_fp_result(r, fcr31);
  }
  
 -// A zero divisor gives +-max with the sign of fs xor ft.
 -PS2_FLOAT_NOINLINE inline float ps2_fdiv_slow(float a, float b)
-+// A float with exponent 1..254 from a double, chopped or rounded to nearest, or 0 when there is none: the
-+// callers then take the reference path. Nearest never meets a tie here: a reciprocal or a square root of a
-+// 24-bit mantissa is never halfway between two floats, nor within a double ulp of it.
-+inline uint32_t ps2_float_bits_of(double d, bool nearest)
++PS2_FLOAT_NOINLINE inline float ps2_fdiv_slow(float a, float b, uint32_t *fcr31 = nullptr)
  {
 -    const uint32_t ua = std::bit_cast<uint32_t>(a);
 -    const uint32_t ub = std::bit_cast<uint32_t>(b);
@@ -295,6 +231,117 @@ index c84c92c..f04a667 100644
 -    if (!(ps2_fspecial(a) | ps2_fspecial(b) | ps2_fspecial(r)))
 -        return r;
 -    return ps2_from_double(ps2_to_double(a) / ps2_to_double(b));
++    return ps2_fp_divide_result(ps2fp::div(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
+ }
+ 
+-// sqrt(|ft|); the result is never negative, sqrt(-0) is +0.
+-PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a)
++PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a, uint32_t *fcr31 = nullptr)
+ {
+-    if ((std::bit_cast<uint32_t>(a) & PS2_FLOAT_EXP_MASK) == 0u)
+-        return 0.0f;
+-    return ps2_from_double(std::sqrt(std::fabs(ps2_to_double(a))));
++    return ps2_fp_divide_result(ps2fp::sqrt(std::bit_cast<uint32_t>(a)), fcr31);
+ }
+ 
+-// fs / sqrt(|ft|). The sign of ft is ignored everywhere, so a zero ft gives +-max with the sign of fs alone.
+-PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
++PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b, uint32_t *fcr31 = nullptr)
+ {
+-    if ((std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK) == 0u)
+-        return std::bit_cast<float>((std::bit_cast<uint32_t>(a) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
+-    // The root is rounded to a float before the division, as on the hardware.
+-    const float root = ps2_from_double(std::sqrt(std::fabs(ps2_to_double(b))));
+-    return ps2_from_double(ps2_to_double(a) / static_cast<double>(root));
++    return ps2_fp_divide_result(ps2fp::rsqrt(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)), fcr31);
+ }
+ 
+-// True when a, b and the host result r are all normal numbers, so r is also the PS2 result.
++// True when the host result r of a op b is also the PS2 result, with no flags: a and b are zero or normal
++// below exponent 255, and r is normal below FLT_MAX (an overflow chopped by the EE thread's rounding mode
++// gives FLT_MAX) or a zero that a zero operand gave (a zero from nonzero operands may be a flushed underflow).
+ inline bool ps2_fall_normal(float a, float b, float r)
+ {
+-    // Doubling drops the sign; adding one exponent step wraps exponent 255 round to 0 next to exponent 0.
+-    const uint32_t sa = std::bit_cast<uint32_t>(a) * 2u + 0x01000000u;
+-    const uint32_t sb = std::bit_cast<uint32_t>(b) * 2u + 0x01000000u;
+-    const uint32_t sr = std::bit_cast<uint32_t>(r) * 2u + 0x01000000u;
+-    uint32_t lowest = sa < sb ? sa : sb;
+-    lowest = lowest < sr ? lowest : sr;
+-    return lowest >= 0x02000000u;
++    const uint32_t ma = std::bit_cast<uint32_t>(a) & 0x7FFFFFFFu;
++    const uint32_t mb = std::bit_cast<uint32_t>(b) & 0x7FFFFFFFu;
++    const uint32_t mr = std::bit_cast<uint32_t>(r) & 0x7FFFFFFFu;
++    const bool operands = (ma == 0u || ma - 0x00800000u < 0x7F000000u) && (mb == 0u || mb - 0x00800000u < 0x7F000000u);
++    return operands && (mr - 0x00800000u < 0x7EFFFFFFu || (mr == 0u && (ma == 0u || mb == 0u)));
+ }
+ 
+-// The same test on the result alone. An exponent-255 operand always leaves exponent 255 in the host result
+-// of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
+-inline bool ps2_fnormal(float r)
++// The multiplier's Booth rows: with a power-of-two multiplicand (fs mantissa 0) every row that ft makes
++// negative below column 15 costs 2^15 of the product, one ulp of the result (ps2fp::mul). True when ft
++// has such a row: an odd bit 1..15 that is set without both bits below it set.
++inline bool ps2_fmul_booth_low(uint32_t fs, uint32_t ft)
+ {
+-    return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
++    const uint32_t x = ft & 0xFFFFu;
++    return (fs & 0x007FFFFFu) == 0u && (fs & 0x7F800000u) != 0u && (x & ~((x << 1) & (x << 2)) & 0xAAAAu) != 0u;
+ }
+ 
+-inline float ps2_fadd(float a, float b)
++// a + b with the smaller operand's bits below the larger operand's LSB cut first (ps2fp::add). The cut only
++// matters to an effective subtraction, whose host result it makes exact; a same-sign sum chopped by the
++// EE thread's rounding mode already equals the cut one.
++inline float ps2_fadd_cut(uint32_t a, uint32_t b)
+ {
+-    const float r = a + b;
+-    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
++    if ((a ^ b) >> 31)
++    {
++        uint32_t &small = (a & 0x7FFFFFFFu) < (b & 0x7FFFFFFFu) ? a : b;
++        const uint32_t big = &small == &a ? b : a;
++        const uint32_t gap = ((big >> 23) & 0xFFu) - ((small >> 23) & 0xFFu);
++        small &= gap >= 24u ? 0x80000000u : ~((1u << gap) - 1u);
++    }
++    return std::bit_cast<float>(a) + std::bit_cast<float>(b);
+ }
+ 
+-inline float ps2_fsub(float a, float b)
++inline float ps2_fadd(float a, float b, uint32_t *fcr31 = nullptr)
+ {
+-    const float r = a - b;
+-    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
++    const float r = ps2_fadd_cut(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b));
++    return ps2_fall_normal(a, b, r) ? r : ps2_fadd_slow(a, b, fcr31);
+ }
+ 
+-inline float ps2_fmul(float a, float b)
++inline float ps2_fsub(float a, float b, uint32_t *fcr31 = nullptr)
++{
++    const float r = ps2_fadd_cut(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b) ^ 0x80000000u);
++    return ps2_fall_normal(a, b, r) ? r : ps2_fsub_slow(a, b, fcr31);
++}
++
++inline float ps2_fmul(float a, float b, uint32_t *fcr31 = nullptr)
+ {
+     const float r = a * b;
+-    return ps2_fnormal(r) ? r : ps2_fmul_slow(a, b);
++    if (!ps2_fall_normal(a, b, r))
++        return ps2_fmul_slow(a, b, fcr31);
++    return ps2_fmul_booth_low(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b))
++               ? std::bit_cast<float>(std::bit_cast<uint32_t>(r) - 1u)
++               : r;
+ }
+ 
+-inline float ps2_fdiv(float a, float b)
++// A float with exponent 1..254 from a double, chopped or rounded to nearest, or 0 when there is none: the
++// callers then take the reference path. Nearest never meets a tie here: a reciprocal or a square root of a
++// 24-bit mantissa is never halfway between two floats, nor within a double ulp of it.
++inline uint32_t ps2_float_bits_of(double d, bool nearest)
+ {
+-    const float r = a / b;
+-    return ps2_fall_normal(a, b, r) ? r : ps2_fdiv_slow(a, b);
 +    const uint64_t bits = std::bit_cast<uint64_t>(d);
 +    const uint64_t magnitude = (bits & 0x7FFFFFFFFFFFFFFFull) + (nearest ? (uint64_t{1} << 28) : 0u);
 +    const int64_t exponent = static_cast<int64_t>(magnitude >> 52) - 1023 + 127;
@@ -304,28 +351,22 @@ index c84c92c..f04a667 100644
 +           (static_cast<uint32_t>(magnitude >> 29) & 0x007FFFFFu);
  }
  
--// sqrt(|ft|); the result is never negative, sqrt(-0) is +0.
--PS2_FLOAT_NOINLINE inline float ps2_fsqrt_slow(float a)
+-inline float ps2_fsqrt(float a)
 +// True when x is a normal float below exponent 255.
 +inline bool ps2_fordinary(uint32_t x)
  {
--    if ((std::bit_cast<uint32_t>(a) & PS2_FLOAT_EXP_MASK) == 0u)
--        return 0.0f;
--    return ps2_from_double(std::sqrt(std::fabs(ps2_to_double(a))));
+-    const float r = std::sqrt(a);
+-    return ps2_fall_normal(a, a, r) ? r : ps2_fsqrt_slow(a);
 +    return ((x >> 23) & 0xFFu) - 1u < 254u;
  }
  
--// fs / sqrt(|ft|). The sign of ft is ignored everywhere, so a zero ft gives +-max with the sign of fs alone.
--PS2_FLOAT_NOINLINE inline float ps2_frsqrt_slow(float a, float b)
+-inline float ps2_frsqrt(float a, float b)
 +// DIV as ps2fp::div: the divisor mantissa's reciprocal rounded to nearest, times the dividend, chopped.
 +// Exact in double: the product of two 24-bit mantissas and a power of two.
 +inline float ps2_fdiv(float a, float b, uint32_t *fcr31 = nullptr)
  {
--    if ((std::bit_cast<uint32_t>(b) & PS2_FLOAT_EXP_MASK) == 0u)
--        return std::bit_cast<float>((std::bit_cast<uint32_t>(a) & PS2_FLOAT_SIGN_MASK) | PS2_FLOAT_MAX_BITS);
--    // The root is rounded to a float before the division, as on the hardware.
--    const float root = ps2_from_double(std::sqrt(std::fabs(ps2_to_double(b))));
--    return ps2_from_double(ps2_to_double(a) / static_cast<double>(root));
+-    const float r = a / std::sqrt(b);
+-    return ps2_fall_normal(a, b, r) ? r : ps2_frsqrt_slow(a, b);
 +    const uint32_t ia = std::bit_cast<uint32_t>(a), ib = std::bit_cast<uint32_t>(b);
 +    if (ps2_fordinary(ia) && ps2_fordinary(ib))
 +    {
@@ -339,8 +380,16 @@ index c84c92c..f04a667 100644
 +    return ps2_fdiv_slow(a, b, fcr31);
  }
  
--// True when a, b and the host result r are all normal numbers, so r is also the PS2 result.
--inline bool ps2_fall_normal(float a, float b, float r)
+-// FCR31 bits as the EE Core Users Manual names them.
+-constexpr uint32_t PS2_FCR31_I = 0x00020000u;  // invalid operation
+-constexpr uint32_t PS2_FCR31_D = 0x00010000u;  // division by zero
+-constexpr uint32_t PS2_FCR31_SI = 0x00000040u; // sticky I
+-constexpr uint32_t PS2_FCR31_SD = 0x00000020u; // sticky D
+-// Only these FCR31 bits can be written (C, I, D, O, U and the four sticky flags); bits 0 and 24 always read as 1.
+-// FCR0 to FCR15 read the FPU revision, FCR16 to FCR31 read FCR31. All measured on hardware (ps2autotests ee_fpu/fcr).
+-constexpr uint32_t PS2_FCR31_WRITABLE = 0x0083C078u;
+-constexpr uint32_t PS2_FCR31_READ_ONES = 0x01000001u;
+-constexpr uint32_t PS2_FCR0_REVISION = 0x00002E30u;
 +// SQRT as ps2fp::sqrt: rounded to nearest.
 +inline float ps2_fsqrt(float a, uint32_t *fcr31 = nullptr)
 +{
@@ -353,17 +402,13 @@ index c84c92c..f04a667 100644
 +    }
 +    return ps2_fsqrt_slow(a, fcr31);
 +}
-+
+ 
+-// What CFC1 returns for FCR number fcr, given the stored FCR31.
+-inline uint32_t ps2_fcr_read(uint32_t fcr, uint32_t fcr31)
 +// RSQRT as ps2fp::rsqrt: a / sqrt(b), each step as above.
 +inline float ps2_frsqrt(float a, float b, uint32_t *fcr31 = nullptr)
  {
--    // Doubling drops the sign; adding one exponent step wraps exponent 255 round to 0 next to exponent 0.
--    const uint32_t sa = std::bit_cast<uint32_t>(a) * 2u + 0x01000000u;
--    const uint32_t sb = std::bit_cast<uint32_t>(b) * 2u + 0x01000000u;
--    const uint32_t sr = std::bit_cast<uint32_t>(r) * 2u + 0x01000000u;
--    uint32_t lowest = sa < sb ? sa : sb;
--    lowest = lowest < sr ? lowest : sr;
--    return lowest >= 0x02000000u;
+-    return fcr < 16u ? PS2_FCR0_REVISION : ((fcr31 & PS2_FCR31_WRITABLE) | PS2_FCR31_READ_ONES);
 +    const uint32_t ib = std::bit_cast<uint32_t>(b);
 +    if (ps2_fordinary(ib) && !(ib >> 31))
 +    {
@@ -377,50 +422,50 @@ index c84c92c..f04a667 100644
 +        }
 +    }
 +    return ps2_frsqrt_slow(a, b, fcr31);
- }
- 
--// The same test on the result alone. An exponent-255 operand always leaves exponent 255 in the host result
--// of an addition, subtraction or multiplication (Inf or NaN), so this finds those operands as well.
--inline bool ps2_fnormal(float r)
++}
++
 +// MADD/MSUB: the product is rounded first; a product that overflows gives the saturated product
 +// whatever ACC holds (ps2autotests muldiv.expected).
 +PS2_FLOAT_NOINLINE inline float ps2_fmadd_slow(float acc, float a, float b, bool subtract, uint32_t *fcr31)
- {
--    return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
++{
 +    const uint32_t accBits = std::bit_cast<uint32_t>(acc);
 +    const uint32_t fs = std::bit_cast<uint32_t>(a);
 +    const uint32_t ft = std::bit_cast<uint32_t>(b);
 +    return ps2_fp_result(subtract ? ps2fp::msub(accBits, fs, ft) : ps2fp::madd(accBits, fs, ft), fcr31);
  }
  
--inline float ps2_fadd(float a, float b)
+-// A zero exponent counts as zero, as in the divide helpers above.
+-inline bool ps2_fzero(float x)
 +inline float ps2_fmadd(float acc, float a, float b, uint32_t *fcr31 = nullptr)
  {
--    const float r = a + b;
--    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
+-    return (std::bit_cast<uint32_t>(x) & PS2_FLOAT_EXP_MASK) == 0u;
 +    const float product = a * b;
 +    if (!ps2_fall_normal(a, b, product) || ps2_fspecial(acc))
 +        return ps2_fmadd_slow(acc, a, b, false, fcr31);
 +    return ps2_fadd(acc, ps2_fmul(a, b), fcr31);
  }
  
--inline float ps2_fsub(float a, float b)
+-// Flags of DIV.S fs / ft: 0/0 sets I and SI, x/0 sets D and SD. I and D are cleared first.
+-inline void ps2_fdiv_flags(uint32_t &fcr31, float fs, float ft)
 +inline float ps2_fmsub(float acc, float a, float b, uint32_t *fcr31 = nullptr)
  {
--    const float r = a - b;
--    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
+-    fcr31 &= ~(PS2_FCR31_I | PS2_FCR31_D);
+-    if (ps2_fzero(ft))
+-        fcr31 |= ps2_fzero(fs) ? (PS2_FCR31_I | PS2_FCR31_SI) : (PS2_FCR31_D | PS2_FCR31_SD);
 +    const float product = a * b;
 +    if (!ps2_fall_normal(a, b, product) || ps2_fspecial(acc))
 +        return ps2_fmadd_slow(acc, a, b, true, fcr31);
 +    return ps2_fsub(acc, ps2_fmul(a, b), fcr31);
  }
  
--inline float ps2_fmul(float a, float b)
+-// Flags of SQRT.S ft: a set sign bit sets I and SI. I and D are cleared first.
+-inline void ps2_fsqrt_flags(uint32_t &fcr31, float ft)
 +// CVT.W.S truncates toward zero and saturates: 2^31 and above give 0x7FFFFFFF, an exponent-255 value too.
 +inline int32_t ps2_cvt_w_s(float a)
  {
--    const float r = a * b;
--    return ps2_fnormal(r) ? r : ps2_fmul_slow(a, b);
+-    fcr31 &= ~(PS2_FCR31_I | PS2_FCR31_D);
+-    if (std::bit_cast<uint32_t>(ft) & PS2_FLOAT_SIGN_MASK)
+-        fcr31 |= PS2_FCR31_I | PS2_FCR31_SI;
 +    const uint32_t bits = std::bit_cast<uint32_t>(a);
 +    const uint32_t exponent = (bits >> 23) & 0xFFu;
 +    if (exponent < 158u) // |a| < 2^31: below 1 (zero and denormals too) is 0, else the host conversion truncates
@@ -428,54 +473,41 @@ index c84c92c..f04a667 100644
 +    return (bits >> 31) ? INT32_MIN : INT32_MAX;
  }
  
--inline float ps2_fdiv(float a, float b)
+-// Flags of RSQRT.S fs / sqrt(ft): the SQRT.S flags for ft, then the DIV.S zero-divisor flags.
+-inline void ps2_frsqrt_flags(uint32_t &fcr31, float fs, float ft)
 +// C.cond.S: no unordered values on the PS2, a denormal compares as zero and +0 == -0.
 +inline int64_t ps2_fcompare_key(float a)
  {
--    const float r = a / b;
--    return ps2_fall_normal(a, b, r) ? r : ps2_fdiv_slow(a, b);
+-    ps2_fsqrt_flags(fcr31, ft);
+-    if (ps2_fzero(ft))
+-        fcr31 |= ps2_fzero(fs) ? (PS2_FCR31_I | PS2_FCR31_SI) : (PS2_FCR31_D | PS2_FCR31_SD);
 +    const uint32_t bits = std::bit_cast<uint32_t>(a);
 +    if ((bits & PS2_FLOAT_EXP_MASK) == 0u)
 +        return 0;
 +    const int64_t magnitude = bits & 0x7FFFFFFFu;
 +    return (bits & PS2_FLOAT_SIGN_MASK) ? -magnitude : magnitude;
- }
- 
--inline float ps2_fsqrt(float a)
++}
++
 +// MAX.S/MIN.S order the raw sign/magnitude encoding (-0 below +0) and return an operand unchanged.
 +inline int32_t ps2_forder_key(uint32_t bits)
- {
--    const float r = std::sqrt(a);
--    return ps2_fall_normal(a, a, r) ? r : ps2_fsqrt_slow(a);
++{
 +    return static_cast<int32_t>(bits ^ ((bits >> 31) * 0x7FFFFFFFu));
- }
- 
--inline float ps2_frsqrt(float a, float b)
++}
++
 +inline float ps2_fmax(float a, float b)
- {
--    const float r = a / std::sqrt(b);
--    return ps2_fall_normal(a, b, r) ? r : ps2_frsqrt_slow(a, b);
++{
 +    const uint32_t ia = std::bit_cast<uint32_t>(a), ib = std::bit_cast<uint32_t>(b);
 +    return ps2_forder_key(ia) >= ps2_forder_key(ib) ? a : b;
- }
- 
++}
++
 +inline float ps2_fmin(float a, float b)
 +{
 +    const uint32_t ia = std::bit_cast<uint32_t>(a), ib = std::bit_cast<uint32_t>(b);
 +    return ps2_forder_key(ia) <= ps2_forder_key(ib) ? a : b;
-+}
-+
-+// FCR31: bits 24 and 0 read as one; the writable bits are the sticky flags (3-6), the cause bits (14-17)
-+// and the condition bit 23 (ps2autotests tests/cpu/ee_fpu/fcr.expected).
-+constexpr uint32_t PS2_FCR31_FIXED = 0x01000001u;
-+constexpr uint32_t PS2_FCR31_WRITABLE = 0x0083C078u;
-+// FCR0 (implementation/revision) and FCR1-15 read 0x2E30; FCR16-30 read FCR31.
-+constexpr uint32_t PS2_FCR0_VALUE = 0x00002E30u;
-+
+ }
+ 
  // CVT.S.W rounds toward zero: an integer with more than 24 significant bits loses its low bits instead of
- // rounding to the nearest float (0x7FFFFFFF gives 0x4EFFFFFF, not 2^31). Checked against ps2autotests
- // tests/cpu/ee_fpu/convert.expected.
-@@ -357,15 +450,25 @@ PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
+@@ -404,15 +468,25 @@ PS2_FLOAT_NOINLINE inline __m128 ps2_vslow(__m128 a, __m128 b, Ps2VecOp op)
      return _mm_load_ps(lr);
  }
  
@@ -505,7 +537,7 @@ index c84c92c..f04a667 100644
      return _mm_castsi128_ps(_mm_andnot_si128(flush, _mm_castps_si128(r)));
  }
  
-@@ -379,9 +482,23 @@ inline __m128 ps2_vsub(__m128 a, __m128 b)
+@@ -426,9 +500,23 @@ inline __m128 ps2_vsub(__m128 a, __m128 b)
      return ps2_vfinish(a, b, _mm_sub_ps(a, b), Ps2VecOp::Sub);
  }
  
@@ -530,7 +562,7 @@ index c84c92c..f04a667 100644
  }
  
  // A VU comparison orders the entire sign/magnitude encoding, including signed zero.
-@@ -887,6 +1004,15 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
+@@ -940,6 +1028,15 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
  
  // FPU (COP1) operations
  #define FPU_SET_ACC(ctx, res) (ctx->f_acc = res)
@@ -546,7 +578,7 @@ index c84c92c..f04a667 100644
  #define FPU_ADD_S(a, b) ps2_fadd((float)(a), (float)(b))
  #define FPU_SUB_S(a, b) ps2_fsub((float)(a), (float)(b))
  #define FPU_MUL_S(a, b) ps2_fmul((float)(a), (float)(b))
-@@ -906,24 +1032,26 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
+@@ -959,24 +1056,26 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
  #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
  #define FPU_CVT_S_W(a) ps2_cvt_s_w((int32_t)(a))
  #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
@@ -1024,20 +1056,9 @@ index 0000000..e5d56c1
 +    }
 +}
 diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
-index 9355a2f..2ff2775 100644
+index a42c2ef..87108b3 100644
 --- a/ps2xTest/src/code_generator_tests.cpp
 +++ b/ps2xTest/src/code_generator_tests.cpp
-@@ -1052,8 +1052,8 @@ void register_code_generator_tests()
- 
-             std::string ctc1Code = gen.translateInstruction(ctc1);
-             printGeneratedCode("FCR access uses CFC1/CTC1 (CTC1)", ctc1Code);
--            t.IsTrue(ctc1Code.find("ctx->fcr31 = GPR_U32(ctx, 4) & 0x0183FFFF") != std::string::npos,
--                     "CTC1 FCR31 should mask and write fcr31");
-+            t.IsTrue(ctc1Code.find("ctx->fcr31 = (GPR_U32(ctx, 4) & PS2_FCR31_WRITABLE) | PS2_FCR31_FIXED") != std::string::npos,
-+                     "CTC1 FCR31 should keep the writable bits and the fixed ones");
-             t.IsTrue(ctc1Code.find("ignored") == std::string::npos, "CTC1 FCR31 should not be ignored");
-         });
- 
 @@ -1071,7 +1071,7 @@ void register_code_generator_tests()
  
              std::string code = gen.translateInstruction(sqrt);
@@ -1047,3 +1068,85 @@ index 9355a2f..2ff2775 100644
                       "SQRT.S should take the square root of ft into fd");
          });
  
+diff --git a/ps2xTest/src/ps2_float_semantics_tests.cpp b/ps2xTest/src/ps2_float_semantics_tests.cpp
+index 3b76370..bbd4891 100644
+--- a/ps2xTest/src/ps2_float_semantics_tests.cpp
++++ b/ps2xTest/src/ps2_float_semantics_tests.cpp
+@@ -259,60 +259,56 @@ void register_ps2_float_semantics_tests()
+         {
+             // sqrt(-1), 0/0 and 1/0 from ps2autotests tests/cpu/ee_fpu/fcr.expected.
+             uint32_t fcr31 = 0u;
+-            ps2_fsqrt_flags(fcr31, -1.0f);
++            ps2_fsqrt(-1.0f, &fcr31);
+             t.Equals(ps2_fcr_read(31u, fcr31), 0x01020041u, "sqrt(-1) should set I and SI");
+ 
+             fcr31 = 0u;
+-            ps2_fdiv_flags(fcr31, 0.0f, 0.0f);
++            ps2_fdiv(0.0f, 0.0f, &fcr31);
+             t.Equals(ps2_fcr_read(31u, fcr31), 0x01020041u, "0/0 should set I and SI");
+ 
+             fcr31 = 0u;
+-            ps2_fdiv_flags(fcr31, 1.0f, 0.0f);
++            ps2_fdiv(1.0f, 0.0f, &fcr31);
+             t.Equals(ps2_fcr_read(31u, fcr31), 0x01010021u, "1/0 should set D and SD");
+ 
+             // A later valid division clears I and D but keeps the sticky flags.
+-            ps2_fdiv_flags(fcr31, 1.0f, 2.0f);
++            ps2_fdiv(1.0f, 2.0f, &fcr31);
+             t.Equals(fcr31, PS2_FCR31_SD, "a valid DIV.S should clear D and keep SD");
+ 
+             // A zero exponent counts as zero, so a denormal divisor is a division by zero.
+             fcr31 = 0u;
+-            ps2_fdiv_flags(fcr31, 1.0f, floatOf(0x00000001u));
++            ps2_fdiv(1.0f, floatOf(0x00000001u), &fcr31);
+             t.Equals(fcr31, PS2_FCR31_D | PS2_FCR31_SD, "a denormal divisor should set D and SD");
+ 
+             fcr31 = 0u;
+-            ps2_frsqrt_flags(fcr31, 1.0f, 0.0f);
++            ps2_frsqrt(1.0f, 0.0f, &fcr31);
+             t.Equals(fcr31, PS2_FCR31_D | PS2_FCR31_SD, "RSQRT.S 1/sqrt(0) should set D and SD");
+ 
+             fcr31 = 0u;
+-            ps2_frsqrt_flags(fcr31, 1.0f, -4.0f);
++            ps2_frsqrt(1.0f, -4.0f, &fcr31);
+             t.Equals(fcr31, PS2_FCR31_I | PS2_FCR31_SI, "RSQRT.S of a negative ft should set I and SI");
+ 
+             fcr31 = PS2_FCR31_I | PS2_FCR31_D;
+-            ps2_fsqrt_flags(fcr31, 4.0f);
++            ps2_fsqrt(4.0f, &fcr31);
+             t.Equals(fcr31, 0u, "a valid SQRT.S should clear I and D");
+         });
+ 
+-        tc.Run("DIV.S, SQRT.S and RSQRT.S update FCR31 before writing fd", [](TestCase &t)
++        tc.Run("DIV.S, SQRT.S and RSQRT.S pass FCR31 to the helper that computes fd", [](TestCase &t)
+         {
+             CodeGenerator gen({}, {});
+ 
+-            // fd = fs, so the flags must be computed from the operands before fd is overwritten.
++            // One call computes the result and the flags from the operands, so fd may be one of them.
+             const std::string div = gen.translateInstruction(makeCop1S(COP1_S_DIV, 3, 3, 4));
+-            const size_t divFlags = div.find("ps2_fdiv_flags(ctx->fcr31, ctx->f[3], ctx->f[4])");
+-            t.IsTrue(divFlags != std::string::npos, "DIV.S should update the flags but got: " + div);
+-            t.IsTrue(divFlags < div.find("ctx->f[3] = FPU_DIV_S"), "DIV.S should set the flags first but got: " + div);
++            t.IsTrue(div.find("ctx->f[3] = FPU_DIV_SF(ctx, ctx->f[3], ctx->f[4])") != std::string::npos,
++                     "DIV.S should update the flags but got: " + div);
+             t.IsTrue(div.find("0x100000") == std::string::npos, "DIV.S must not set bit 20 but got: " + div);
+ 
+-            Instruction sqrt = makeCop1S(COP1_S_SQRT, 4, 0, 4);
+-            const std::string sqrtCode = gen.translateInstruction(sqrt);
+-            const size_t sqrtFlags = sqrtCode.find("ps2_fsqrt_flags(ctx->fcr31, ctx->f[4])");
+-            t.IsTrue(sqrtFlags != std::string::npos, "SQRT.S should update the flags but got: " + sqrtCode);
+-            t.IsTrue(sqrtFlags < sqrtCode.find("ctx->f[4] = FPU_SQRT_S"), "SQRT.S should set the flags first but got: " + sqrtCode);
++            const std::string sqrtCode = gen.translateInstruction(makeCop1S(COP1_S_SQRT, 4, 0, 4));
++            t.IsTrue(sqrtCode.find("ctx->f[4] = FPU_SQRT_SF(ctx, ctx->f[4])") != std::string::npos,
++                     "SQRT.S should update the flags but got: " + sqrtCode);
+ 
+             const std::string rsqrt = gen.translateInstruction(makeCop1S(COP1_S_RSQRT, 4, 3, 4));
+-            const size_t rsqrtFlags = rsqrt.find("ps2_frsqrt_flags(ctx->fcr31, ctx->f[3], ctx->f[4])");
+-            t.IsTrue(rsqrtFlags != std::string::npos, "RSQRT.S should update the flags but got: " + rsqrt);
+-            t.IsTrue(rsqrtFlags < rsqrt.find("ctx->f[4] = FPU_RSQRT_S"), "RSQRT.S should set the flags first but got: " + rsqrt);
++            t.IsTrue(rsqrt.find("ctx->f[4] = FPU_RSQRT_SF(ctx, ctx->f[3], ctx->f[4])") != std::string::npos,
++                     "RSQRT.S should update the flags but got: " + rsqrt);
+         });
+ 
+         tc.Run("FPU CVT.S.W rounds toward zero like the hardware", [](TestCase &t)

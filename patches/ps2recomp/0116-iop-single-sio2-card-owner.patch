@@ -139,10 +139,10 @@ index 47334e6..1ef10fe 100644
          {
              const auto events = memory.advanceSpu2();
 diff --git a/ps2xIOP/tests/iop_import_tests.cpp b/ps2xIOP/tests/iop_import_tests.cpp
-index 431ffea..371ff28 100644
+index 1bc5e16..59fa963 100644
 --- a/ps2xIOP/tests/iop_import_tests.cpp
 +++ b/ps2xIOP/tests/iop_import_tests.cpp
-@@ -631,57 +631,6 @@ namespace
+@@ -702,57 +702,6 @@ namespace
          return reply;
      }
  
@@ -200,7 +200,7 @@ index 431ffea..371ff28 100644
      // Server modules pull EE payloads (memory card writes) with sceSifGetOtherData.
      bool testSifGetOtherData()
      {
-@@ -747,116 +696,6 @@ namespace
+@@ -818,116 +767,6 @@ namespace
          return expect(cpu.gpr[7] == 0x44332211u, "an lwl/lwr pair should load the unaligned word");
      }
  
@@ -317,16 +317,17 @@ index 431ffea..371ff28 100644
      // Module entries get (argc, argv): CRI ADX reads "spucore=1" from argv and otherwise streams on
      // core 0, where its looping block transfer then blocks every voice transfer on that DMA channel.
      bool testModuleStartArgumentsBuildArgv()
-@@ -961,10 +800,10 @@ namespace
+@@ -1032,11 +871,11 @@ namespace
  int main()
  {
      if (!testLoadcoreRebootLibraryMode() || !testCdvdSpecialControl() || !testCdvdReadClock() || !testCdvdSearchFile() ||
 -        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() || !testSio2MemoryCard() ||
 +        !testTimrmanPeriodicCallback() || !testTimrmanPeriodCountsFromTheMatch() ||
          !testSliceEndDoesNotHandTheCpuToAnEqualPriorityThread() ||
-         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testSpu2AutoDmaCompletesAtPlaybackRate() ||
+         !testSliceEndInsideCpuSuspendIntrResumesSameThread() || !testDelayThreadWakesAfterTheKernelLatency() ||
+         !testSpu2AutoDmaCompletesAtPlaybackRate() ||
 -        !testDmacmanDrivesSio2Dma() || !testSio2DualShock2() || !testSifGetOtherData() || !testUnalignedLoadPair() ||
 +        !testSifGetOtherData() || !testUnalignedLoadPair() ||
-         !testRpcServerKeepsItsThreadPriority() || !testDeleteThreadOnlyDeletesDormantThreads() || !testModuleStartArgumentsBuildArgv() ||
+         !testRpcServerKeepsItsThreadPriority() || !testReleaseWaitThreadInterruptsTheWait() || !testDeleteThreadOnlyDeletesDormantThreads() || !testModuleStartArgumentsBuildArgv() ||
          !testPrintfAndSprintfExpandArguments() || !testLookCtypeTableClassifiesCharacters())
          return 1;
