@@ -1,6 +1,7 @@
 // ps2fp reference against results recorded on a real PS2, plus model self-checks.
 #include "ps2fp.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/ps2_vu_ops.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,16 @@ namespace
 
     const Vector kHardware[] = {
 #include "data/ps2fp_ee_fpu_vectors.inc"
+#include "data/ps2fp_console_vectors.inc"
+    };
+
+    struct EfuVector
+    {
+        uint32_t code, fs[4], expected;
+    };
+
+    const EfuVector kEfu[] = {
+#include "data/vu_efu_vectors.inc"
     };
 
     bool evaluate(const Vector &v, uint32_t &actual)
@@ -61,8 +72,58 @@ namespace
         }
     }
 
-    // Compares a log written by tests/hardware/ps2fp/ps2fp_hw.elf on a real PS2 with the reference and
-    // with the candidate models of the operations still marked [inconclusive].
+    // The four-lane VU operation against the reference, value and flags, on ordinary and edge operands.
+    template <ps2x::vu::FmacOp Op>
+    long fmacMismatches(std::mt19937 &random, int count)
+    {
+        using namespace ps2x::vu;
+        const auto word = [&random](uint32_t kind) {
+            uint32_t x = random();
+            if (kind & 1u)
+                x = (x & 0x807FFFFFu) | ((110u + random() % 36u) << 23);
+            if (kind & 2u)
+                x &= ~((1u << (random() % 24u)) - 1u); // short mantissas, as constants have
+            const uint32_t edge = random() & 127u;
+            return edge < 4u ? x & 0x80000000u : edge < 6u ? x & 0x807FFFFFu : edge < 8u ? x | 0x7F800000u : x;
+        };
+        long bad = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            alignas(16) uint32_t a[4], b[4], c[4], fast[4], exact[4];
+            const uint32_t kind = random();
+            for (int k = 0; k < 4; ++k)
+            {
+                a[k] = word(kind);
+                b[k] = word(kind >> 2);
+                c[k] = word(kind >> 4);
+                if ((random() & 31u) == 0u) // cancellation
+                    c[k] = ps2fp::mul(a[k], b[k]).value ^ (random() << 31);
+                if ((random() & 31u) == 0u)
+                    b[k] = a[k] ^ (random() << 31);
+            }
+            const auto load = [](const uint32_t *p) { return _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(p))); };
+            const uint32_t components = (kind >> 8) & 15u;
+            FmacFlags f, g;
+            _mm_store_ps(reinterpret_cast<float *>(fast), fmac<Op>(load(a), load(b), load(c), components, f));
+            _mm_store_ps(reinterpret_cast<float *>(exact), detail::fmacExact<Op>(load(a), load(b), load(c), components, g));
+            bool same = f.zero == g.zero && f.sign == g.sign && f.under == g.under && f.over == g.over && f.sticky == g.sticky;
+            for (uint32_t k = 0; k < 4u; ++k)
+                same = same && (!(components & (1u << k)) || fast[k] == exact[k]);
+            if constexpr (Op == FmacOp::Add || Op == FmacOp::Sub || Op == FmacOp::Mul) // the EE's VU0 macros
+            {
+                _mm_store_ps(reinterpret_cast<float *>(fast), Op == FmacOp::Add   ? ps2_vadd(load(a), load(b))
+                                                              : Op == FmacOp::Sub ? ps2_vsub(load(a), load(b))
+                                                                                  : ps2_vmul(load(a), load(b)));
+                same = same && std::memcmp(fast, exact, sizeof fast) == 0;
+            }
+            if (!same && bad++ < 2)
+                for (int k = 0; k < 4; ++k)
+                    std::printf("  op %d a=%08X b=%08X acc=%08X fast=%08X reference=%08X\n", static_cast<int>(Op), a[k], b[k], c[k], fast[k], exact[k]);
+        }
+        return bad;
+    }
+
+    // Compares a log written by tests/hardware/ps2fp/ps2fp_hw.elf on a real PS2 with the reference.
     int checkHardwareLog(const char *path)
     {
         std::ifstream in(path);
@@ -73,7 +134,7 @@ namespace
         }
         struct Count
         {
-            long agree = 0, total = 0, candidate = 0, flags = 0, flagsTotal = 0;
+            long agree = 0, total = 0, flags = 0, flagsTotal = 0;
         };
         std::map<std::string, Count> counts;
         std::map<std::string, int> shown;
@@ -93,23 +154,10 @@ namespace
             lane = key == lastKey ? (lane + 1u) & 3u : 0u;
             lastKey = key;
             ps2fp::Result model{0u, 0u};
-            uint32_t candidate = 0u;
-            bool hasCandidate = false;
             if (op == "add") model = ps2fp::add(a, b);
             else if (op == "sub") model = ps2fp::sub(a, b);
             else if (op == "mul")
-            {
                 model = ps2fp::mul(a, b);
-                if (!ps2fp::isZero(a) && !ps2fp::isZero(b))
-                {
-                    // The candidate row-cut model through the same packing as mul.
-                    const uint64_t p = ps2fp::boothRowCutProduct((a & 0x7FFFFFu) | 0x800000u, (b & 0x7FFFFFu) | 0x800000u);
-                    const uint64_t e = ps2fp::mantissaProduct((a & 0x7FFFFFu) | 0x800000u, (b & 0x7FFFFFu) | 0x800000u);
-                    const int shift = (e >> 47) ? 24 : 23;
-                    candidate = model.value - static_cast<uint32_t>((e >> shift) - (p >> shift));
-                    hasCandidate = !model.flags;
-                }
-            }
             else if (op == "madd") model = ps2fp::madd(acc, a, b);
             else if (op == "div") model = ps2fp::div(a, b);
             else if (op == "sqrt") model = ps2fp::sqrt(b);
@@ -125,8 +173,6 @@ namespace
                 ++c.agree;
             else if (shown[key]++ < 4)
                 std::printf("  %s a=%08X b=%08X acc=%08X hardware=%08X ps2fp=%08X\n", key.c_str(), a, b, acc, result, model.value);
-            if (hasCandidate && candidate == result)
-                ++c.candidate;
             if (unit == "ee")
             {
                 ++c.flagsTotal;
@@ -144,8 +190,6 @@ namespace
         for (const auto &[key, c] : counts)
         {
             std::printf("%-12s ps2fp %ld/%ld", key.c_str(), c.agree, c.total);
-            if (key.find("mul") != std::string::npos)
-                std::printf("  row-cut candidate %ld", c.candidate);
             if (c.flagsTotal)
                 std::printf("  flags %ld/%ld", c.flags, c.flagsTotal);
             std::printf("\n");
@@ -191,24 +235,43 @@ int main(int argc, char **argv)
         check(ps2fp::mul(bits, 0x3F800000u).value == bits, "n.5 * 1.0 is exact");
     }
 
-    // Model self-checks: with no row below the cut the Booth sum is the exact product.
+    // The array product is the exact one or 2^15 less.
     std::mt19937 random(12345u);
     for (int i = 0; i < 200000; ++i)
     {
         const uint32_t a = (random() & 0x7FFFFFu) | 0x800000u;
         const uint32_t b = (random() & 0x7FFFFFu) | 0x800000u;
         const uint64_t exact = static_cast<uint64_t>(a) * b;
-        const uint64_t model = ps2fp::boothRowCutProduct(a, b);
-        if (model > exact || exact - model >= (uint64_t{1} << 19))
+        const uint64_t model = ps2fp::mantissaProduct(a, b);
+        if (model != exact && model != exact - 0x8000u)
         {
-            std::printf("FAIL: Booth product %06X*%06X model=%012llX exact=%012llX\n", a, b,
+            std::printf("FAIL: array product %06X*%06X model=%012llX exact=%012llX\n", a, b,
                         static_cast<unsigned long long>(model), static_cast<unsigned long long>(exact));
             ++failures;
             break;
         }
     }
     check(ps2fp::mantissaProduct(0x800000u, 0x800000u) == (uint64_t{1} << 46), "power-of-two product is exact");
-    check(ps2fp::mantissaProduct(0xC00001u, 0x800001u) == uint64_t{0xC00001u} * 0x800001u, "other multiplicands stay exact");
+
+    // The VU's EFU functions (host mode irrelevant: integer arithmetic), and RSQRT's flags (issue 197: 1 / sqrt(-0) reads I and D).
+    int efuPassed = 0;
+    for (const EfuVector &v : kEfu)
+    {
+        float fs[4];
+        std::memcpy(fs, v.fs, sizeof fs);
+        const uint32_t p = ps2x::vu::floatToBits(ps2x::vu::efu(v.code, fs, 2u).value);
+        efuPassed += p == v.expected;
+        if (p != v.expected)
+        {
+            std::printf("FAIL: EFU %02X %08X %08X %08X %08X hardware=%08X model=%08X\n", v.code, v.fs[0], v.fs[1], v.fs[2], v.fs[3], v.expected, p);
+            ++failures;
+        }
+    }
+    std::printf("EFU      %d/%d hardware results\n", efuPassed, static_cast<int>(std::size(kEfu)));
+    check(ps2x::vu::rsqrt(1.0f, -0.0f).statusDi == 0x30u, "RSQRT of -0 sets I and D");
+    check(ps2x::vu::rsqrt(1.0f, 0.0f).statusDi == 0x20u, "RSQRT of +0 sets D");
+    check(ps2x::vu::rsqrt(0.0f, 0.0f).statusDi == 0x10u, "0 / sqrt(0) sets I");
+    check(ps2x::vu::rsqrt(1.0f, -4.0f).statusDi == 0x10u, "RSQRT of a negative sets I");
 
     // Flags.
     check(ps2fp::div(0x3F800000u, 0u).flags == ps2fp::kDivideByZero, "1/0 sets D");
@@ -276,6 +339,19 @@ int main(int argc, char **argv)
             check(mismatches == 0, "host fast paths equal the reference");
         }
         std::fesetround(saved);
+    }
+
+    // The VU's fast path, in the mode VU1Interpreter::run sets: chop, FTZ and DAZ.
+    {
+        using ps2x::vu::FmacOp;
+        const unsigned saved = _mm_getcsr();
+        _mm_setcsr(saved | 0xE040u);
+        std::mt19937 random(99);
+        const long mismatches = fmacMismatches<FmacOp::Add>(random, 1000000) + fmacMismatches<FmacOp::Sub>(random, 1000000) +
+                                fmacMismatches<FmacOp::Mul>(random, 1000000) + fmacMismatches<FmacOp::Madd>(random, 1000000) +
+                                fmacMismatches<FmacOp::Msub>(random, 1000000);
+        _mm_setcsr(saved);
+        check(mismatches == 0, "VU fast path equals the reference");
     }
 
     if (failures)

@@ -1,0 +1,2045 @@
+diff --git a/ps2xRecomp/include/ps2recomp/Translators/vu_translator.h b/ps2xRecomp/include/ps2recomp/Translators/vu_translator.h
+index fb672b6..095d0ea 100644
+--- a/ps2xRecomp/include/ps2recomp/Translators/vu_translator.h
++++ b/ps2xRecomp/include/ps2recomp/Translators/vu_translator.h
+@@ -15,6 +15,7 @@ namespace ps2recomp
+         std::string translate(const Instruction &inst);
+ 
+     private:
++        std::string translateOperation(const Instruction &inst);
+         CodeGenerator &m_codeGenerator;
+     };
+ }
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index fabebb7..fd117ee 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -58,6 +58,8 @@ namespace ps2recomp
+         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
+         // Mid-function addresses other code enters at; once set, register jumps get their table bounds proven.
+         void setForeignEntryTargets(std::unordered_set<uint32_t> targets);
++        // The program reads the MAC or status flags of VU0 (CFC2 vi16, vi17), so its FMAC and FDIV macros write them.
++        void setVu0MacroFlags(bool read) { m_vu0MacroFlags = read; }
+         void setEmitInstructionComments(bool emitInstructionComments);
+         void setReporter(RecompilerReporter *reporter);
+ 
+@@ -73,6 +75,7 @@ namespace ps2recomp
+         std::unordered_map<uint32_t, std::vector<uint32_t>> m_resumeEntryTargetsByOwner;
+         std::unordered_set<uint32_t> m_foreignEntryTargets;
+         bool m_foreignEntryTargetsKnown = false;
++        bool m_vu0MacroFlags = false;
+         std::shared_ptr<JumpTableProofCache> m_jumpTableProofs = std::make_shared<JumpTableProofCache>();
+         const std::vector<Section>& m_sections;
+         BootstrapInfo m_bootstrapInfo;
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index 190c6d1..b61f8ce 100644
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -483,8 +483,8 @@ namespace ps2recomp
+             {
+                 const uint8_t bcCond = static_cast<uint8_t>(m_branchInst.rt);
+                 return (bcCond == COP2_BC_BCF || bcCond == COP2_BC_BCFL)
+-                           ? "!(ctx->vu0_status & 0x1)"
+-                           : "(ctx->vu0_status & 0x1)";
++                           ? "!(ctx->vu0_vpu_stat & 0x100)" // CPCOND2 is VPU-STAT VBS1: VU1 is running
++                           : "(ctx->vu0_vpu_stat & 0x100)";
+             }
+             break;
+         default:
+diff --git a/ps2xRecomp/src/lib/instruction_translator.cpp b/ps2xRecomp/src/lib/instruction_translator.cpp
+index 5b8cc45..4d61443 100644
+--- a/ps2xRecomp/src/lib/instruction_translator.cpp
++++ b/ps2xRecomp/src/lib/instruction_translator.cpp
+@@ -212,6 +212,8 @@ namespace ps2recomp
+                 inst.rt,
+                 genWrite(32, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), "bits"));
+         case OPCODE_LDC2:
++            if (inst.rt == 0) // VF0 is constant; the access still happens
++                return fmt::format("static_cast<void>({});", genRead(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
+             return fmt::format("ctx->vu0_vf[{}] = _mm_castsi128_ps({});", inst.rt, genRead(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate)));
+         case OPCODE_SDC2:
+             return genWrite(128, fmt::format("ADD32(GPR_U32(ctx, {}), {})", inst.rs, inst.simmediate), fmt::format("_mm_castps_si128(ctx->vu0_vf[{}])", inst.rt)) + ";";
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index ea7e264..15a5831 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -2302,6 +2302,13 @@ namespace ps2recomp
+             }
+         }
+ 
++        const bool readsMacroFlags = std::any_of(m_decodedFunctions.begin(), m_decodedFunctions.end(), [](const auto &decoded) {
++            return std::any_of(decoded.second.begin(), decoded.second.end(), [](const Instruction &inst) {
++                return inst.opcode == OPCODE_COP2 && inst.rs == COP2_CFC2 && (inst.rd == VU0_CR_STATUS || inst.rd == VU0_CR_MAC);
++            });
++        });
++        m_codeGenerator->setVu0MacroFlags(readsMacroFlags);
++
+         const auto internalEntryTargets = m_resumeEntryTargetsByOwner;
+         for (bool foreignGrew = true; foreignGrew;)
+         {
+diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_translator.cpp
+index e76155c..39295a6 100644
+--- a/ps2xRecomp/src/lib/vu_translator.cpp
++++ b/ps2xRecomp/src/lib/vu_translator.cpp
+@@ -11,12 +11,37 @@
+ 
+ namespace ps2recomp
+ {
++    namespace
++    {
++        // The FMAC macros that write MAC and status flags, and DIV, SQRT and RSQRT, which write I and D.
++        bool ps2_vu0_macro_has_flags(uint32_t raw)
++        {
++            const uint32_t low = raw & 0x3Fu;
++            if (low < 0x3Cu)
++                return low <= 0x0Fu || (low >= 0x18u && low <= 0x1Cu) || low == 0x1Eu || (low >= 0x20u && low <= 0x2Au) ||
++                       (low >= 0x2Cu && low <= 0x2Eu);
++            const uint32_t special = (raw & 3u) | ((raw >> 4) & 0x7Cu);
++            return special <= 0x0Fu || (special >= 0x18u && special <= 0x1Cu) || special == 0x1Eu ||
++                   (special >= 0x20u && special <= 0x2Au) || (special >= 0x2Cu && special <= 0x2Eu) ||
++                   (special >= 0x38u && special <= 0x3Au);
++        }
++    }
++
+     VuTranslator::VuTranslator(CodeGenerator &codeGenerator)
+         : m_codeGenerator(codeGenerator)
+     {
+     }
+ 
+     std::string VuTranslator::translate(const Instruction &inst)
++    {
++        std::string code = translateOperation(inst);
++        // VF0 is constant (ps2autotests vu0_macro/transfer): an operation on it only leaves its flags.
++        if (code.find("ctx->vu0_vf[0] = ") != std::string::npos)
++            code = "{ " + code + " ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f); }";
++        return code;
++    }
++
++    std::string VuTranslator::translateOperation(const Instruction &inst)
+     {
+         uint8_t format = inst.rs; // Use parsed rs field for COP2 format
+         uint8_t rt = inst.rt;
+@@ -44,7 +69,7 @@ namespace ps2recomp
+             case VU0_CR_CLIP:
+                 return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_clip_flags & 0x00FFFFFFu);", rt);
+             case VU0_CR_R:
+-                return fmt::format("SET_GPR_U32(ctx, {}, static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(ctx->vu0_r))));", rt);
++                return fmt::format("SET_GPR_U32(ctx, {}, static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(ctx->vu0_r))) & 0x007FFFFFu);", rt);
+             case VU0_CR_I:
+                 return fmt::format("{{ uint32_t bits; std::memcpy(&bits, &ctx->vu0_i, sizeof(bits)); SET_GPR_U32(ctx, {}, bits); }}", rt);
+             case VU0_CR_Q:
+@@ -60,7 +85,8 @@ namespace ps2recomp
+             case VU0_CR_CMSAR1:
+                 return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_cmsar1);", rt);
+             default:
+-                return fmt::format("// Unimplemented CFC2 VU control register: {}", rd);
++                // Reserved. A console reads 0 from 23 and 25; what 19 and 24 give (vu0_macro/transfer) is unexplained.
++                return fmt::format("SET_GPR_U32(ctx, {}, 0u);", rt);
+             }
+         }
+         case COP2_QMTC2:
+@@ -79,7 +105,8 @@ namespace ps2recomp
+             switch (rd)
+             {
+             case VU0_CR_STATUS:
+-                return fmt::format("ctx->vu0_status = static_cast<uint16_t>(GPR_U32(ctx, {}) & 0xFFFFu);", rt);
++                // Only the sticky bits are writable (this and the masks below: ps2autotests vu0_macro/transfer).
++                return fmt::format("ctx->vu0_status = static_cast<uint16_t>((ctx->vu0_status & 0x003Fu) | (GPR_U32(ctx, {}) & 0x0FC0u));", rt);
+             case VU0_CR_MAC:
+             case VU0_CR_TPC:
+             case VU0_CR_VPU_STAT:
+@@ -87,17 +114,21 @@ namespace ps2recomp
+             case VU0_CR_CLIP:
+                 return fmt::format("ctx->vu0_clip_flags = GPR_U32(ctx, {}) & 0x00FFFFFFu;", rt);
+             case VU0_CR_R:
+-                return fmt::format("ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(GPR_U32(ctx, {}))));", rt);
++                return fmt::format("ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>((GPR_U32(ctx, {}) & 0x007FFFFFu) | 0x3F800000u)));", rt);
+             case VU0_CR_I:
+                 return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_i, &tmp, sizeof(tmp)); }}", rt);
+             case VU0_CR_Q:
+                 return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); ctx->vu0_q_remaining = 0; std::memcpy(&ctx->vu0_q, &tmp, sizeof(tmp)); }}", rt);
+             case VU0_CR_CMSAR0:
+-                return fmt::format("ctx->vu0_cmsar0 = GPR_U32(ctx, {});", rt);
++                return fmt::format("ctx->vu0_cmsar0 = GPR_U32(ctx, {}) & 0xFFFFu;", rt);
+             case VU0_CR_FBRST:
+-                return fmt::format("ctx->vu0_fbrst = GPR_U32(ctx, {}) & 0x00000C0Cu;", rt);
++                // A reset (bit 1 VU0, bit 9 VU1) clears that unit's half of FBRST and its stop bits in VPU-STAT.
++                return fmt::format("{{ const uint32_t value = GPR_U32(ctx, {}); const uint32_t reset = ((value & 0x002u) ? 0x000Fu : 0u) | "
++                                   "((value & 0x200u) ? 0x0F00u : 0u); ctx->vu0_fbrst = value & 0x0C0Cu & ~reset; "
++                                   "ctx->vu0_vpu_stat &= ~(reset & 0x0606u); }}", rt);
+             case VU0_CR_CMSAR1:
+-                return fmt::format("ctx->vu0_cmsar1 = GPR_U32(ctx, {});", rt);
++                // Writing CMSAR1 starts the VU1 microprogram there.
++                return fmt::format("ctx->vu0_cmsar1 = GPR_U32(ctx, {}) & 0xFFFFu; runtime->vu1StartMicroProgram(ctx->vu0_cmsar1);", rt);
+             default:
+                 return fmt::format("// Unimplemented CTC2 VU control register: {}", rd);
+             }
+@@ -122,6 +153,8 @@ namespace ps2recomp
+         case COP2_CO + 15:
+         {
+             const uint8_t special1_func = static_cast<uint8_t>(inst.function & 0x3F);
++            if (m_codeGenerator.m_vu0MacroFlags && ps2_vu0_macro_has_flags(inst.raw))
++                return fmt::format("ps2_vu0_macro(ctx, 0x{:08X}u);", inst.raw);
+             if (special1_func >= 0x3C) // Special2 Table
+             {
+                 const uint8_t vu_func = static_cast<uint8_t>((((inst.raw >> 6) & 0x1F) << 2) | (inst.raw & 0x3));
+@@ -264,21 +297,9 @@ namespace ps2recomp
+                 case VU0_S2_VCLIPw:
+                 {
+                     uint8_t field = inst.function & 0x3;
+-                    std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
+-
+-                    return fmt::format(
+-                        "{{ __m128 fs = ctx->vu0_vf[{}]; "
+-                        "__m128 ft = _mm_and_ps(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {}), _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF))); "
+-                        "__m128 neg_ft = _mm_xor_ps(ft, _mm_castsi128_ps(_mm_set1_epi32(0x80000000))); "
+-                        "__m128 gt = _mm_cmpgt_ps(fs, ft); "
+-                        "__m128 lt = _mm_cmplt_ps(fs, neg_ft); "
+-                        "uint32_t gt_mask = (uint32_t)_mm_movemask_ps(gt); "
+-                        "uint32_t lt_mask = (uint32_t)_mm_movemask_ps(lt); "
+-                        "uint32_t flags = ((gt_mask & 0x1) << 0) | ((lt_mask & 0x1) << 1) | "
+-                        "((gt_mask & 0x2) << 1) | ((lt_mask & 0x2) << 2) | "
+-                        "((gt_mask & 0x4) << 2) | ((lt_mask & 0x4) << 3); "
+-                        "ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | (flags & 0x3F)) & 0xFFFFFF; }}",
+-                        inst.rd, inst.rt, inst.rt, shuffle_pattern);
++                    return fmt::format("ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | ps2_vclip(ctx->vu0_vf[{}], "
++                                       "_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE({},{},{},{})))) & 0xFFFFFF;",
++                                       inst.rd, inst.rt, inst.rt, field, field, field, field);
+                 }
+                 case VU0_S2_VNOP:
+                     return fmt::format("// NOP operation, no action needed for VU0");
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index ce52eb5..1277491 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -392,6 +392,8 @@ public:
+ 
+     void executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint32_t address);
+     void vu0StartMicroProgram(uint8_t *rdram, R5900Context *ctx, uint32_t address);
++    // CTC2 to CMSAR1: runs the VU1 microprogram at that instruction, in order with the VIF1 work before it.
++    void vu1StartMicroProgram(uint32_t instruction);
+ 
+ public:
+     void handleSyscall(uint8_t *rdram, R5900Context *ctx);
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index fa8140d..8e921bc 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -14,6 +14,7 @@
+ 
+ #include "ps2_runtime.h"
+ #include "ps2fp.h"
++#include "ps2fp_simd.h"
+ 
+ // An entry label of a function whose every instruction is an entry (an unresolved register jump can land
+ // anywhere in it): the switch edge into it knows nothing of memory, so value numbering across it finds nothing,
+@@ -228,17 +229,15 @@ inline bool ps2_fall_normal(float a, float b, float r)
+     return operands && (mr - 0x00800000u < 0x7EFFFFFFu || (mr == 0u && (ma == 0u || mb == 0u)));
+ }
+ 
+-// The multiplier's Booth rows: with a power-of-two multiplicand (fs mantissa 0) every row that ft makes
+-// negative below column 15 costs 2^15 of the product, one ulp of the result (ps2fp::mul). True when ft
+-// has such a row: an odd bit 1..15 that is set without both bits below it set.
+-inline bool ps2_fmul_booth_low(uint32_t fs, uint32_t ft)
++// True when the multiplier array may lose a carry that reaches the result (ps2fp::mul): the product bits 15 to 22 are
++// all zero, as in one random pair of 256, and ft has a Booth row there.
++inline bool ps2_fmul_may_lose(uint32_t fs, uint32_t ft)
+ {
+-    const uint32_t x = ft & 0xFFFFu;
+-    return (fs & 0x007FFFFFu) == 0u && (fs & 0x7F800000u) != 0u && (x & ~((x << 1) & (x << 2)) & 0xAAAAu) != 0u;
++    return ((fs * ft) & 0x007F8000u) == 0u && (ft & 0xFFFFu) != 0u;
+ }
+ 
+-// a + b with the smaller operand's bits below the larger operand's LSB cut first (ps2fp::add). The cut only
+-// matters to an effective subtraction, whose host result it makes exact; a same-sign sum chopped by the
++// a + b with the smaller operand's bits below half an ulp of the larger one cut first (ps2fp::add). The cut only
++// matters to an effective subtraction; a same-sign sum chopped by the
+ // EE thread's rounding mode already equals the cut one.
+ inline float ps2_fadd_cut(uint32_t a, uint32_t b)
+ {
+@@ -247,7 +246,8 @@ inline float ps2_fadd_cut(uint32_t a, uint32_t b)
+         uint32_t &small = (a & 0x7FFFFFFFu) < (b & 0x7FFFFFFFu) ? a : b;
+         const uint32_t big = &small == &a ? b : a;
+         const uint32_t gap = ((big >> 23) & 0xFFu) - ((small >> 23) & 0xFFu);
+-        small &= gap >= 24u ? 0x80000000u : ~((1u << gap) - 1u);
++        if (gap > 1u)
++            small &= gap > 24u ? 0x80000000u : ~((1u << (gap - 1u)) - 1u);
+     }
+     return std::bit_cast<float>(a) + std::bit_cast<float>(b);
+ }
+@@ -267,80 +267,15 @@ inline float ps2_fsub(float a, float b, uint32_t *fcr31 = nullptr)
+ inline float ps2_fmul(float a, float b, uint32_t *fcr31 = nullptr)
+ {
+     const float r = a * b;
+-    if (!ps2_fall_normal(a, b, r))
++    if (!ps2_fall_normal(a, b, r) || ps2_fmul_may_lose(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b)))
+         return ps2_fmul_slow(a, b, fcr31);
+-    return ps2_fmul_booth_low(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b))
+-               ? std::bit_cast<float>(std::bit_cast<uint32_t>(r) - 1u)
+-               : r;
++    return r;
+ }
+ 
+-// A float with exponent 1..254 from a double, chopped or rounded to nearest, or 0 when there is none: the
+-// callers then take the reference path. Nearest never meets a tie here: a reciprocal or a square root of a
+-// 24-bit mantissa is never halfway between two floats, nor within a double ulp of it.
+-inline uint32_t ps2_float_bits_of(double d, bool nearest)
+-{
+-    const uint64_t bits = std::bit_cast<uint64_t>(d);
+-    const uint64_t magnitude = (bits & 0x7FFFFFFFFFFFFFFFull) + (nearest ? (uint64_t{1} << 28) : 0u);
+-    const int64_t exponent = static_cast<int64_t>(magnitude >> 52) - 1023 + 127;
+-    if (exponent < 1 || exponent > 254)
+-        return 0u;
+-    return static_cast<uint32_t>(bits >> 63) << 31 | static_cast<uint32_t>(exponent) << 23 |
+-           (static_cast<uint32_t>(magnitude >> 29) & 0x007FFFFFu);
+-}
+-
+-// True when x is a normal float below exponent 255.
+-inline bool ps2_fordinary(uint32_t x)
+-{
+-    return ((x >> 23) & 0xFFu) - 1u < 254u;
+-}
+-
+-// DIV as ps2fp::div: the divisor mantissa's reciprocal rounded to nearest, times the dividend, chopped.
+-// Exact in double: the product of two 24-bit mantissas and a power of two.
+-inline float ps2_fdiv(float a, float b, uint32_t *fcr31 = nullptr)
+-{
+-    const uint32_t ia = std::bit_cast<uint32_t>(a), ib = std::bit_cast<uint32_t>(b);
+-    if (ps2_fordinary(ia) && ps2_fordinary(ib))
+-    {
+-        const uint32_t unit = (ib & 0x807FFFFFu) | 0x3F800000u;
+-        const uint32_t reciprocal = ps2_float_bits_of(1.0 / std::bit_cast<float>(unit), true);
+-        const double scale = std::bit_cast<double>(static_cast<uint64_t>(1023 + 127 - static_cast<int>((ib >> 23) & 0xFFu)) << 52);
+-        const uint32_t r = ps2_float_bits_of(static_cast<double>(a) * std::bit_cast<float>(reciprocal) * scale, false);
+-        if (r)
+-            return std::bit_cast<float>(r);
+-    }
+-    return ps2_fdiv_slow(a, b, fcr31);
+-}
+-
+-// SQRT as ps2fp::sqrt: rounded to nearest.
+-inline float ps2_fsqrt(float a, uint32_t *fcr31 = nullptr)
+-{
+-    const uint32_t ia = std::bit_cast<uint32_t>(a);
+-    if (ps2_fordinary(ia) && !(ia >> 31))
+-    {
+-        const uint32_t r = ps2_float_bits_of(std::sqrt(static_cast<double>(a)), true);
+-        if (r)
+-            return std::bit_cast<float>(r);
+-    }
+-    return ps2_fsqrt_slow(a, fcr31);
+-}
+-
+-// RSQRT as ps2fp::rsqrt: a / sqrt(b), each step as above.
+-inline float ps2_frsqrt(float a, float b, uint32_t *fcr31 = nullptr)
+-{
+-    const uint32_t ib = std::bit_cast<uint32_t>(b);
+-    if (ps2_fordinary(ib) && !(ib >> 31))
+-    {
+-        const uint32_t root = ps2_float_bits_of(std::sqrt(static_cast<double>(b)), true);
+-        if (root)
+-        {
+-            const float r = ps2_fdiv(a, std::bit_cast<float>(root), nullptr);
+-            // A normal quotient needs no flags; anything else goes through the reference for them.
+-            if (ps2_fordinary(std::bit_cast<uint32_t>(r)) && ps2_fordinary(std::bit_cast<uint32_t>(a)))
+-                return r;
+-        }
+-    }
+-    return ps2_frsqrt_slow(a, b, fcr31);
+-}
++// DIV, SQRT and RSQRT: the divider's digit recurrence has no host equivalent.
++inline float ps2_fdiv(float a, float b, uint32_t *fcr31 = nullptr) { return ps2_fdiv_slow(a, b, fcr31); }
++inline float ps2_fsqrt(float a, uint32_t *fcr31 = nullptr) { return ps2_fsqrt_slow(a, fcr31); }
++inline float ps2_frsqrt(float a, float b, uint32_t *fcr31 = nullptr) { return ps2_frsqrt_slow(a, b, fcr31); }
+ 
+ // MADD/MSUB: the product is rounded first; a product that overflows gives the saturated product
+ // whatever ACC holds (ps2autotests muldiv.expected).
+@@ -483,31 +418,17 @@ inline __m128 ps2_vfinish(__m128 a, __m128 b, __m128 r, Ps2VecOp op)
+ 
+ inline __m128 ps2_vadd(__m128 a, __m128 b)
+ {
+-    return ps2_vfinish(a, b, _mm_add_ps(a, b), Ps2VecOp::Add);
++    return ps2_vfinish(a, b, ps2fp::simd::add(a, b), Ps2VecOp::Add);
+ }
+ 
+ inline __m128 ps2_vsub(__m128 a, __m128 b)
+ {
+-    return ps2_vfinish(a, b, _mm_sub_ps(a, b), Ps2VecOp::Sub);
++    return ps2_vfinish(a, b, ps2fp::simd::sub(a, b), Ps2VecOp::Sub);
+ }
+ 
+-// As ps2_fmul: a lane whose multiplicand (fs) is a power of two loses one ulp when ft has a negative
+-// Booth row below column 15.
+ inline __m128 ps2_vmul(__m128 a, __m128 b)
+ {
+-    const __m128 r = ps2_vfinish(a, b, _mm_mul_ps(a, b), Ps2VecOp::Mul);
+-    const __m128i zero = _mm_setzero_si128();
+-    const __m128i ra = _mm_castps_si128(a);
+-    const __m128i x = _mm_and_si128(_mm_castps_si128(b), _mm_set1_epi32(0xFFFF));
+-    const __m128i booth = _mm_and_si128(_mm_andnot_si128(_mm_and_si128(_mm_slli_epi32(x, 1), _mm_slli_epi32(x, 2)), x),
+-                                        _mm_set1_epi32(0xAAAA));
+-    const __m128i rbits = _mm_castps_si128(r);
+-    const __m128i lose = _mm_andnot_si128(
+-        _mm_or_si128(_mm_cmpeq_epi32(booth, zero),
+-                     _mm_or_si128(_mm_cmpeq_epi32(_mm_and_si128(rbits, _mm_set1_epi32(0x7F800000)), zero),
+-                                  _mm_cmpeq_epi32(_mm_and_si128(rbits, _mm_set1_epi32(0x7F800000)), _mm_set1_epi32(0x7F800000)))),
+-        _mm_cmpeq_epi32(_mm_and_si128(ra, _mm_set1_epi32(0x007FFFFF)), zero));
+-    return _mm_castsi128_ps(_mm_add_epi32(rbits, lose)); // lose is -1 in the lanes that lose an ulp
++    return ps2_vfinish(a, b, ps2fp::simd::mul(a, b), Ps2VecOp::Mul);
+ }
+ 
+ // A VU comparison orders the entire sign/magnitude encoding, including signed zero.
+@@ -526,6 +447,20 @@ inline __m128 ps2_vu_extreme(__m128 a, __m128 b)
+ }
+ 
+ // PS2 VU (Vector Unit) operations
++// One FMAC or FDIV macro of VU0 with its MAC and status flags, for the programs that read them (vu/ps2_vu1_core.cpp).
++void ps2_vu0_macro(R5900Context *ctx, uint32_t code);
++
++// VCLIP: the x, y and z of fs against +|w| and -|w|, as the sign-magnitude integers (runtime/ps2_vu_aot_kernels.h).
++inline uint32_t ps2_vclip(__m128 fs, __m128 w)
++{
++    const __m128i bits = _mm_castps_si128(fs), magnitude = _mm_and_si128(_mm_castps_si128(w), _mm_set1_epi32(0x7FFFFFFF));
++    const __m128i bound = _mm_max_epi32(magnitude, _mm_set1_epi32(0x007FFFFF)); // a denormal w is a zero
++    const uint32_t above = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bits, bound))));
++    const uint32_t below = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(
++        _mm_cmpgt_epi32(_mm_xor_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u))), bound))));
++    return (above & 1u) | ((below & 1u) << 1) | ((above & 2u) << 1) | ((below & 2u) << 2) | ((above & 4u) << 2) | ((below & 4u) << 3);
++}
++
+ #define PS2_VADD(a, b) ps2_vadd((__m128)(a), (__m128)(b))
+ #define PS2_VSUB(a, b) ps2_vsub((__m128)(a), (__m128)(b))
+ #define PS2_VMUL(a, b) ps2_vmul((__m128)(a), (__m128)(b))
+diff --git a/ps2xRuntime/include/ps2fp.h b/ps2xRuntime/include/ps2fp.h
+index 48a992c..2120325 100644
+--- a/ps2xRuntime/include/ps2fp.h
++++ b/ps2xRuntime/include/ps2fp.h
+@@ -5,10 +5,11 @@
+ // Shared by the EE FPU and both VUs; the differences between the units live in the unit-specific
+ // functions (EE FCR31 bits, VU MAC/status bits), not in the arithmetic.
+ //
+-// Evidence. Behaviour marked [hardware] matches results recorded on a real PS2 (ps2autotests
+-// tests/cpu/ee_fpu, ISC; F0bes' VU multiply list). Behaviour marked [inconclusive] has no physical
+-// result yet and is the best model that agrees with every recorded one; tests/hardware/ps2fp holds
+-// the PS2 programs that settle it. docs/ARCHITECTURE.md (13/12/2026) records the decision.
++// Evidence. Behaviour marked [hardware] matches results recorded on a real PS2: ps2autotests (ISC) tests/cpu/ee_fpu,
++// tests/vu/games/triace and tests/vu/lower/efu; F0bes' VU multiply list; and the SCPH-90001 results TechBlackouTT
++// published in libretro/parallel-ps2 issue 197. The multiplier array and the divider were first described by
++// TellowKrinkle (PS2Float); this is an independent implementation. Behaviour marked [inconclusive] has no physical
++// result yet; tests/hardware/ps2fp holds the PS2 programs that settle it.
+ #pragma once
+ 
+ #include <cstdint>
+@@ -39,33 +40,27 @@ namespace ps2fp
+     // [hardware] Chopped (round toward zero) sum. Operands with exponent 255 are ordinary numbers;
+     // a zero or denormal operand returns the other one unchanged; overflow saturates to +-max (O),
+     // a result below the smallest normal is a signed zero (U).
+-    // [hardware] The smaller operand loses its bits below the larger one's last mantissa bit before the add:
+-    //            -max + 1.0 = -max and 2^128(1+2^-23) - 1.0 = 2^128(1+2^-23), where chopping the exact
+-    //            difference gives one ulp less. [inconclusive] Exponent gaps below 24 (no guard bit assumed).
++    // [hardware] The smaller operand loses its bits below half an ulp of the larger one (one guard bit) before the
++    //            add: -max + 1.0 = -max, and on the VU 42546666 - 6.6e-9 = 42546666, where chopping the exact
++    //            difference gives one ulp less. The guard bit is the one that reproduces all 16 ESIN results.
+     Result add(uint32_t a, uint32_t b);
+     Result sub(uint32_t a, uint32_t b);
+ 
+     // Multiply. fs is the multiplicand, ft the radix-4 Booth recoded multiplier (operand order matters).
+     // [hardware] Zero or denormal operand gives a signed zero without flags; overflow and underflow as add.
+-    // [hardware] With a power-of-two fs every Booth row that ft makes negative below column 15 loses 2^15
+-    //            of the 48-bit mantissa product (1*129.5 = 43017FFF, CF_ONE*CF_MAX_MANTISSA = 3FFFFFFE).
+-    // [inconclusive] Other multiplicands: the product is kept exact (then chopped) here; boothRowCutProduct
+-    //                is the candidate that extends the row cut to every multiplicand.
++    // [hardware] The array drops the columns below 15 of the carry-save sum of the low Booth rows, so a carry into
++    //            column 15 may be lost: 1*129.5 = 43017FFF, 3FF57540*3FB6C282 = 402F3BDA (exact: 402F3BDB).
+     Result mul(uint32_t fs, uint32_t ft);
+ 
+-    // The 48-bit mantissa product used by mul, for 24-bit mantissas with the hidden bit.
++    // The 48-bit mantissa product used by mul, for 24-bit mantissas with the hidden bit: the exact one, or 2^15 less.
+     uint64_t mantissaProduct(uint32_t multiplicand24, uint32_t multiplier24);
+-    // Candidate model: every Booth row (with its two's complement correction) cut below column 15.
+-    uint64_t boothRowCutProduct(uint32_t multiplicand24, uint32_t multiplier24);
+ 
+     // [hardware] x/0 saturates with the sign of x^y and D; 0/0 saturates and sets I; 0/y is a signed zero.
+-    // [inconclusive] The quotient is fs times the divisor's reciprocal rounded to nearest, chopped: it fits
+-    //                every recorded DIV and RSQRT result (chop and plain nearest each miss some), but agrees
+-    //                with nearest on ~49% of random operands, where published soft-float work reports ~82%.
++    // [hardware] Radix-2 SRT digits without a final correction: the chopped quotient or one unit more.
+     Result div(uint32_t a, uint32_t b);
+ 
+-    // [hardware] sqrt(-x) = sqrt(x) with I; sqrt(+-0) = +0. [inconclusive] Rounds to nearest: fits every
+-    //            recorded result, including sqrt(CF_MAX_MANTISSA) = 3FB504F3 where chopping gives 3FB504F2.
++    // [hardware] sqrt(-x) = sqrt(x) with I; sqrt(+-0) = +0. The same digit recurrence as div: sqrt(3FFFFFFF) =
++    //            3FB504F3 where chopping gives 3FB504F2, sqrt(4666A7FF) = 42F2FF78 where nearest gives 42F2FF79.
+     Result sqrt(uint32_t a);
+ 
+     // [hardware] a / sqrt(|b|): two rounded steps (rsqrt(1, CF_MAX_MANTISSA) = 3F3504F3), sign of a.
+diff --git a/ps2xRuntime/include/ps2fp_simd.h b/ps2xRuntime/include/ps2fp_simd.h
+new file mode 100644
+index 0000000..1f59027
+--- /dev/null
++++ b/ps2xRuntime/include/ps2fp_simd.h
+@@ -0,0 +1,135 @@
++// ps2fp on four host lanes: the sum and the product of ps2fp::add and ps2fp::mul for lanes whose operands and
++// result have exponents 1-254 (or are zeros). Every other lane is the caller's to detect and send to ps2fp. The
++// host must round toward zero, and the code must be built without floating-point contraction.
++// Shared by the EE's VU0 macros (ps2_runtime_macros.h) and the VU kernels (runtime/ps2_vu_ops.h).
++#pragma once
++
++#include <cstdint>
++
++#if defined(USE_SSE2NEON)
++#include "sse2neon.h"
++#else
++#include <smmintrin.h>
++#endif
++
++#if defined(_MSC_VER) && !defined(__clang__)
++#define PS2FP_INLINE __forceinline
++#define PS2FP_NOINLINE __declspec(noinline)
++#else
++#define PS2FP_INLINE inline __attribute__((always_inline))
++#define PS2FP_NOINLINE inline __attribute__((noinline))
++#endif
++
++namespace ps2fp::simd
++{
++    // a + b. The PS2 adder drops the smaller operand's bits below half an ulp of the larger one. Adding and
++    // subtracting a power of two whose ulp is that half ulp drops them under round toward zero; the larger operand,
++    // and a smaller one with nothing to drop (exponent gap 0 or 1), stay as they are.
++    PS2FP_INLINE __m128 add(__m128 a, __m128 b)
++    {
++        const __m128i signMask = _mm_set1_epi32(static_cast<int>(0x80000000u));
++        const __m128i bitsA = _mm_castps_si128(a), bitsB = _mm_castps_si128(b);
++        const __m128i magnitudeA = _mm_andnot_si128(signMask, bitsA), magnitudeB = _mm_andnot_si128(signMask, bitsB);
++        // 2^(larger exponent - 1); not above any magnitude when there is no such power.
++        const __m128i power = _mm_sub_epi32(
++            _mm_and_si128(_mm_max_epi32(magnitudeA, magnitudeB), _mm_set1_epi32(0x7F800000)), _mm_set1_epi32(0x00800000));
++        const auto cut = [&](__m128 x, __m128i bits, __m128i magnitude) {
++            const __m128 unit = _mm_castsi128_ps(_mm_or_si128(power, _mm_and_si128(bits, signMask)));
++            return _mm_blendv_ps(x, _mm_sub_ps(_mm_add_ps(x, unit), unit), _mm_castsi128_ps(_mm_cmpgt_epi32(power, magnitude)));
++        };
++        return _mm_add_ps(cut(a, bitsA, magnitudeA), cut(b, bitsB, magnitudeB));
++    }
++
++    PS2FP_INLINE __m128 sub(__m128 a, __m128 b)
++    {
++        return add(a, _mm_xor_ps(b, _mm_set1_ps(-0.0f)));
++    }
++
++    namespace detail
++    {
++        // The multiplier array of ps2fp::mantissaProduct on the columns that decide the carry lost at column 15.
++        // product is the host's; the lanes whose result that carry changes lose one ulp.
++        PS2FP_NOINLINE __m128 loseCarry(__m128 product, __m128 fs, __m128 ft)
++        {
++            struct CarrySave
++            {
++                __m128i sum, carry;
++            };
++            const auto reduce = [](__m128i x, __m128i y, __m128i z) {
++                const __m128i sum = _mm_xor_si128(_mm_xor_si128(x, y), z);
++                return CarrySave{sum, _mm_sub_epi32(_mm_add_epi32(_mm_add_epi32(x, y), z), sum)};
++            };
++            const __m128i mantissa = _mm_set1_epi32(0x007FFFFF), hidden = _mm_set1_epi32(0x00800000);
++            const __m128i a = _mm_or_si128(_mm_and_si128(_mm_castps_si128(fs), mantissa), hidden);
++            const __m128i b = _mm_or_si128(_mm_and_si128(_mm_castps_si128(ft), mantissa), hidden);
++            // Booth digits: bit 2k of each word belongs to row k.
++            const __m128i low = _mm_slli_epi32(b, 1), high = _mm_srli_epi32(b, 1);
++            const __m128i one = _mm_xor_si128(b, low);
++            const __m128i two = _mm_andnot_si128(one, _mm_xor_si128(high, b));
++            const __m128i negative = _mm_andnot_si128(_mm_and_si128(b, low), high);
++            const auto fix = [&](int k) { return _mm_and_si128(negative, _mm_set1_epi32(1 << (2 * k))); };
++            const auto row = [&](int k) {
++                const auto every = [k](__m128i word) { return _mm_srai_epi32(_mm_slli_epi32(word, 31 - 2 * k), 31); };
++                const __m128i shifted = _mm_slli_epi32(a, 2 * k);
++                const __m128i magnitude = _mm_or_si128(_mm_and_si128(every(one), shifted),
++                                                       _mm_and_si128(every(two), _mm_add_epi32(shifted, shifted)));
++                return _mm_xor_si128(magnitude, _mm_and_si128(every(negative), _mm_set1_epi32(-(1 << (2 * k)))));
++            };
++            const auto bits = [](__m128i word, uint32_t mask) { return _mm_and_si128(word, _mm_set1_epi32(static_cast<int>(mask))); };
++            const __m128i row5 = row(5);
++            const CarrySave lowRows = reduce(row(1), row(2), row(3));
++            CarrySave highRows = reduce(bits(row(4), ~0x7FFu), bits(row5, ~0xFFFu), row(6));
++            highRows.carry = _mm_or_si128(highRows.carry, _mm_or_si128(fix(6), bits(row5, 0x800u)));
++            const CarrySave left = reduce(row(0), lowRows.sum, lowRows.carry);
++            const CarrySave right = reduce(_mm_or_si128(row(7), _mm_add_epi32(bits(row5, 0x400u), fix(5))), highRows.sum, highRows.carry);
++            const CarrySave middle = reduce(left.carry, right.sum, right.carry);
++            const CarrySave last = reduce(left.sum, middle.sum, middle.carry);
++            const __m128i exact = _mm_mullo_epi32(a, b);
++            const __m128i column = _mm_xor_si128(_mm_xor_si128(last.sum, _mm_add_epi32(last.carry, fix(7))), exact);
++            const __m128i lost = _mm_srai_epi32(_mm_slli_epi32(column, 16), 31);
++            // The loss reaches the result where the product bits from 15 up to the result's last one are all zero:
++            // up to 22, or 23 for a mantissa product of 2^47 or more (a result exponent one above the operands').
++            const auto exponent = [](__m128i word) { return _mm_and_si128(word, _mm_set1_epi32(0x7F800000)); };
++            const __m128i result = _mm_castps_si128(product);
++            const __m128i carried = _mm_sub_epi32(
++                _mm_sub_epi32(exponent(result), exponent(_mm_castps_si128(fs))),
++                _mm_sub_epi32(exponent(_mm_castps_si128(ft)), _mm_set1_epi32(127 << 23))); // 0 or 1 << 23
++            const __m128i above = _mm_and_si128(exact, _mm_or_si128(carried, _mm_set1_epi32(0x007F8000)));
++            // A host zero stays, and so does a host overflow (FLT_MAX), which the caller must see.
++            const __m128i zero = _mm_setzero_si128();
++            const __m128i kept = _mm_or_si128(
++                _mm_cmpeq_epi32(exponent(result), zero),
++                _mm_cmpgt_epi32(_mm_and_si128(result, _mm_set1_epi32(0x7FFFFFFF)), _mm_set1_epi32(0x7F7FFFFE)));
++            const __m128i reaches = _mm_andnot_si128(kept, _mm_cmpeq_epi32(above, zero));
++            return _mm_castsi128_ps(_mm_add_epi32(result, _mm_and_si128(lost, reaches)));
++        }
++    }
++
++    // fs * ft (fs the multiplicand, ft the Booth recoded multiplier). The host product is the PS2's unless the
++    // product bits 15 to 22 are all zero (one random pair in 256) and ft has a Booth row there. A lane lost below
++    // the smallest normal comes out with exponent 0.
++    // A power of two in fs (or a zero, whose product does not change) always has those bits zero, and is common: 1.0
++    // in a W, unused components. Its rows are zero but for the ones' complements of ft's negative Booth digits, so
++    // the carry is lost when one of the digits 0 to 4 is negative or just one of 5 and 7 is, and the product is
++    // that of ft one ulp down.
++    // Lanes outside the mask are left as the host's product (or not): the caller does not use them.
++    PS2FP_INLINE __m128 mul(__m128 fs, __m128 ft, uint32_t lanes = 15u)
++    {
++        const __m128 product = _mm_mul_ps(fs, ft);
++        const __m128i a = _mm_castps_si128(fs), b = _mm_castps_si128(ft), zero = _mm_setzero_si128();
++        const __m128i clear = _mm_cmpeq_epi32(_mm_and_si128(_mm_mullo_epi32(a, b), _mm_set1_epi32(0x007F8000)), zero);
++        const __m128i suspect = _mm_andnot_si128(_mm_cmpeq_epi32(_mm_slli_epi32(b, 16), zero), clear);
++        if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(suspect))) & lanes) == 0u) [[likely]]
++            return product;
++        const __m128i power = _mm_cmpeq_epi32(_mm_slli_epi32(a, 9), zero);
++        if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_andnot_si128(power, suspect)))) & lanes) != 0u) [[unlikely]]
++            return detail::loseCarry(product, fs, ft);
++        // Booth digit k is negative: bit 2k (bit 23 of ft, hidden in the mantissa, is above the digits used).
++        const __m128i negative = _mm_andnot_si128(_mm_and_si128(b, _mm_slli_epi32(b, 1)), _mm_srli_epi32(b, 1));
++        const __m128i decides = _mm_or_si128(
++            _mm_and_si128(negative, _mm_set1_epi32(0x155)),
++            _mm_and_si128(_mm_xor_si128(negative, _mm_srli_epi32(negative, 4)), _mm_set1_epi32(0x400)));
++        const __m128i lost = _mm_and_si128(power, _mm_cmpgt_epi32(decides, zero));
++        return _mm_mul_ps(fs, _mm_castsi128_ps(_mm_add_epi32(b, lost)));
++    }
++}
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 02cb754..a765b3d 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -405,6 +405,11 @@ public:
+ 
+     using Vu1MscalCallback = std::function<void(uint32_t startPC, uint32_t top, uint32_t itop)>;
+     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
++    void startVu1(uint32_t startPC)
++    {
++        if (m_vu1MscalCallback)
++            m_vu1MscalCallback(startPC, vif1_regs.top & 0x3FFu, vif1_regs.itop & 0x3FFu);
++    }
+     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
+     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
+ 
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+index 920caf6..c2adfa4 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -278,8 +278,6 @@ private:
+     void markPairWrites(const DecodedInstructionPair &decoded);
+     bool pipelinesPending() const;
+ 
+-    float normalizeOperand(float value) const;
+-    float normalizeResult(float value, uint32_t &laneFlags) const;
+     uint32_t microAddressMask() const;
+     int32_t readBranchVi(uint8_t reg) const;
+     void recordViWriteForBranch(uint8_t reg, int32_t oldValue);
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+index ed6a84c..b6d3a54 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+@@ -53,13 +53,13 @@ struct FmacResult
+     VuAot::Flag flag;
+ };
+ 
+-// The lanes the fast path cannot decide (rare): the whole operation again on normalized operands (raw ones may
+-// hold exponent 255), its flags packed. Returned by value, so the caller's flag stays in host registers.
++// The lanes the fast path cannot decide (rare): the whole operation through the reference, its flags packed.
++// Returned by value, so the caller's flag stays in host registers.
+ template <uint32_t Op, bool Mac>
+ PS2_VU_NOINLINE FmacResult fmacSlow(__m128 old, __m128 a, __m128 b, __m128 acc, uint32_t components)
+ {
+     FmacFlags flags;
+-    const __m128 value = ps2x::vu::fmac<static_cast<FmacOp>(Op)>(operands(a), operands(b), operands(acc), components, flags);
++    const __m128 value = detail::fmacExact<static_cast<FmacOp>(Op)>(a, b, acc, components, flags);
+     return {merge(old, value, components), {Mac ? fmacMac(flags) : 0u, fmacStatus(flags), flags.sticky, 0u}};
+ }
+ 
+@@ -108,28 +108,18 @@ PS2_VU_INLINE float lane(__m128 value)
+         return bitsToFloat(static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(bits, Component * 4))));
+ }
+ 
+-// An operand as the FMAC reads it: normalized, unless the recompiler proved it already is.
+-template <bool Normalized>
+-PS2_VU_INLINE __m128 operandsOf(__m128 value)
+-{
+-    if constexpr (Normalized)
+-        return value;
+-    else
+-        return operands(value);
+-}
+-
+-template <uint32_t Source, bool Normalized>
++// The second operand of an FMAC, as held.
++template <uint32_t Source>
+ PS2_VU_INLINE __m128 second(__m128 vt, const VU1State &state)
+ {
+     if constexpr (Source == FmacForm::Q)
+-        return operands(_mm_set1_ps(state.q));
++        return _mm_set1_ps(state.q);
+     else if constexpr (Source == FmacForm::I)
+-        return operands(_mm_set1_ps(state.i));
++        return _mm_set1_ps(state.i);
+     else if constexpr (Source == FmacForm::Vector || Source == FmacForm::Cross)
+-        return operandsOf<Normalized>(vt);
+-    else // normalized whole, then broadcast: the C++ compiler shares it between the components of one register
+-        return _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(operandsOf<Normalized>(vt)),
+-                                                  _MM_SHUFFLE(Source, Source, Source, Source)));
++        return vt;
++    else
++        return _mm_castsi128_ps(_mm_shuffle_epi32(_mm_castps_si128(vt), _MM_SHUFFLE(Source, Source, Source, Source)));
+ }
+ 
+ // A VF register a compiled block keeps in VU1State itself instead of a local: Compiler::registerBlock gives host
+@@ -148,23 +138,21 @@ struct VfRef
+ 
+ // The FMAC instructions. Source: 0-3 broadcast x-w of vt, 4 Q, 5 I, 6 vector vt, 7 cross terms (OPMULA/OPMSUB).
+ // Op: ps2x::vu::FmacOp. Mac false: no reader can see this MAC value (the recompiler proved a later write
+-// replaces it before any reader); it is left 0. Norm: operands the recompiler proved normalized in the components
+-// the result needs (1 vs, 2 vt, 4 ACC). Returns the destination: old with the DEST components replaced; the flag
+-// entry's MAC, status and sticky values go to mac, status and sticky.
+-template <uint32_t Op, uint32_t Source, bool Mac, uint32_t Norm>
++// replaces it before any reader); it is left 0. Returns the destination: old with the DEST components replaced; the
++// flag entry's MAC, status and sticky values go to mac, status and sticky.
++template <uint32_t Op, uint32_t Source, bool Mac>
+ PS2_VU_INLINE __m128 fmac(__m128 old, __m128 vs, __m128 vt, __m128 accRaw, const VU1State &state,
+                           uint32_t components, uint32_t &mac, uint32_t &status, uint32_t &sticky)
+ {
+     constexpr FmacOp op = static_cast<FmacOp>(Op);
+-    const __m128 a = operandsOf<(Norm & 1u) != 0u>(vs);
+-    const __m128 b = second<Source, (Norm & 2u) != 0u>(vt, state);
++    const __m128 b = second<Source>(vt, state);
+     constexpr bool accumulates = op == FmacOp::Madd || op == FmacOp::Msub;
+-    const __m128 acc = accumulates ? operandsOf<(Norm & 4u) != 0u>(accRaw) : _mm_setzero_ps();
++    const __m128 acc = accumulates ? accRaw : _mm_setzero_ps();
+     if constexpr (Source == FmacForm::Cross)
+     {
+         static_assert(op == FmacOp::Mul || op == FmacOp::Msub, "cross terms: OPMULA, OPMSUB");
+         FmacFlags flags;
+-        const __m128 value = fmacCross<op>(a, b, acc, components, flags);
++        const __m128 value = fmacCross<op>(vs, b, acc, components, flags);
+         mac = Mac ? fmacMac(flags) : 0u;
+         status = fmacStatus(flags);
+         sticky = flags.sticky;
+@@ -172,16 +160,12 @@ PS2_VU_INLINE __m128 fmac(__m128 old, __m128 vs, __m128 vt, __m128 accRaw, const
+     }
+     else
+     {
+-        // The common case packs its flags here: Z and S only, no table walk per component. It reads the raw
+-        // registers: VU1Interpreter::run sets DAZ, so an exponent-0 operand is the signed zero normalization would
+-        // make it, and a lane with an exponent-255 one fails the fast path.
+-        const __m128 rawA = vs, rawB = second<Source, true>(vt, state);
+-        const __m128 rawAcc = accumulates ? accRaw : _mm_setzero_ps();
++        // The common case packs its flags here: Z and S only, no table walk per component.
+         __m128 value;
+         uint32_t zero, sign;
+-        if (!fmacFast<op>(rawA, rawB, rawAcc, components, value, zero, sign, sticky)) [[unlikely]]
++        if (!fmacFast<op>(vs, b, acc, components, value, zero, sign, sticky)) [[unlikely]]
+         {
+-            const FmacResult slow = fmacSlow<Op, Mac>(old, rawA, rawB, rawAcc, components);
++            const FmacResult slow = fmacSlow<Op, Mac>(old, vs, b, acc, components);
+             mac = slow.flag.mac;
+             status = slow.flag.status;
+             sticky = slow.flag.sticky;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_ops.h b/ps2xRuntime/include/runtime/ps2_vu_ops.h
+index cfd1dab..9909d04 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_ops.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_ops.h
+@@ -2,10 +2,10 @@
+ // recompiler (ps2xVu) generates: one definition of every value and flag an instruction produces, so the two
+ // schedulers cannot disagree on results. Everything here is pure: operands in, results out, no core state.
+ //
+-// The model: operands are normalized (exponent 0 reads as a signed zero, exponent 255 as the signed maximum),
+-// the host computes under round-toward-zero (the caller sets it: VU1Interpreter::run), and the FMAC flags come
+-// from the double-precision result of the normalized operands. A lane whose exact result is zero, below FLT_MIN
+-// or above FLT_MAX is written as the signed zero or the signed maximum; any other lane keeps the host result.
++// The model is ps2fp (include/ps2fp.h), the PS2 float reference the EE shares: exponent 0 is a signed zero,
++// exponent 255 an ordinary exponent, results are chopped by the PS2 adder, multiplier array and divider. Lanes the
++// host can represent take the SIMD form (ps2fp_simd.h) under round-toward-zero and DAZ (the caller sets them:
++// VU1Interpreter::run); the others go through ps2fp one by one.
+ // Compiled code must be built without floating-point contraction: a fused multiply-add rounds differently.
+ #ifndef PS2_VU_OPS_H
+ #define PS2_VU_OPS_H
+@@ -23,6 +23,8 @@
+ #include <cstring>
+ #include <limits>
+ 
++#include "ps2fp.h"
++#include "ps2fp_simd.h"
+ #include "runtime/ps2_vu_isa.h"
+ 
+ #if defined(_MSC_VER)
+@@ -49,34 +51,6 @@ PS2_VU_INLINE uint32_t floatToBits(float value)
+     return bits;
+ }
+ 
+-PS2_VU_INLINE float operand(float value)
+-{
+-    // Selects, not branches: compiled code normalizes every FDIV operand and result.
+-    uint32_t bits = floatToBits(value);
+-    const uint32_t sign = bits & 0x80000000u, exponent = bits & 0x7F800000u;
+-    bits = exponent == 0u ? sign : bits;
+-    bits = exponent == 0x7F800000u ? (sign | 0x7F7FFFFFu) : bits;
+-    return bitsToFloat(bits);
+-}
+-
+-PS2_VU_INLINE __m128 operands(__m128 value)
+-{
+-    // On the magnitude: exponent 255 (at least 0x7F800000) clamps to the maximum, exponent 0 (at most 0x007FFFFF)
+-    // clears; the sign stays.
+-    const __m128i bits = _mm_castps_si128(value);
+-    const __m128i signMask = _mm_set1_epi32(static_cast<int>(0x80000000u));
+-    const __m128i sign = _mm_and_si128(bits, signMask);
+-    __m128i magnitude = _mm_min_epu32(_mm_andnot_si128(signMask, bits), _mm_set1_epi32(0x7F7FFFFF));
+-    magnitude = _mm_and_si128(magnitude, _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x007FFFFF)));
+-    return _mm_castsi128_ps(_mm_or_si128(magnitude, sign));
+-}
+-
+-// The value a Q or P result is written as (the flags it would raise are not kept).
+-PS2_VU_INLINE float result(float value)
+-{
+-    return operand(value);
+-}
+-
+ PS2_VU_INLINE __m128 componentMask(uint32_t components)
+ {
+     return _mm_castsi128_ps(_mm_set_epi32((components & 8u) ? -1 : 0, (components & 4u) ? -1 : 0,
+@@ -112,197 +86,121 @@ PS2_VU_INLINE uint32_t fmacStatus(const FmacFlags &flags)
+ 
+ namespace detail
+ {
+-    struct Exact
+-    {
+-        uint32_t zero, sign, under, over; // under: nonzero below FLT_MIN
+-    };
+-
+-    PS2_VU_INLINE Exact classify(__m128d low, __m128d high)
+-    {
+-        const __m128d absMask = _mm_castsi128_pd(_mm_set1_epi64x(0x7FFFFFFFFFFFFFFFll));
+-        const __m128d maximum = _mm_set1_pd(static_cast<double>(std::numeric_limits<float>::max()));
+-        const __m128d minimum = _mm_set1_pd(static_cast<double>(std::numeric_limits<float>::min()));
+-        const __m128d zero = _mm_setzero_pd();
+-        const __m128d magnitudeLow = _mm_and_pd(low, absMask), magnitudeHigh = _mm_and_pd(high, absMask);
+-        const __m128d zeroLow = _mm_cmpeq_pd(magnitudeLow, zero), zeroHigh = _mm_cmpeq_pd(magnitudeHigh, zero);
+-        const auto mask = [](__m128d lowLanes, __m128d highLanes) {
+-            return static_cast<uint32_t>(_mm_movemask_pd(lowLanes)) |
+-                   (static_cast<uint32_t>(_mm_movemask_pd(highLanes)) << 2);
+-        };
+-        return {mask(zeroLow, zeroHigh), mask(low, high),
+-                mask(_mm_andnot_pd(zeroLow, _mm_cmplt_pd(magnitudeLow, minimum)),
+-                     _mm_andnot_pd(zeroHigh, _mm_cmplt_pd(magnitudeHigh, minimum))),
+-                mask(_mm_cmpgt_pd(magnitudeLow, maximum), _mm_cmpgt_pd(magnitudeHigh, maximum))};
+-    }
+-
+-    PS2_VU_INLINE __m128d lowDoubles(__m128 value)
+-    {
+-        return _mm_cvtps_pd(value);
+-    }
+-
+-    PS2_VU_INLINE __m128d highDoubles(__m128 value)
+-    {
+-        return _mm_cvtps_pd(_mm_movehl_ps(value, value));
+-    }
+-
+-    // Writes the lanes the exact result decides and returns the flags of the DEST lanes.
+-    PS2_VU_INLINE __m128 settle(__m128 value, const Exact &exact, uint32_t components, FmacFlags &flags)
+-    {
+-        const uint32_t zero = (exact.zero | exact.under) & components;
+-        const uint32_t over = exact.over & components;
+-        flags.zero = zero;
+-        flags.sign = exact.sign & components;
+-        flags.under = exact.under & components;
+-        flags.over = over;
+-        if ((zero | over) == 0u)
+-            return value;
+-        const __m128i exactSign = _mm_set_epi32((exact.sign & 8u) ? static_cast<int>(0x80000000u) : 0,
+-                                                (exact.sign & 4u) ? static_cast<int>(0x80000000u) : 0,
+-                                                (exact.sign & 2u) ? static_cast<int>(0x80000000u) : 0,
+-                                                (exact.sign & 1u) ? static_cast<int>(0x80000000u) : 0);
+-        const __m128 zeroLanes = componentMask(zero), overLanes = componentMask(over);
+-        const __m128 signedZero = _mm_castsi128_ps(exactSign);
+-        const __m128 signedMax = _mm_castsi128_ps(_mm_or_si128(exactSign, _mm_set1_epi32(0x7F7FFFFF)));
+-        value = _mm_or_ps(_mm_andnot_ps(zeroLanes, value), _mm_and_ps(zeroLanes, signedZero));
+-        return _mm_or_ps(_mm_andnot_ps(overLanes, value), _mm_and_ps(overLanes, signedMax));
+-    }
+-}
+-
+-namespace detail
+-{
+-    // The lanes the host result cannot decide: computes the exact (double) result and its flags.
++    // The lanes the host cannot decide: every lane through the reference.
+     template <FmacOp Op>
+-    PS2_VU_NOINLINE __m128 fmacExact(__m128 vs, __m128 b, __m128 acc, __m128 value, uint32_t components, FmacFlags &flags)
++    PS2_VU_NOINLINE __m128 fmacExact(__m128 vs, __m128 b, __m128 acc, uint32_t components, FmacFlags &flags)
+     {
+-        const __m128d vsLow = lowDoubles(vs), vsHigh = highDoubles(vs);
+-        const __m128d bLow = lowDoubles(b), bHigh = highDoubles(b);
+-        if constexpr (Op == FmacOp::Add || Op == FmacOp::Sub || Op == FmacOp::Mul)
++        alignas(16) uint32_t fs[4], ft[4], sum[4], value[4];
++        _mm_store_si128(reinterpret_cast<__m128i *>(fs), _mm_castps_si128(vs));
++        _mm_store_si128(reinterpret_cast<__m128i *>(ft), _mm_castps_si128(b));
++        _mm_store_si128(reinterpret_cast<__m128i *>(sum), _mm_castps_si128(acc));
++        flags = {};
++        for (uint32_t c = 0; c < 4u; ++c)
+         {
+-            (void)acc;
+-            __m128d low, high;
++            ps2fp::Result r;
++            uint32_t sticky = 0u;
+             if constexpr (Op == FmacOp::Add)
+-                low = _mm_add_pd(vsLow, bLow), high = _mm_add_pd(vsHigh, bHigh);
++                r = ps2fp::add(fs[c], ft[c]);
+             else if constexpr (Op == FmacOp::Sub)
+-                low = _mm_sub_pd(vsLow, bLow), high = _mm_sub_pd(vsHigh, bHigh);
++                r = ps2fp::sub(fs[c], ft[c]);
+             else
+-                low = _mm_mul_pd(vsLow, bLow), high = _mm_mul_pd(vsHigh, bHigh);
+-            flags.sticky = 0u;
+-            return settle(value, classify(low, high), components, flags);
+-        }
+-        else
+-        {
+-            const __m128d productLow = _mm_mul_pd(vsLow, bLow), productHigh = _mm_mul_pd(vsHigh, bHigh);
+-            const __m128d accLow = lowDoubles(acc), accHigh = highDoubles(acc);
+-            const __m128d low = Op == FmacOp::Madd ? _mm_add_pd(accLow, productLow) : _mm_sub_pd(accLow, productLow);
+-            const __m128d high = Op == FmacOp::Madd ? _mm_add_pd(accHigh, productHigh) : _mm_sub_pd(accHigh, productHigh);
+-            const Exact products = classify(productLow, productHigh);
+-            flags.sticky = (((products.zero | products.under) & components) ? 1u : 0u) |
+-                           ((products.sign & components) ? 2u : 0u) | ((products.under & components) ? 4u : 0u) |
+-                           ((products.over & components) ? 8u : 0u);
+-            return settle(value, classify(low, high), components, flags);
++            {
++                r = ps2fp::mul(fs[c], ft[c]);
++                if constexpr (Op != FmacOp::Mul)
++                {
++                    sticky = (ps2fp::isZero(r.value) ? 1u : 0u) | ((r.value & ps2fp::kSignBit) ? 2u : 0u) |
++                             ((r.flags & ps2fp::kUnderflow) ? 4u : 0u) | ((r.flags & ps2fp::kOverflow) ? 8u : 0u);
++                    if constexpr (Op == FmacOp::Msub)
++                        r.value ^= ps2fp::kSignBit;
++                    // As on the EE, a product that overflows is the result whatever ACC holds.
++                    if (!(r.flags & ps2fp::kOverflow))
++                        r = ps2fp::add(sum[c], r.value);
++                }
++            }
++            value[c] = r.value;
++            if (!(components & (1u << c)))
++                continue;
++            flags.sticky |= sticky;
++            flags.zero |= (ps2fp::isZero(r.value) ? 1u : 0u) << c;
++            flags.sign |= (r.value >> 31) << c;
++            flags.under |= ((r.flags & ps2fp::kUnderflow) ? 1u : 0u) << c;
++            flags.over |= ((r.flags & ps2fp::kOverflow) ? 1u : 0u) << c;
+         }
++        return _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(value)));
++    }
++
++    // Lanes with a magnitude in [FLT_MIN, FLT_MAX): chopping gives FLT_MAX for a host overflow.
++    PS2_VU_INLINE __m128i inRange(__m128 value)
++    {
++        const __m128i offset = _mm_sub_epi32(_mm_and_si128(_mm_castps_si128(value), _mm_set1_epi32(0x7FFFFFFF)),
++                                             _mm_set1_epi32(0x00800000));
++        return _mm_cmpeq_epi32(_mm_min_epu32(offset, _mm_set1_epi32(0x7EFFFFFE)), offset);
++    }
++
++    PS2_VU_INLINE uint32_t laneBits(__m128i mask)
++    {
++        return static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(mask)));
+     }
+ 
+-    PS2_VU_INLINE __m128i exponents(__m128 value)
++    PS2_VU_INLINE uint32_t laneBits(__m128 mask)
+     {
+-        return _mm_and_si128(_mm_srli_epi32(_mm_castps_si128(value), 23), _mm_set1_epi32(0xFF));
++        return static_cast<uint32_t>(_mm_movemask_ps(mask));
+     }
+ }
+ 
+-// The common case of one FMAC operation on four lanes of normalized operands: vs op b, or acc op vs*b. value is
+-// the host result of every lane. Returns true when it decides the lanes in components (proofs below), with their
+-// Z and S lane masks (U and O are clear) and the sticky Z/S bits of the products; false sends them to the exact
+-// path (detail::fmacExact, with value).
++// The common case of one FMAC operation on four lanes, registers as held: vs op b, or acc op vs*b. Returns true when
++// the host decides the lanes in components, with their Z and S lane masks (U and O are clear) and the sticky Z/S bits
++// of the products; false sends the operation to detail::fmacExact.
++// An operand with exponent 255 is infinite or NaN on the host and so is its result, out of range; a denormal one is
++// the zero it is on the PS2 (DAZ). A result in range came from operands and steps the SIMD form covers.
+ template <FmacOp Op>
+ PS2_VU_INLINE bool fmacFast(__m128 vs, __m128 b, __m128 acc, uint32_t components, __m128 &result, uint32_t &zero,
+                             uint32_t &sign, uint32_t &sticky)
+ {
++    const __m128 none = _mm_setzero_ps(), negate = _mm_set1_ps(-0.0f);
+     if constexpr (Op == FmacOp::Add || Op == FmacOp::Sub || Op == FmacOp::Mul)
+     {
+         (void)acc;
+-        const __m128 value = Op == FmacOp::Add ? _mm_add_ps(vs, b) : Op == FmacOp::Sub ? _mm_sub_ps(vs, b) : _mm_mul_ps(vs, b);
++        const __m128 second = Op == FmacOp::Sub ? _mm_xor_ps(b, negate) : b;
++        const __m128 value = Op == FmacOp::Mul ? ps2fp::simd::mul(vs, b, components) : ps2fp::simd::add(vs, second);
+         result = value;
+-        // A host result in [FLT_MIN, FLT_MAX) proves the exact one is in range with the same sign: rounding toward
+-        // zero never grows a magnitude, and a magnitude that reaches FLT_MAX rounds to it.
+-        const __m128i magnitude = _mm_and_si128(_mm_castps_si128(value), _mm_set1_epi32(0x7FFFFFFF));
+-        const __m128i outside = _mm_or_si128(_mm_cmplt_epi32(magnitude, _mm_set1_epi32(0x00800000)),
+-                                             _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x7F7FFFFE)));
+-        const uint32_t outsideLanes = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(outside))) & components;
+-        if (outsideLanes != 0u)
++        zero = ~detail::laneBits(detail::inRange(value)) & components;
++        if (zero != 0u)
+         {
+-            // An exact zero (a zero factor, or a sum of opposite values) is the host's zero, sign included: both
+-            // follow the same IEEE sign rules in the same rounding mode. Any other lane outside the range goes to
+-            // the exact path.
+-            // The host result must be that zero too: under DAZ with raw operands (compiled code), an operand
+-            // with exponent 255 makes it NaN.
+-            const __m128 exactZero = _mm_and_ps(
+-                Op == FmacOp::Mul ? _mm_or_ps(_mm_cmpeq_ps(vs, _mm_setzero_ps()), _mm_cmpeq_ps(b, _mm_setzero_ps()))
+-                : Op == FmacOp::Add ? _mm_cmpeq_ps(vs, _mm_xor_ps(b, _mm_set1_ps(-0.0f)))
+-                                    : _mm_cmpeq_ps(vs, b),
+-                _mm_cmpeq_ps(value, _mm_setzero_ps()));
+-            if ((outsideLanes & ~static_cast<uint32_t>(_mm_movemask_ps(exactZero))) != 0u)
++            // An exact zero (a zero factor, or a sum of opposite values) is the host's, sign included.
++            const __m128 exact = Op == FmacOp::Mul ? _mm_or_ps(_mm_cmpeq_ps(vs, none), _mm_cmpeq_ps(b, none))
++                                                   : _mm_cmpeq_ps(vs, _mm_xor_ps(second, negate));
++            if ((zero & ~detail::laneBits(_mm_and_ps(exact, _mm_cmpeq_ps(value, none)))) != 0u)
+                 return false;
+         }
+-        zero = outsideLanes;
+-        sign = static_cast<uint32_t>(_mm_movemask_ps(value)) & components;
++        sign = detail::laneBits(value) & components;
+         sticky = 0u;
+         return true;
+     }
+     else
+     {
+-        // With the host product p (exponent ep, 1..253: the exact product P is in range with its sign, |P - p| <
+-        // ulp(p)) and the host result r (exponent er): if 2 <= er <= 253 and er >= ep - 22, then |r| >= 2 ulp(p) and
+-        // the exact acc +- P differs from acc +- p by less than |r| / 2, so it has the sign of r, is at least
+-        // |r| / 2 >= FLT_MIN and below 2^127 + 2^103 < FLT_MAX.
+-        const __m128 product = _mm_mul_ps(vs, b);
+-        const __m128 value = Op == FmacOp::Madd ? _mm_add_ps(acc, product) : _mm_sub_ps(acc, product);
++        const __m128 product = ps2fp::simd::mul(vs, b, components);
++        const __m128 term = Op == FmacOp::Msub ? _mm_xor_ps(product, negate) : product;
++        const __m128 value = ps2fp::simd::add(acc, term);
+         result = value;
+-        // The same conditions on the magnitudes' bits (pm, rm): ep in 1..253 is pm - 2^23 below 253 * 2^23
+-        // (unsigned), er in 2..253 is rm - 2^24 below 252 * 2^23, and er >= ep - 22 is rm above
+-        // (pm's exponent bits) - 22 * 2^23 - 1.
+-        const __m128i absMask = _mm_set1_epi32(0x7FFFFFFF);
+-        const __m128i pm = _mm_and_si128(_mm_castps_si128(product), absMask);
+-        const __m128i rm = _mm_and_si128(_mm_castps_si128(value), absMask);
+-        const auto below = [](__m128i x, int limit) { // x < limit, unsigned
+-            return _mm_cmpeq_epi32(_mm_min_epu32(x, _mm_set1_epi32(limit - 1)), x);
+-        };
+-        const __m128i productInRange = below(_mm_sub_epi32(pm, _mm_set1_epi32(0x00800000)), 253 << 23);
+-        const __m128i resultInRange = below(_mm_sub_epi32(rm, _mm_set1_epi32(0x01000000)), 252 << 23);
+-        const __m128i resultLarge = _mm_cmpgt_epi32(
+-            rm, _mm_sub_epi32(_mm_and_si128(pm, _mm_set1_epi32(0x7F800000)), _mm_set1_epi32(0x0B000001)));
+-        const __m128i good = _mm_and_si128(_mm_and_si128(productInRange, resultInRange), resultLarge);
+-        const uint32_t goodLanes = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(good))) & components;
+-        sign = static_cast<uint32_t>(_mm_movemask_ps(value)) & components;
+-        const uint32_t productSign = (static_cast<uint32_t>(_mm_movemask_ps(product)) & components) ? 2u : 0u;
+-        if (goodLanes == components) [[likely]]
+-        {
+-            // A product in range is not zero: no lane has a zero factor, Z stays clear.
+-            zero = 0u;
+-            sticky = productSign;
++        sign = detail::laneBits(value) & components;
++        sticky = (detail::laneBits(product) & components) ? 2u : 0u;
++        zero = 0u;
++        const __m128i productGood = detail::inRange(product), valueGood = detail::inRange(value);
++        if ((~detail::laneBits(_mm_and_si128(productGood, valueGood)) & components) == 0u) [[likely]]
+             return true;
+-        }
+-        // A zero factor makes the product an exact zero (the host's, sign included) and acc +- 0 exact too: the
+-        // host result is the exact one. Normalized operands keep acc in range, so only Z can be set; the product
+-        // reaches the zero sticky flag and, as -0, the sign one.
+-        // With raw operands under DAZ (compiled code) the product must also be a host zero and the result finite:
+-        // a zero times an exponent-255 operand is NaN, an exponent-255 ACC stays infinite; those lanes take the
+-        // exact path. (A product that underflows to zero has no zero factor: it goes there too.)
+-        const __m128i zeroFactor = _mm_and_si128(
+-            _mm_castps_si128(_mm_and_ps(_mm_or_ps(_mm_cmpeq_ps(vs, _mm_setzero_ps()), _mm_cmpeq_ps(b, _mm_setzero_ps())),
+-                                        _mm_cmpeq_ps(product, _mm_setzero_ps()))),
+-            _mm_cmplt_epi32(rm, _mm_set1_epi32(0x7F800000)));
+-        const uint32_t zeroProduct = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(zeroFactor))) & components;
+-        if ((~(goodLanes | zeroProduct) & components) != 0u)
++        const uint32_t zeroProduct = ~detail::laneBits(productGood) & components;
++        zero = ~detail::laneBits(valueGood) & components;
++        const __m128 zeroFactor = _mm_and_ps(_mm_or_ps(_mm_cmpeq_ps(vs, none), _mm_cmpeq_ps(b, none)), _mm_cmpeq_ps(product, none));
++        const __m128 cancelled = _mm_and_ps(_mm_cmpeq_ps(acc, _mm_xor_ps(term, negate)), _mm_cmpeq_ps(value, none));
++        if (((zeroProduct & ~detail::laneBits(zeroFactor)) | (zero & ~detail::laneBits(cancelled))) != 0u)
+             return false;
+-        zero = zeroProduct != 0u
+-                   ? static_cast<uint32_t>(_mm_movemask_ps(_mm_cmpeq_ps(value, _mm_setzero_ps()))) & zeroProduct
+-                   : 0u;
+-        sticky = (zeroProduct ? 1u : 0u) | productSign;
++        sticky |= zeroProduct != 0u ? 1u : 0u;
+         return true;
+     }
+ }
+ 
+-// One FMAC operation on four lanes of normalized operands: vs op b, or acc op vs*b. Every lane is computed; the
++// One FMAC operation on four lanes, registers as held: vs op b, or acc op vs*b. Every lane is computed; the
+ // flags cover the lanes in components.
+ template <FmacOp Op>
+ PS2_VU_INLINE __m128 fmac(__m128 vs, __m128 b, __m128 acc, uint32_t components, FmacFlags &flags)
+@@ -310,7 +208,7 @@ PS2_VU_INLINE __m128 fmac(__m128 vs, __m128 b, __m128 acc, uint32_t components,
+     __m128 value;
+     uint32_t zero, sign, sticky;
+     if (!fmacFast<Op>(vs, b, acc, components, value, zero, sign, sticky))
+-        return detail::fmacExact<Op>(vs, b, acc, value, components, flags);
++        return detail::fmacExact<Op>(vs, b, acc, components, flags);
+     flags = {};
+     flags.zero = zero;
+     flags.sign = sign;
+@@ -348,21 +246,18 @@ PS2_VU_INLINE __m128 broadcast(__m128 value, uint32_t component)
+ }
+ 
+ // The whole FMAC instruction on registers as they are held: vs and vt the FS/FT registers, acc, q and i raw.
+-PS2_VU_INLINE __m128 fmacRun(const FmacForm &form, __m128 vsRaw, __m128 vtRaw, __m128 accRaw, float q, float i,
++PS2_VU_INLINE __m128 fmacRun(const FmacForm &form, __m128 vs, __m128 vt, __m128 acc, float q, float i,
+                              uint32_t components, FmacFlags &flags)
+ {
+-    const __m128 vs = operands(vsRaw);
+     __m128 b;
+     switch (form.source)
+     {
+-    case FmacForm::Q: b = _mm_set1_ps(operand(q)); break;
+-    case FmacForm::I: b = _mm_set1_ps(operand(i)); break;
++    case FmacForm::Q: b = _mm_set1_ps(q); break;
++    case FmacForm::I: b = _mm_set1_ps(i); break;
+     case FmacForm::Vector:
+-    case FmacForm::Cross: b = operands(vtRaw); break;
+-    default: b = broadcast(operands(vtRaw), form.source); break;
++    case FmacForm::Cross: b = vt; break;
++    default: b = broadcast(vt, form.source); break;
+     }
+-    const bool accumulates = form.op == FmacOp::Madd || form.op == FmacOp::Msub;
+-    const __m128 acc = accumulates ? operands(accRaw) : _mm_setzero_ps();
+     if (form.source == FmacForm::Cross)
+         return form.op == FmacOp::Mul ? fmacCross<FmacOp::Mul>(vs, b, acc, components, flags)
+                                       : fmacCross<FmacOp::Msub>(vs, b, acc, components, flags);
+@@ -397,20 +292,22 @@ PS2_VU_INLINE __m128 itof(__m128 raw, uint32_t shift)
+     return _mm_mul_ps(value, _mm_set1_ps(1.0f / static_cast<float>(1u << shift)));
+ }
+ 
+-// FTOI0/4/12/15: normalized lanes scaled by 2^shift, truncated, saturated to int32.
++// FTOI0/4/12/15: lanes scaled by 2^shift, truncated, saturated to int32 (exponent 255, host infinities, included).
+ PS2_VU_INLINE __m128 ftoi(__m128 raw, uint32_t shift)
+ {
+-    const __m128 scaled = _mm_mul_ps(operands(raw), _mm_set1_ps(static_cast<float>(1u << shift)));
++    const __m128i sign = _mm_and_si128(_mm_castps_si128(raw), _mm_set1_epi32(static_cast<int>(0x80000000u)));
++    const __m128i magnitude = _mm_min_epu32(_mm_xor_si128(_mm_castps_si128(raw), sign), _mm_set1_epi32(0x7F7FFFFF));
++    const __m128 scaled = _mm_mul_ps(_mm_castsi128_ps(_mm_or_si128(magnitude, sign)), _mm_set1_ps(static_cast<float>(1u << shift)));
+     const __m128i truncated = _mm_cvttps_epi32(scaled);
+     const __m128i positiveOverflow = _mm_castps_si128(_mm_cmpge_ps(scaled, _mm_set1_ps(2147483648.0f)));
+     return _mm_castsi128_ps(_mm_or_si128(_mm_andnot_si128(positiveOverflow, truncated),
+                                          _mm_and_si128(positiveOverflow, _mm_set1_epi32(0x7FFFFFFF))));
+ }
+ 
+-// ABS of the normalized lanes.
++// ABS clears the sign, like the EE's ABS.S on the console.
+ PS2_VU_INLINE __m128 absolute(__m128 raw)
+ {
+-    return _mm_and_ps(operands(raw), _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
++    return _mm_and_ps(raw, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
+ }
+ 
+ // The six CLIP judgement bits of x, y, z against |w|, from the registers as held.
+@@ -437,40 +334,28 @@ struct FdivResult
+ };
+ 
+ // DIV, SQRT and RSQRT into value and statusDi (compiled code: straight into the pending Q, no result struct to
+-// pass through memory), and as FdivResult. Operands are normalized, so bit 31 is the sign std::signbit reads.
+-PS2_VU_INLINE void divInto(float numeratorRaw, float denominatorRaw, float &value, uint32_t &statusDi)
++// pass through memory), and as FdivResult.
++PS2_VU_INLINE void fdivInto(ps2fp::Result r, float &value, uint32_t &statusDi)
+ {
+-    const float num = operand(numeratorRaw), den = operand(denominatorRaw);
+-    if (den == 0.0f) [[unlikely]]
+-    {
+-        value = ((floatToBits(num) ^ floatToBits(den)) >> 31) ? -std::numeric_limits<float>::max()
+-                                                              : std::numeric_limits<float>::max();
+-        statusDi = num == 0.0f ? 0x10u : 0x20u;
+-        return;
+-    }
+-    value = result(num / den);
+-    statusDi = 0u;
++    value = bitsToFloat(r.value);
++    statusDi = ((r.flags & ps2fp::kInvalid) ? 0x10u : 0u) | ((r.flags & ps2fp::kDivideByZero) ? 0x20u : 0u);
+ }
+ 
+-PS2_VU_INLINE void sqrtInto(float raw, float &value, uint32_t &statusDi)
++PS2_VU_INLINE void divInto(float numerator, float denominator, float &value, uint32_t &statusDi)
+ {
+-    const float operandValue = operand(raw);
+-    value = result(std::sqrt(std::fabs(operandValue)));
+-    statusDi = operandValue < 0.0f ? 0x10u : 0u;
++    fdivInto(ps2fp::div(floatToBits(numerator), floatToBits(denominator)), value, statusDi);
+ }
+ 
+-PS2_VU_INLINE void rsqrtInto(float numeratorRaw, float radicandRaw, float &value, uint32_t &statusDi)
++PS2_VU_INLINE void sqrtInto(float radicand, float &value, uint32_t &statusDi)
+ {
+-    const float num = operand(numeratorRaw), radicand = operand(radicandRaw);
+-    const float den = std::sqrt(std::fabs(radicand));
+-    if (den != 0.0f) [[likely]]
+-    {
+-        value = result(num / den);
+-        statusDi = radicand < 0.0f ? 0x10u : 0u;
+-        return;
+-    }
+-    value = (floatToBits(num) >> 31) ? -std::numeric_limits<float>::max() : std::numeric_limits<float>::max();
+-    statusDi = num == 0.0f ? 0x10u : 0x20u;
++    fdivInto(ps2fp::sqrt(floatToBits(radicand)), value, statusDi);
++}
++
++PS2_VU_INLINE void rsqrtInto(float numerator, float radicand, float &value, uint32_t &statusDi)
++{
++    fdivInto(ps2fp::rsqrt(floatToBits(numerator), floatToBits(radicand)), value, statusDi);
++    // A console sets I for any negative radicand, -0 included: 1 / sqrt(-0) reads I and D.
++    statusDi |= (floatToBits(radicand) >> 31) << 4;
+ }
+ 
+ PS2_VU_INLINE FdivResult div(float numeratorRaw, float denominatorRaw)
+@@ -494,49 +379,65 @@ PS2_VU_INLINE FdivResult rsqrt(float numeratorRaw, float radicandRaw)
+     return r;
+ }
+ 
++// The EFU's series, on register bits. The order of the terms, with the constant one before the last, the order of
++// the factors and the coefficients reproduce every console result of ps2autotests tests/vu/lower/efu.
+ namespace detail
+ {
+-    PS2_VU_INLINE float eatan(float value)
++    // constant + sum of coefficients[i] * x * step^i.
++    template <size_t Count>
++    PS2_VU_INLINE uint32_t series(uint32_t x, uint32_t step, const uint32_t (&coefficients)[Count], uint32_t constant)
+     {
+-        constexpr float coefficients[] = {0.999999344348907f, -0.333298563957214f, 0.199465364217758f,
+-                                          -0.139085337519646f, 0.096420042216778f, -0.055909886956215f,
+-                                          0.021861229091883f,  -0.004054057877511f};
+-        constexpr float quarterPi = 0.785398185253143f;
+-        const float squared = value * value;
+-        float polynomial = coefficients[7];
+-        for (int index = 6; index >= 0; --index)
+-            polynomial = coefficients[index] + squared * polynomial;
+-        return quarterPi + value * polynomial;
++        uint32_t power = x, sum = ps2fp::mul(coefficients[0], x).value;
++        for (size_t index = 1; index < Count; ++index)
++        {
++            if (index == Count - 1u)
++                sum = ps2fp::add(sum, constant).value;
++            power = ps2fp::mul(power, step).value;
++            sum = ps2fp::add(sum, ps2fp::mul(power, coefficients[index]).value).value;
++        }
++        return sum;
+     }
+ 
+-    PS2_VU_INLINE float esin(float value)
++    // pi/4 + atan(t) for t = (y - x) / (y + x).
++    inline uint32_t eatan(uint32_t y, uint32_t x)
+     {
+-        constexpr float coefficients[] = {1.0f, -0.166666567325592f, 0.008333025500178f, -0.000198074136279f,
+-                                          0.000002601886990f};
+-        const float squared = value * value;
+-        float polynomial = coefficients[4];
+-        for (int index = 3; index >= 0; --index)
+-            polynomial = coefficients[index] + squared * polynomial;
+-        return value * polynomial;
++        constexpr uint32_t kCoefficients[] = {0x3F7FFFF5u, 0xBEAAA61Cu, 0x3E4C40A6u, 0xBE0E6C63u,
++                                              0x3DC577DFu, 0xBD6501C4u, 0x3CB31652u, 0xBB84D7E7u};
++        const uint32_t t = ps2fp::div(ps2fp::sub(y, x).value, ps2fp::add(x, y).value).value;
++        return series(t, ps2fp::mul(t, t).value, kCoefficients, 0x3F490FDAu);
+     }
+ 
+-    PS2_VU_INLINE float eexp(float value)
++    inline uint32_t esin(uint32_t x)
+     {
+-        constexpr float coefficients[] = {0.249998688697815f, 0.031257584691048f, 0.002591371303424f,
+-                                          0.000171562001924f, 0.000005430199963f, 0.000000690600018f};
+-        float polynomial = coefficients[5];
+-        for (int index = 4; index >= 0; --index)
+-            polynomial = coefficients[index] + value * polynomial;
+-        polynomial = 1.0f + value * polynomial;
+-        polynomial *= polynomial;
+-        polynomial *= polynomial;
+-        return polynomial != 0.0f ? 1.0f / polynomial : std::numeric_limits<float>::max();
++        constexpr uint32_t kCoefficients[] = {0xBE2AAAA4u, 0x3C08873Eu, 0xB94FB21Fu, 0x362E9C14u};
++        const uint32_t square = ps2fp::mul(x, x).value;
++        uint32_t power = x, sum = x;
++        for (const uint32_t coefficient : kCoefficients)
++        {
++            power = ps2fp::mul(power, square).value;
++            sum = ps2fp::add(sum, ps2fp::mul(power, coefficient).value).value;
++        }
++        return sum;
+     }
+ 
+-    PS2_VU_INLINE float squares(const float vs[4])
++    // e^-x.
++    inline uint32_t eexp(uint32_t x)
+     {
+-        const float x = operand(vs[0]), y = operand(vs[1]), z = operand(vs[2]);
+-        return x * x + y * y + z * z;
++        constexpr uint32_t kCoefficients[] = {0x3E7FFFA8u, 0x3D0007F4u, 0x3B29D3FFu, 0x3933E553u, 0x36B63510u, 0x353961ACu};
++        uint32_t sum = series(x, x, kCoefficients, 0x3F800000u);
++        sum = ps2fp::mul(sum, sum).value;
++        return ps2fp::div(0x3F800000u, ps2fp::mul(sum, sum).value).value;
++    }
++
++    inline uint32_t squares(const uint32_t vs[4])
++    {
++        return ps2fp::add(ps2fp::add(ps2fp::mul(vs[0], vs[0]).value, ps2fp::mul(vs[1], vs[1]).value).value,
++                          ps2fp::mul(vs[2], vs[2]).value).value;
++    }
++
++    inline uint32_t reciprocal(uint32_t x)
++    {
++        return ps2fp::div(0x3F800000u, x).value;
+     }
+ }
+ 
+@@ -548,60 +449,28 @@ struct EfuResult
+     uint32_t latency;
+ };
+ 
+-PS2_VU_INLINE EfuResult efu(uint32_t code, const float vs[4], uint32_t component)
++inline EfuResult efu(uint32_t code, const float vs[4], uint32_t component)
+ {
+-    static_assert(efuLatency(0x70u) == 11u && efuLatency(0x7Eu) == 44u);
++    using namespace detail;
++    uint32_t v[4];
++    std::memcpy(v, vs, sizeof(v));
++    const uint32_t x = v[component & 3u];
++    const auto done = [code](uint32_t bits) { return EfuResult{bitsToFloat(bits), efuLatency(code)}; };
+     switch (code)
+     {
+-    case 0x70u: return {result(detail::squares(vs)), 11u};
+-    case 0x71u:
+-    {
+-        const float sum = detail::squares(vs);
+-        return {result(sum != 0.0f ? 1.0f / sum : sum), 18u};
+-    }
+-    case 0x72u: return {result(std::sqrt(detail::squares(vs))), 18u};
+-    case 0x73u:
+-    {
+-        const float length = std::sqrt(detail::squares(vs));
+-        return {result(length != 0.0f ? 1.0f / length : length), 24u};
+-    }
+-    case 0x74u:
+-    case 0x75u:
+-    {
+-        const float x = operand(vs[0]), other = operand(vs[code == 0x74u ? 1 : 2]);
+-        return {result(x != 0.0f ? detail::eatan(other / x) : 0.0f), 54u};
+-    }
+-    case 0x76u:
+-    {
+-        float sum = 0.0f;
+-        for (uint32_t lane = 0; lane < 4u; ++lane)
+-            sum += operand(vs[lane]);
+-        return {result(sum), 12u};
+-    }
+-    case 0x78u:
+-    {
+-        const float value = operand(vs[component]);
+-        return {result(value >= 0.0f ? std::sqrt(value) : value), 12u};
+-    }
+-    case 0x79u:
+-    {
+-        float value = operand(vs[component]);
+-        if (value >= 0.0f)
+-        {
+-            value = std::sqrt(value);
+-            if (value != 0.0f)
+-                value = 1.0f / value;
+-        }
+-        return {result(value), 18u};
+-    }
+-    case 0x7Au:
+-    {
+-        const float value = operand(vs[component]);
+-        return {result(value != 0.0f ? 1.0f / value : value), 12u};
+-    }
+-    case 0x7Cu: return {result(detail::esin(operand(vs[component]))), 29u};
+-    case 0x7Du: return {result(detail::eatan(operand(vs[component]))), 54u};
+-    case 0x7Eu: return {result(detail::eexp(operand(vs[component]))), 44u};
++    case 0x70u: return done(squares(v));                                // ESADD
++    case 0x71u: return done(reciprocal(squares(v)));                    // ERSADD
++    case 0x72u: return done(ps2fp::sqrt(squares(v)).value);             // ELENG
++    case 0x73u: return done(reciprocal(ps2fp::sqrt(squares(v)).value)); // ERLENG
++    case 0x74u: return done(eatan(v[1], v[0]));                         // EATANxy
++    case 0x75u: return done(eatan(v[2], v[0]));                         // EATANxz
++    case 0x76u: return done(ps2fp::add(ps2fp::add(ps2fp::add(v[0], v[1]).value, v[2]).value, v[3]).value); // ESUM
++    case 0x78u: return done(ps2fp::sqrt(x).value);                      // ESQRT
++    case 0x79u: return done(reciprocal(ps2fp::sqrt(x).value));          // ERSQRT
++    case 0x7Au: return done(reciprocal(x));                             // ERCPR
++    case 0x7Cu: return done(esin(x));                                   // ESIN
++    case 0x7Du: return done(eatan(x, 0x3F800000u));                     // EATAN
++    case 0x7Eu: return done(eexp(x));                                   // EEXP
+     default: return {0.0f, 0u};
+     }
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e08a80c..e8d638c 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1720,10 +1720,16 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
+     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+                       vu0Data, PS2_VU0_DATA_SIZE,
+                       m_gs, &m_memory,
+-                      startPC, 0u, ctx->vu0_itop, 4096);
++                      startPC, 0u, ctx->vu0_itop, 65536);
+     copyVu0StateToContext(m_vu0.state(), ctx);
+ }
+ 
++void PS2Runtime::vu1StartMicroProgram(uint32_t instruction)
++{
++    ps2vif1worker::sync(m_memory);
++    m_memory.startVu1((instruction * 8u) & (PS2_VU1_CODE_SIZE - 1u));
++}
++
+ void PS2Runtime::vu0StartMicroProgram(uint8_t *rdram, R5900Context *ctx, uint32_t address)
+ {
+     // VCALLMS and VCALLMSR both route here.
+diff --git a/ps2xRuntime/src/lib/ps2fp.cpp b/ps2xRuntime/src/lib/ps2fp.cpp
+index e5d56c1..4dd4656 100644
+--- a/ps2xRuntime/src/lib/ps2fp.cpp
++++ b/ps2xRuntime/src/lib/ps2fp.cpp
+@@ -2,6 +2,7 @@
+ #include "ps2fp.h"
+ 
+ #include <bit>
++#include <cmath>
+ #include <utility>
+ 
+ namespace ps2fp
+@@ -12,43 +13,20 @@ namespace ps2fp
+         constexpr uint32_t kHiddenBit = 0x00800000u;
+         // A 24-bit mantissa m with biased exponent e is m * 2^(e - kBias24).
+         constexpr int kBias24 = 150;
+-        // The PS2 multiplier cuts its Booth rows below this column of the 48-bit product.
+-        constexpr int kBoothCutColumn = 15;
++        // The PS2 multiplier array drops the columns below this one from both carry-save words of its low half.
++        constexpr int kArrayCutColumn = 15;
++        // The adder keeps one bit of the smaller operand below the larger one's last mantissa bit.
++        constexpr int kAddGuardBits = 1;
+ 
+         constexpr uint32_t exponentOf(uint32_t x) { return (x >> 23) & 0xFFu; }
+         constexpr uint64_t mantissaOf(uint32_t x) { return (x & kMantissaMask) | kHiddenBit; }
+ 
+-        // Packs sign * mag * 2^p (mag != 0). Chopping drops the bits below 24; nearest rounds half to even,
+-        // with `inexact` meaning the true magnitude is a little above mag.
+-        Result pack(uint32_t sign, uint64_t mag, int p, bool inexact, bool nearest)
++        // Packs sign * mag * 2^p (mag != 0), dropping the bits below 24.
++        Result pack(uint32_t sign, uint64_t mag, int p)
+         {
+-            const int bits = std::bit_width(mag);
+-            uint64_t m;
+-            if (bits > 24)
+-            {
+-                const int shift = bits - 24;
+-                m = mag >> shift;
+-                p += shift;
+-                if (nearest)
+-                {
+-                    const uint64_t rest = mag & ((uint64_t{1} << shift) - 1u);
+-                    const uint64_t half = uint64_t{1} << (shift - 1);
+-                    if (rest > half || (rest == half && (inexact || (m & 1u))))
+-                    {
+-                        if (++m == (uint64_t{1} << 24))
+-                        {
+-                            m >>= 1;
+-                            ++p;
+-                        }
+-                    }
+-                }
+-            }
+-            else
+-            {
+-                m = mag << (24 - bits);
+-                p -= 24 - bits;
+-            }
+-            const int exponent = p + kBias24;
++            const int shift = std::bit_width(mag) - 24;
++            const uint64_t m = shift > 0 ? mag >> shift : mag << -shift;
++            const int exponent = p + shift + kBias24;
+             if (exponent > 255)
+                 return {sign | kMaxMagnitude, kOverflow};
+             if (exponent < 1)
+@@ -56,55 +34,47 @@ namespace ps2fp
+             return {sign | (static_cast<uint32_t>(exponent) << 23) | (static_cast<uint32_t>(m) & kMantissaMask), 0u};
+         }
+ 
+-        uint64_t boothProduct(uint64_t multiplicand, uint64_t multiplier, int cutColumn)
++        // One column-wise 3:2 reduction: x + y + z == sum + carry.
++        struct CarrySave
+         {
+-            const uint64_t keep = ~((uint64_t{1} << cutColumn) - 1u);
+-            uint64_t sum = 0;
+-            for (int row = 0; row < 13; ++row)
+-            {
+-                const int column = 2 * row;
+-                const int high = static_cast<int>((multiplier >> (column + 1)) & 1u);
+-                const int middle = static_cast<int>((multiplier >> column) & 1u);
+-                const int low = column ? static_cast<int>((multiplier >> (column - 1)) & 1u) : 0;
+-                const int digit = -2 * high + middle + low;
+-                if (digit == 0)
+-                    continue;
+-                const uint64_t magnitude = static_cast<uint64_t>(digit < 0 ? -digit : digit) * multiplicand;
+-                if (digit > 0)
+-                {
+-                    sum += (magnitude << column) & keep;
+-                }
+-                else
+-                {
+-                    // Negative row: ones' complement plus a correction bit at the row's own column.
+-                    sum += (~magnitude << column) & keep;
+-                    if (column >= cutColumn)
+-                        sum += uint64_t{1} << column;
+-                }
+-            }
+-            return sum;
++            uint32_t sum, carry;
++        };
++
++        constexpr CarrySave reduce(uint32_t x, uint32_t y, uint32_t z)
++        {
++            const uint32_t sum = x ^ y ^ z;
++            return {sum, x + y + z - sum};
+         }
+ 
+-        uint64_t isqrt(uint64_t n)
++        // The radix-2 SRT recurrence of DIV and SQRT: 25 quotient digits from {-1, 0, 1}, the first one 1, each
++        // chosen from an estimate of the remainder kept in carry-save form (the binary point lies between bits 24
++        // and 25). nextTerm(digit) appends the digit and returns what digit 1 subtracts. There is no final
++        // correction: true when the remainder ends negative, with the 25-digit result one unit above the chopped one.
++        template <typename NextTerm>
++        bool digitRecurrence(uint32_t remainder, NextTerm nextTerm)
+         {
+-            uint64_t root = 0;
+-            uint64_t bit = uint64_t{1} << 62;
+-            while (bit > n)
+-                bit >>= 2;
+-            while (bit)
++            constexpr uint32_t kLow = (1u << 24) - 1u;
++            CarrySave current{remainder, 0u};
++            int32_t digit = 1;
++            for (int step = 0; step < 25; ++step)
+             {
+-                if (n >= root + bit)
+-                {
+-                    n -= root + bit;
+-                    root = (root >> 1) + bit;
+-                }
+-                else
+-                {
+-                    root >>= 1;
+-                }
+-                bit >>= 2;
++                const uint32_t term = nextTerm(digit, step);
++                const uint32_t positive = digit > 0 ? ~0u : 0u, nonzero = digit != 0 ? ~0u : 0u;
++                current.carry -= positive; // the +1 of the two's complement
++                const CarrySave next = reduce(current.sum, current.carry, (term ^ positive) & nonzero);
++                const uint32_t sum = ((next.sum ^ current.sum) & nonzero) ^ current.sum;
++                const uint32_t carry = ((next.carry ^ current.carry) & nonzero) ^ current.carry;
++                const int32_t estimate = static_cast<int32_t>(((sum & ~kLow) + carry) | (sum & kLow));
++                digit = static_cast<int32_t>(estimate >= (1 << 23)) - static_cast<int32_t>(estimate < -(1 << 24));
++                current = {next.sum << 1, next.carry << 1};
+             }
+-            return root;
++            return static_cast<int32_t>(current.sum + current.carry) < 0;
++        }
++
++        uint32_t squareRoot(uint64_t n) // chopped, n below 2^50
++        {
++            uint32_t root = static_cast<uint32_t>(std::sqrt(static_cast<double>(n)));
++            return root - (static_cast<uint64_t>(root) * root > n ? 1u : 0u);
+         }
+ 
+         // Sign-magnitude order on raw bits, -0 below +0.
+@@ -137,18 +107,33 @@ namespace ps2fp
+         }
+     }
+ 
+-    uint64_t boothRowCutProduct(uint32_t multiplicand24, uint32_t multiplier24)
+-    {
+-        return boothProduct(multiplicand24, multiplier24, kBoothCutColumn);
+-    }
+-
+     uint64_t mantissaProduct(uint32_t multiplicand24, uint32_t multiplier24)
+     {
+-        // Only the power-of-two multiplicand class is settled on hardware; other products stay exact
+-        // until tests/hardware/ps2fp decides between the candidate models.
+-        if (multiplicand24 == kHiddenBit)
+-            return boothRowCutProduct(multiplicand24, multiplier24);
+-        return static_cast<uint64_t>(multiplicand24) * multiplier24;
++        // The low eight radix-4 Booth rows; a negative one is the ones' complement plus a bit at its own column.
++        uint32_t row[8], fix[8];
++        for (int k = 0; k < 8; ++k)
++        {
++            const uint32_t bits = ((multiplier24 << 1) >> (2 * k)) & 7u;
++            const uint32_t negative = bits >= 4u && bits <= 6u ? ~0u : 0u;
++            const uint32_t magnitude = bits == 0u || bits == 7u ? 0u
++                                       : bits == 3u || bits == 4u ? multiplicand24 << 1
++                                                                  : multiplicand24;
++            row[k] = (magnitude ^ negative) << (2 * k);
++            fix[k] = negative & (1u << (2 * k));
++        }
++        // The array adds them with five levels of 3:2 reductions, some low bits taking a free slot of another row.
++        const CarrySave low = reduce(row[1], row[2], row[3]);
++        CarrySave high = reduce(row[4] & ~0x7FFu, row[5] & ~0xFFFu, row[6]);
++        high.carry |= fix[6] | (row[5] & 0x800u);
++        const CarrySave left = reduce(row[0], low.sum, low.carry);
++        const CarrySave right = reduce(row[7] | ((row[5] & 0x400u) + fix[5]), high.sum, high.carry);
++        const CarrySave middle = reduce(left.carry, right.sum, right.carry);
++        CarrySave last = reduce(left.sum, middle.sum, middle.carry);
++        last.carry += fix[7];
++        // Both words lose the columns below 15 before the final addition, and with them a carry into column 15.
++        const uint64_t exact = static_cast<uint64_t>(multiplicand24) * multiplier24;
++        constexpr uint32_t kColumn = 1u << kArrayCutColumn;
++        return ((last.sum ^ last.carry ^ static_cast<uint32_t>(exact)) & kColumn) ? exact - kColumn : exact;
+     }
+ 
+     Result add(uint32_t a, uint32_t b)
+@@ -174,14 +159,15 @@ namespace ps2fp
+             std::swap(mantissaA, mantissaB);
+             std::swap(signA, signB);
+         }
+-        // The smaller operand loses its bits below the larger one's last mantissa bit before the add,
+-        // so subtracting a much smaller value leaves the larger one unchanged.
++        // The smaller operand loses its bits below the guard bit before the add, so subtracting a much smaller
++        // value leaves the larger one unchanged.
+         const int gap = exponentA - exponentB;
+-        const uint64_t small = gap >= 24 ? 0u : (mantissaB >> gap);
+-        uint64_t magnitude = signA == signB ? mantissaA + small : mantissaA - small;
++        const uint64_t large = mantissaA << kAddGuardBits;
++        const uint64_t small = gap > 24 ? 0u : ((mantissaB << kAddGuardBits) >> gap);
++        const uint64_t magnitude = signA == signB ? large + small : large - small;
+         if (magnitude == 0u)
+             return {0u, 0u};
+-        return pack(signA, magnitude, exponentA - kBias24, false, false);
++        return pack(signA, magnitude, exponentA - kBias24 - kAddGuardBits);
+     }
+ 
+     Result sub(uint32_t a, uint32_t b)
+@@ -196,7 +182,7 @@ namespace ps2fp
+             return {sign, 0u};
+         const uint64_t product = mantissaProduct(static_cast<uint32_t>(mantissaOf(fs)), static_cast<uint32_t>(mantissaOf(ft)));
+         const int p = static_cast<int>(exponentOf(fs)) + static_cast<int>(exponentOf(ft)) - 2 * kBias24;
+-        return pack(sign, product, p, false, false);
++        return pack(sign, product, p);
+     }
+ 
+     Result div(uint32_t a, uint32_t b)
+@@ -206,35 +192,39 @@ namespace ps2fp
+             return {sign | kMaxMagnitude, isZero(a) ? kInvalid : kDivideByZero};
+         if (isZero(a))
+             return {sign, 0u};
+-        // Reciprocal of the divisor mantissa rounded to nearest (24 bits, its own exponent range),
+-        // then a chopped multiply by the dividend.
+-        const uint64_t divisor = mantissaOf(b);
+-        const uint64_t scaled = uint64_t{1} << 47;
+-        uint64_t reciprocal = scaled / divisor;
+-        const uint64_t remainder = scaled % divisor;
+-        if (remainder * 2u > divisor || (remainder * 2u == divisor && (reciprocal & 1u)))
+-            ++reciprocal;
+-        const int p = static_cast<int>(exponentOf(a)) - static_cast<int>(exponentOf(b)) - 47;
+-        return pack(sign, mantissaOf(a) * reciprocal, p, false, false);
++        const uint32_t dividend = static_cast<uint32_t>(mantissaOf(a)), divisor = static_cast<uint32_t>(mantissaOf(b));
++        const uint64_t scaled = static_cast<uint64_t>(dividend) << 24;
++        uint32_t quotient = static_cast<uint32_t>(scaled / divisor);
++        const uint32_t remainder = static_cast<uint32_t>(scaled - static_cast<uint64_t>(quotient) * divisor);
++        // The digits are only needed where the last one can go either way. 25 digits: at or above 1 the last one is
++        // dropped, so an even chopped quotient is the result as it is. Otherwise, with r the chopped remainder
++        // before the last digit (2r is this one, plus the divisor for an odd quotient) and h half the hidden bit:
++        // the digit is 1 for r >= h, which ends negative from an even quotient, and -1 for r - divisor < -h, which
++        // does not from an odd one.
++        if (quotient & 1u)
++            quotient += remainder + kHiddenBit >= divisor && digitRecurrence(dividend << 2, [divisor](int32_t, int) { return divisor << 2; });
++        else if (quotient < (1u << 24))
++            quotient += remainder >= kHiddenBit || digitRecurrence(dividend << 2, [divisor](int32_t, int) { return divisor << 2; });
++        return pack(sign, quotient, static_cast<int>(exponentOf(a)) - static_cast<int>(exponentOf(b)) - 24);
+     }
+ 
+     Result sqrt(uint32_t a)
+     {
+         if (isZero(a))
+             return {0u, 0u};
+-        const uint32_t flags = (a & kSignBit) ? kInvalid : 0u;
+-        int k = static_cast<int>(exponentOf(a)) - kBias24;
+-        uint64_t m = mantissaOf(a);
+-        if (k & 1)
++        // The mantissa of the root is 24 of its 25 digits: an even chopped root is the result either way.
++        const uint32_t radicand = static_cast<uint32_t>(mantissaOf(a)) << ((a & kHiddenBit) ? 1 : 2);
++        uint32_t root = squareRoot(static_cast<uint64_t>(radicand) << 24);
++        if (root & 1u)
+         {
+-            m <<= 1;
+-            --k;
++            uint32_t partial = 0u;
++            root += digitRecurrence(radicand, [&partial](int32_t digit, int step) {
++                const uint32_t term = partial + (static_cast<uint32_t>(digit) << (24 - step));
++                partial += static_cast<uint32_t>(digit) << (25 - step);
++                return term;
++            });
+         }
+-        const uint64_t n = m << 26;
+-        const uint64_t root = isqrt(n);
+-        Result r = pack(0u, root, k / 2 - 13, root * root != n, true);
+-        r.flags |= flags;
+-        return r;
++        return {(((exponentOf(a) + 127u) >> 1) << 23) + (root >> 1) - kHiddenBit, (a & kSignBit) ? kInvalid : 0u};
+     }
+ 
+     Result rsqrt(uint32_t a, uint32_t b)
+@@ -279,7 +269,7 @@ namespace ps2fp
+             return 0u;
+         const uint32_t sign = value < 0 ? kSignBit : 0u;
+         const uint64_t magnitude = value < 0 ? uint64_t{0} - static_cast<uint64_t>(static_cast<int64_t>(value)) : static_cast<uint64_t>(value);
+-        return pack(sign, magnitude, 0, false, false).value;
++        return pack(sign, magnitude, 0).value;
+     }
+ 
+     int32_t toFixed(uint32_t a, int fractionBits) { return toIntScaled(a, fractionBits); }
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 308ccbd..faca948 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -20,6 +20,39 @@
+ #include <unordered_map>
+ #include <ps2_log.h>
+ 
++// The macro has the fields of the VU instruction. Its flags are there for the next macro or CFC2 to read.
++void ps2_vu0_macro(R5900Context *ctx, uint32_t code)
++{
++    using namespace ps2x::vu;
++    const __m128 fs = ctx->vu0_vf[fieldFs(code)], ft = ctx->vu0_vf[fieldFt(code)];
++    if (const FmacForm form = fmacForm(code); form.valid)
++    {
++        const uint32_t dest = fieldDest(code), components = kComponents[dest];
++        if (dest == 0u)
++            return;
++        FmacFlags flags;
++        const __m128 value = fmacRun(form, fs, ft, ctx->vu0_acc, ctx->vu0_q, ctx->vu0_i, components, flags);
++        const __m128 mask = _mm_castsi128_ps(_mm_set_epi32((dest & 1u) ? -1 : 0, (dest & 2u) ? -1 : 0, (dest & 4u) ? -1 : 0, (dest & 8u) ? -1 : 0));
++        if (__m128 *target = form.toAcc ? &ctx->vu0_acc : fieldFd(code) ? &ctx->vu0_vf[fieldFd(code)] : nullptr)
++            *target = _mm_blendv_ps(*target, value, mask);
++        const uint32_t current = fmacStatus(flags);
++        ctx->vu0_mac_flags = fmacMac(flags);
++        ctx->vu0_status = static_cast<uint16_t>((ctx->vu0_status & 0xFF0u) | current | ((current | flags.sticky) << 6));
++        return;
++    }
++    const auto component = [](__m128 value, uint32_t index) {
++        alignas(16) float lanes[4];
++        _mm_store_ps(lanes, value);
++        return lanes[index & 3u];
++    };
++    const float numerator = component(fs, code >> 21), denominator = component(ft, code >> 23);
++    const uint32_t special = (code & 3u) | ((code >> 4) & 0x7Cu);
++    const FdivResult result = special == 0x38u ? ps2x::vu::div(numerator, denominator)
++                              : special == 0x39u ? ps2x::vu::sqrt(denominator) : ps2x::vu::rsqrt(numerator, denominator);
++    ctx->issueVu0Q(result.value, special == 0x3Au ? 13u : 7u);
++    ctx->vu0_status = static_cast<uint16_t>((ctx->vu0_status & 0xFCFu) | result.statusDi | (result.statusDi << 6));
++}
++
+ VU1Interpreter::VU1Interpreter(Unit unit)
+     : m_unit(unit)
+ {
+@@ -72,51 +105,6 @@ void VU1Interpreter::reset()
+     resetScheduler();
+ }
+ 
+-float VU1Interpreter::normalizeOperand(float value) const
+-{
+-    uint32_t bits = 0;
+-    std::memcpy(&bits, &value, sizeof(bits));
+-    const uint32_t exponent = (bits >> 23) & 0xFFu;
+-    if (exponent == 0u)
+-    {
+-        bits &= 0x80000000u;
+-    }
+-    else if (exponent == 0xFFu)
+-    {
+-        bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
+-    }
+-    std::memcpy(&value, &bits, sizeof(value));
+-    return value;
+-}
+-
+-float VU1Interpreter::normalizeResult(float value, uint32_t &laneFlags) const
+-{
+-    uint32_t bits = 0;
+-    std::memcpy(&bits, &value, sizeof(bits));
+-    const uint32_t sign = bits & 0x80000000u;
+-    const uint32_t magnitude = bits & 0x7FFFFFFFu;
+-    const uint32_t exponent = (bits >> 23) & 0xFFu;
+-
+-    laneFlags = sign != 0u ? 0x2u : 0u;
+-    if (magnitude == 0u)
+-    {
+-        laneFlags |= 0x1u;
+-    }
+-    else if (exponent == 0u)
+-    {
+-        laneFlags |= 0x5u;
+-        bits = sign;
+-    }
+-    else if (exponent == 0xFFu)
+-    {
+-        laneFlags |= 0x8u;
+-        bits = sign | 0x7F7FFFFFu;
+-    }
+-
+-    std::memcpy(&value, &bits, sizeof(value));
+-    return value;
+-}
+-
+ uint32_t VU1Interpreter::microAddressMask() const
+ {
+     return m_unit == Unit::VU1 ? 0x3FFFu : 0x0FFFu;
+@@ -264,8 +252,6 @@ void VU1Interpreter::queueFcset(uint32_t clip)
+ 
+ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
+ {
+-    uint32_t ignoredFlags = 0u;
+-    value = normalizeResult(value, ignoredFlags);
+     m_fdiv.valid = true;
+     m_fdiv.readyCycle = m_cycle + latency;
+     m_fdiv.value = value;
+@@ -274,8 +260,6 @@ void VU1Interpreter::queueQ(float value, uint32_t latency, uint32_t statusDi)
+ 
+ void VU1Interpreter::queueP(float value, uint32_t latency)
+ {
+-    uint32_t ignoredFlags = 0u;
+-    value = normalizeResult(value, ignoredFlags);
+     for (ScalarPipelineEntry &entry : m_efu)
+     {
+         if (!entry.valid)
+@@ -916,7 +900,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
+             runUpper();
+             float immediate = 0.0f;
+             std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
+-            m_state.i = normalizeOperand(immediate);
++            m_state.i = immediate;
+         }
+         else if (decoded.upperVfShadowReg != 0u)
+         {
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl
+index e910dbd..efc7771 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_fast.inl
+@@ -125,7 +125,7 @@ PS2_FORCEINLINE VU1Interpreter::StepStatus VU1Interpreter::fastStep(const Decode
+         runUpper();
+         float immediate = 0.0f;
+         std::memcpy(&immediate, &decoded.lower, sizeof(immediate));
+-        m_state.i = normalizeOperand(immediate);
++        m_state.i = immediate;
+     }
+     else if (decoded.upperVfShadowReg != 0u)
+     {
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu_aot.cpp b/ps2xRuntime/src/lib/vu/ps2_vu_aot.cpp
+index f56e53f..9d681b5 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu_aot.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu_aot.cpp
+@@ -20,27 +20,27 @@ uint32_t VuAot::clip(const float *vs, float w)
+ void VuAot::div(Pending &pending, float numerator, float denominator)
+ {
+     const FdivResult r = ps2x::vu::div(numerator, denominator);
+-    pending.q = result(r.value);
++    pending.q = r.value;
+     pending.qStatus = r.statusDi & 0x30u;
+ }
+ 
+ void VuAot::sqrt(Pending &pending, float radicand)
+ {
+     const FdivResult r = ps2x::vu::sqrt(radicand);
+-    pending.q = result(r.value);
++    pending.q = r.value;
+     pending.qStatus = r.statusDi & 0x30u;
+ }
+ 
+ void VuAot::rsqrt(Pending &pending, float numerator, float radicand)
+ {
+     const FdivResult r = ps2x::vu::rsqrt(numerator, radicand);
+-    pending.q = result(r.value);
++    pending.q = r.value;
+     pending.qStatus = r.statusDi & 0x30u;
+ }
+ 
+ float VuAot::efu(uint32_t code, const float *vs, uint32_t component)
+ {
+-    return result(ps2x::vu::efu(code, vs, component).value);
++    return ps2x::vu::efu(code, vs, component).value;
+ }
+ 
+ uint32_t VuAot::rnext(uint32_t r)
+diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
+index 1c49e55..0ba55c8 100644
+--- a/ps2xVu/src/vu_recompiler.cpp
++++ b/ps2xVu/src/vu_recompiler.cpp
+@@ -56,11 +56,6 @@ struct Abs
+     } branch = Branch::None;
+     uint32_t target = 0; // region offset of a static target
+     bool ebit = false;   // this pair is the delay slot of an E bit
+-    // Components (bit c = component c) known to hold normalized values (exponent 1-254, or a zero), which FMAC
+-    // operands then use as they are: ADD/SUB/MUL, ITOF and ABS results, VF0, R. Nothing is known when a block
+-    // starts.
+-    uint8_t norm[32]{15};
+-    uint8_t accNorm = 0;
+ };
+ 
+ uint8_t remainingAt(int ready, int at)
+@@ -69,14 +64,9 @@ uint8_t remainingAt(int ready, int at)
+     return static_cast<uint8_t>(left <= 0 ? 0 : (left > 255 ? 255 : left));
+ }
+ 
+-// The I register as an I-bit pair writes it: the immediate, normalized as an operand.
++// The I register as an I-bit pair writes it: the lower word.
+ std::string immediateI(uint32_t bits)
+ {
+-    const uint32_t exponent = (bits >> 23) & 0xFFu;
+-    if (exponent == 0u)
+-        bits &= 0x80000000u;
+-    else if (exponent == 0xFFu)
+-        bits = (bits & 0x80000000u) | 0x7F7FFFFFu;
+     return std::format("VuAot::value(0x{:08X}u)", bits);
+ }
+ 
+@@ -116,10 +106,6 @@ private:
+     mutable std::vector<uint8_t> m_macLive;
+     mutable int m_flagVars = 0; // the flag entries in locals of the block being compiled
+     uint32_t m_blockId = 0;     // the node of the block being compiled (Compiler::toNode)
+-    // The upper instruction's VF/ACC write and the components of it that are normalized; applied to Abs::norm
+-    // after the lower instruction, which reads the registers as they were.
+-    int m_upperNormReg = -1; // a VF register, 32 for ACC
+-    uint8_t m_upperNormWrite = 0, m_upperNormBits = 0;
+     uint32_t pcMask() const { return m_source.unit == Unit::VU1 ? 0x3FFFu : 0x0FFFu; }
+ 
+     bool inRegion(uint32_t offset) const
+@@ -557,11 +543,6 @@ bool Compiler::emitUpper(Abs &s, const DecodedPair &d, std::string &out, bool &d
+         const uint32_t source = op <= 0x17 ? (op & 3u) : op <= 0x1f ? 5u : 6u;
+         const bool maximum = op <= 0x13 || op == 0x1d || op == 0x2b;
+         const std::string to = target(fd);
+-        // The result is one of the operands, as held.
+-        const uint8_t second = source == 6u ? s.norm[ft] : source <= 3u ? (((s.norm[ft] >> source) & 1u) ? 15u : 0u) : 0u;
+-        m_upperNormReg = fd;
+-        m_upperNormWrite = static_cast<uint8_t>(components);
+-        m_upperNormBits = static_cast<uint8_t>(s.norm[fs] & second);
+         out += std::format("    {0} = K::extreme<{1}, {2}u>({0}, vf_{3}, vf_{4}, st, {5}u);\n", to, maximum ? "true" : "false",
+                            source, fs, ft, components);
+         return true;
+@@ -572,28 +553,11 @@ bool Compiler::emitUpper(Abs &s, const DecodedPair &d, std::string &out, bool &d
+         if (dest == 0u)
+             return true; // no lane written, no flags
+         const std::string to = form.toAcc ? std::string("vacc") : fd == 0u ? std::string("sink") : target(fd);
+-        // Operands already normalized skip normalization: the components the result needs (all for cross terms).
+-        const uint32_t need = form.source == FmacForm::Cross ? 15u : components;
+-        uint32_t norm = (s.norm[fs] & need) == need ? 1u : 0u;
+-        if (form.source == FmacForm::Vector || form.source == FmacForm::Cross)
+-            norm |= (s.norm[ft] & need) == need ? 2u : 0u;
+-        else if (form.source <= 3u)
+-            norm |= ((s.norm[ft] >> form.source) & 1u) ? 2u : 0u;
+-        if ((form.op == FmacOp::Madd || form.op == FmacOp::Msub) && (s.accNorm & need) == need)
+-            norm |= 4u;
+-        if (form.toAcc || fd != 0u)
+-        {
+-            // ADD/SUB/MUL results are normalized: in range, the host result rounded toward zero stays at or above
+-            // FLT_MIN. A multiply-accumulate may keep a host result just below FLT_MIN (ps2_vu_ops.h).
+-            m_upperNormReg = form.toAcc ? 32 : fd;
+-            m_upperNormWrite = static_cast<uint8_t>(components);
+-            m_upperNormBits = form.op == FmacOp::Madd || form.op == FmacOp::Msub ? 0u : 15u;
+-        }
+         const int id = static_cast<int>(m_macLive.size());
+         m_macLive.push_back(0);
+-        out += std::format("    {0} = K::fmac<{1}u, {2}u, @MAC{3}@, {8}u>({0}, vf_{4}, vf_{5}, vacc, st, {6}u, fm{7}, fs{7}, fk{7});\n",
++        out += std::format("    {0} = K::fmac<{1}u, {2}u, @MAC{3}@>({0}, vf_{4}, vf_{5}, vacc, st, {6}u, fm{7}, fs{7}, fk{7});\n",
+                            to, static_cast<uint32_t>(form.op), static_cast<uint32_t>(form.source), id, fs, ft,
+-                           components, m_flagVars, norm);
++                           components, m_flagVars);
+         pushFlag(s, EntryState::kFlagMac | EntryState::kFlagStatus, "", out, id);
+         return true;
+     }
+@@ -610,9 +574,6 @@ bool Compiler::emitUpper(Abs &s, const DecodedPair &d, std::string &out, bool &d
+             return true;
+         const uint32_t kind = special == 0x1D ? 8u : special - 0x10u;
+         const std::string to = target(ft);
+-        m_upperNormReg = ft;
+-        m_upperNormWrite = static_cast<uint8_t>(components);
+-        m_upperNormBits = kind < 4u || kind == 8u ? 15u : 0u; // ITOF and ABS results are normalized, FTOI's integers not
+         out += std::format("    {0} = K::convert<{1}u>({0}, vf_{2}, {3}u);\n", to, kind, fs, components);
+         return true;
+     }
+@@ -640,18 +601,11 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+     const uint8_t vfT = fieldFt(instr), vfS = fieldFs(instr), viT = fieldIt(instr), viS = fieldIs(instr), viD = fieldId(instr);
+     // A lower VF result the upper one replaces in this pair is never seen.
+     const auto writesVf = [&](uint32_t reg) { return reg != 0u && components != 0u && d.suppressedLowerVf != reg; };
+-    const auto setNorm = [&](uint32_t reg, uint8_t bits) {
+-        s.norm[reg] = static_cast<uint8_t>((s.norm[reg] & ~components) | (bits & components));
+-    };
+-    const auto moveVf = [&](uint32_t reg, const std::string &source, uint8_t bits = 0u) {
+-        if (writesVf(reg))
+-            setNorm(reg, bits);
++    const auto moveVf = [&](uint32_t reg, const std::string &source) {
+         if (writesVf(reg))
+             out += std::format("    vf_{0} = K::merge(vf_{0}, {1}, {2}u);\n", reg, source, components);
+     };
+-    const auto fillVf = [&](uint32_t reg, const std::string &word, uint8_t bits = 0u) {
+-        if (writesVf(reg))
+-            setNorm(reg, bits);
++    const auto fillVf = [&](uint32_t reg, const std::string &word) {
+         if (writesVf(reg))
+             out += std::format("    vf_{0} = K::fill(vf_{0}, {1}, {2}u);\n", reg, word, components);
+     };
+@@ -821,13 +775,10 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+     };
+     switch (special)
+     {
+-    case 0x30: moveVf(vfT, std::format("vf_{}", vfS), s.norm[vfS]); return true; // MOVE
++    case 0x30: moveVf(vfT, std::format("vf_{}", vfS)); return true; // MOVE
+     case 0x31: // MR32
+         if (writesVf(vfT))
+-        {
+-            setNorm(vfT, static_cast<uint8_t>(((s.norm[vfS] >> 1) | (s.norm[vfS] << 3)) & 15u));
+             out += std::format("    vf_{0} = K::rotate(vf_{0}, vf_{1}, {2}u);\n", vfT, vfS, components);
+-        }
+         return true;
+     case 0x34: // LQI
+         moveVf(vfT, loadData(plainAddress(viS)));
+@@ -866,9 +817,9 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+         return true;
+     case 0x40: // RNEXT
+         out += "    st.r = VuAot::rnext(st.r);\n";
+-        fillVf(vfT, "st.r", 15u); // 1.0 to 2.0
++        fillVf(vfT, "st.r"); // 1.0 to 2.0
+         return true;
+-    case 0x41: fillVf(vfT, "st.r", 15u); return true; // RGET
++    case 0x41: fillVf(vfT, "st.r"); return true; // RGET
+     case 0x42: out += std::format("    st.r = 0x3F800000u | (VuAot::bits(K::lane<{}>(vf_{})) & 0x007FFFFFu);\n", fsf, vfS); return true;
+     case 0x43: out += std::format("    st.r = 0x3F800000u | ((st.r ^ VuAot::bits(K::lane<{}>(vf_{}))) & 0x007FFFFFu);\n", fsf, vfS); return true;
+     case 0x64: fillVf(vfT, "VuAot::bits(st.p)"); return true; // MFP
+@@ -904,7 +855,6 @@ bool Compiler::emitPair(Abs &s, uint32_t offset, const DecodedPair &d, std::stri
+     if (backup)
+         code += std::format("    const int32_t oldVi = vi_{};\n", writtenVi);
+     bool deferred = false;
+-    m_upperNormReg = -1;
+     if (!emitUpper(next, d, code, deferred))
+         return false;
+     if (d.iBit)
+@@ -928,10 +878,6 @@ bool Compiler::emitPair(Abs &s, uint32_t offset, const DecodedPair &d, std::stri
+     if (backup)
+         code += "    pd.backup = oldVi;\n";
+     next.backup = backup ? writtenVi : 0u;
+-    if (m_upperNormReg == 32)
+-        next.accNorm = static_cast<uint8_t>((next.accNorm & ~m_upperNormWrite) | (m_upperNormBits & m_upperNormWrite));
+-    else if (m_upperNormReg > 0)
+-        next.norm[m_upperNormReg] = static_cast<uint8_t>((next.norm[m_upperNormReg] & ~m_upperNormWrite) | (m_upperNormBits & m_upperNormWrite));
+ 
+     // markPairWrites and the drain.
+     const int now = s.now;

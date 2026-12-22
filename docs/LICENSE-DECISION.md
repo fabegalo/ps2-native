@@ -27,6 +27,8 @@ O dispositivo gráfico opcional aprovado usa paraLLEl-GS `cc6184af7e0c03da603045
 O patch `0219` consulta os registradores, a transferência DMA3 e os estados de leitura dessa mesma referência e adapta seu cálculo de tempo de transferência, com os mesmos créditos e licença.
 O quadro DVD do patch `0225` implementa os campos ID/IED/CPR_MAI/EDC descritos na [ECMA-267, segunda edição, seção 16](https://www.ecma-international.org/wp-content/uploads/ECMA-267_2nd_edition_december_1999.pdf), com vetores de divisão polinomial independentes; não copia outra implementação.
 
+**22/12/2026 — ponto flutuante:** o patch `0271` é implementação própria do multiplicador e do divisor do PS2. A estrutura foi descrita primeiro por TellowKrinkle em [PS2Float](https://github.com/TellowKrinkle/PS2Float), repositório sem licença: serviu só como referência de comportamento, sem cópia de código. Os vetores de `tests/data` são resultados medidos em console, com a origem no cabeçalho de cada arquivo (`ps2autotests`, ISC; TechBlackouTT, issue 197 do parallel-ps2).
+
 ## Incorporação HLE do PS2Recomp — decisão de 07/11/2026
 
 O mantenedor autorizou incorporar o código e validou a adaptação do kernel HLE
