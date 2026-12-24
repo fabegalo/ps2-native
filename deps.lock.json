@@ -3938,6 +3938,21 @@
           "ps2xVu/src/vu_recompiler.cpp": "8fecd51cb51a1fa03a5816619a4b00e9f333dd40b2385f12f52cc9173bc91e0e"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0273-queue-the-presentation-boundary.patch",
+        "sha256": "932bd44d579382a4e058eaea092402f866f05152bf069b22b0d7952067ff7aed",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "a8d5c5fa258a78ca5af778a1c4b10fa0fcf0885d33a74ccc48f4273c5f3961ae",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "be33991df7024ac439a1c6c5e33e3642bffc2300e82f35fcd24e2e04bbd55e81",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "4b2bc4d3617b99aa12c5183f10c27f0d500a8ef704e0247d83f93b17e6473056"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "9e169e81b0183f95337bce80798769a862cc0b1e642644490a22a69281a47c37",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "c4ce1e5b910140b097388796e1a0693438ad1bf9fd9262328eedfa330bca9590",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "0929bb64977deb02cbb00a10071ccbd0005ba35599473507c94933ae788d44b4"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -4,12 +4,14 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -17,6 +19,8 @@ class HeldPresentation final : public GSRasterBackend {
 public:
     std::promise<void> entered, release;
     std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> writes{0};
+    bool failWrites = false, failPresent = false;
     void Initialize(uint8_t*, uint32_t) override {}
     void Reset() override {}
     void Submit(const GSPrimitiveBatch&) override {}
@@ -29,12 +33,16 @@ public:
     PresentationFrame Present(const GSPresentationRequest&) override {
         entered.set_value();
         released.wait();
+        if (failPresent) throw std::runtime_error("present");
         return {};
     }
     bool ClearFramebuffer(const GSContext&, uint32_t) override { return false; }
     uint32_t ConsumeLocalToHostBytes(uint8_t*, uint32_t) override { return 0; }
     uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0; }
-    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {
+        if (failWrites) throw std::runtime_error("write");
+        ++writes;
+    }
     void SnapshotVram(std::vector<uint8_t>& out) const override { out.clear(); }
     GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
 };
@@ -117,7 +125,8 @@ std::vector<uint8_t> seeded() {
 }
 
 int main() try {
-    // A later draw must not overtake scanout after its display registers were latched.
+    // A later draw must not reach the backend during scanout, after its display registers were latched. The
+    // thread that sends it goes on: only the GS command queue waits.
     {
         GS frontend;
         GSRegisters registers{};
@@ -127,20 +136,42 @@ int main() try {
         auto* held = backend.get();
         auto entered = held->entered.get_future();
         frontend.setRasterBackend(std::move(backend));
+        frontend.WriteVram(0, 0, 1, 0, 0, 1);
         auto presentation = std::async(std::launch::async, [&] { frontend.latchHostPresentationFrame(); });
         entered.wait();
-        std::promise<void> started;
-        auto ready = started.get_future();
-        auto producer = std::async(std::launch::async, [&] {
-            started.set_value();
-            frontend.WriteVram(0, 0, 1, 0, 0, 0x12345678);
-        });
-        ready.wait();
-        const bool overtook = producer.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready;
+        const int before = held->writes;
+        auto producer = std::async(std::launch::async, [&] { frontend.WriteVram(0, 0, 1, 0, 0, 0x12345678); });
+        const bool blocked = producer.wait_for(std::chrono::seconds(5)) != std::future_status::ready;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const int during = held->writes;
         held->release.set_value();
         presentation.get();
         producer.get();
-        check(!overtook, "Later GS writes overtook a latched presentation");
+        (void)frontend.ReadVram(0, 0, 1, 0, 0);
+        check(before == 1, "A presentation started before the earlier GS writes");
+        check(during == 1, "Later GS writes overtook a latched presentation");
+        check(!blocked, "A presentation blocked the thread that sends GS commands");
+        check(held->writes == 2, "A GS write sent during a presentation was lost");
+    }
+    // Errors reach the presenting thread, and neither leaves the GS thread or the presenter waiting.
+    for (const bool present : {false, true}) {
+        auto backend = std::make_unique<HeldPresentation>();
+        auto* held = backend.get();
+        (present ? held->failPresent : held->failWrites) = true;
+        held->release.set_value();
+        GSAsyncBackend async(std::move(backend));
+        if (!present) async.WriteVram(0, 0, 1, 0, 0, 1);
+        bool failed = false;
+        try {
+            async.MarkPresentation();
+            (void)async.PresentAtMark({});
+        } catch (const std::runtime_error&) { failed = true; }
+        check(failed, "A GS failure did not reach the presenting thread");
+        if (present) {
+            async.WriteVram(0, 0, 1, 0, 0, 1);
+            async.Sync(GSSyncReason::DebugReadback);
+            check(held->writes == 1, "The GS thread stopped after a failed presentation");
+        }
     }
     // Session startup may configure the default CPU renderer, but must keep an attached backend across resets.
     {

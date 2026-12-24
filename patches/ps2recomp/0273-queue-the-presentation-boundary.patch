@@ -1,0 +1,116 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index bd25c95..584d95f 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -106,6 +106,8 @@ void GSAsyncBackend::worker()
+         m_queuedBytes -= command.bytes;
+         ++m_completed;
+         m_completedChanged.notify_all();
++        if (m_error)
++            m_markChanged.notify_all();
+     }
+ }
+ 
+@@ -197,6 +199,43 @@ PresentationFrame GSAsyncBackend::Present(const GSPresentationRequest &request)
+     return m_inner->Present(request);
+ }
+ 
++void GSAsyncBackend::MarkPresentation()
++{
++    post([this] {
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_mark = Mark::Reached;
++        m_markChanged.notify_all();
++        m_markChanged.wait(lock, [this] { return m_mark == Mark::Presented; });
++        m_mark = Mark::None;
++    }, 0u);
++}
++
++PresentationFrame GSAsyncBackend::PresentAtMark(const GSPresentationRequest &request)
++{
++    {
++        // After a failed command the GS thread skips the rest, the mark included.
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_markChanged.wait(lock, [this] { return m_mark == Mark::Reached || m_error; });
++        if (m_error)
++            std::rethrow_exception(m_error);
++    }
++    struct Release
++    {
++        GSAsyncBackend &self;
++        ~Release()
++        {
++            {
++                std::lock_guard<std::mutex> lock(self.m_mutex);
++                self.m_mark = Mark::Presented;
++            }
++            self.m_markChanged.notify_all();
++        }
++    } release{*this};
++    m_inner->Flush();
++    m_inner->Sync(GSSyncReason::Presentation);
++    return m_inner->Present(request);
++}
++
+ bool GSAsyncBackend::ClearFramebuffer(const GSContext &context, uint32_t rgba)
+ {
+     // Queued like a draw: the EE clears every frame and must not wait for the
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+index 1c0c4d1..7a130c1 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+@@ -42,6 +42,13 @@ public:
+     void SnapshotVram(std::vector<uint8_t> &out) const override;
+     GSTransferSnapshot GetTransferSnapshot() const override;
+ 
++    // Presentation in two steps, so the caller can release the GS state lock in between. The first marks the
++    // present point of the command stream; the second presents there, on the calling thread, while the GS thread
++    // waits at the mark. Commands posted after the mark queue up and run after the presentation. Every mark
++    // must be followed by its presentation, from one thread at a time.
++    void MarkPresentation();
++    PresentationFrame PresentAtMark(const GSPresentationRequest &request);
++
+ private:
+     struct Command
+     {
+@@ -60,6 +67,10 @@ private:
+     mutable std::mutex m_mutex;
+     mutable std::condition_variable m_pending;
+     mutable std::condition_variable m_completedChanged;
++    // The GS thread's stop at a presentation mark, under m_mutex.
++    enum class Mark { None, Reached, Presented };
++    std::condition_variable m_markChanged;
++    Mark m_mark = Mark::None;
+     std::deque<Command> m_queue;
+     // Lets the EE skip the kernel wake while the worker is still polling for the next command.
+     std::atomic<uint64_t> m_queuedCount{0};
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+index a3bea81..67a40dc 100644
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -550,7 +550,7 @@ bool GS::latchHostPresentationFrame(void *window, uint32_t windowWidth, uint32_t
+     {
+         // Keep the sampled display registers and queued draws at one GS boundary.
+         // Later packets must not overwrite the selected buffer during scanout.
+-        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
++        std::unique_lock<std::recursive_mutex> lock(m_stateMutex);
+         if (!m_backend || !m_privRegs)
+         {
+             std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+@@ -564,7 +564,15 @@ bool GS::latchHostPresentationFrame(void *window, uint32_t windowWidth, uint32_t
+         request.windowWidth = windowWidth;
+         request.windowHeight = windowHeight;
+         std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
+-        if (m_backend)
++        if (auto *async = dynamic_cast<GSAsyncBackend *>(m_backend.get()))
++        {
++            // Presenting waits for the GPU. The mark holds that boundary in the command queue, so packets keep
++            // being decoded meanwhile instead of holding up the VU1 thread at the end of its transfer.
++            async->MarkPresentation();
++            lock.unlock();
++            frame = async->PresentAtMark(request);
++        }
++        else if (m_backend)
+         {
+             m_backend->Flush();
+             m_backend->Sync(GSSyncReason::Presentation);
