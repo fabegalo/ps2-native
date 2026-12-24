@@ -253,7 +253,10 @@ int main(int argc, char **argv)
     }
     check(ps2fp::mantissaProduct(0x800000u, 0x800000u) == (uint64_t{1} << 46), "power-of-two product is exact");
 
-    // The VU's EFU functions (host mode irrelevant: integer arithmetic), and RSQRT's flags (issue 197: 1 / sqrt(-0) reads I and D).
+    // The VU's EFU functions and RSQRT's flags (issue 197: 1 / sqrt(-0) reads I and D), in the mode VU1Interpreter::run
+    // sets: the host's chopped division and square root give all but the last digit.
+    const unsigned hostMode = _mm_getcsr();
+    _mm_setcsr(hostMode | 0xE040u);
     int efuPassed = 0;
     for (const EfuVector &v : kEfu)
     {
@@ -272,6 +275,7 @@ int main(int argc, char **argv)
     check(ps2x::vu::rsqrt(1.0f, 0.0f).statusDi == 0x20u, "RSQRT of +0 sets D");
     check(ps2x::vu::rsqrt(0.0f, 0.0f).statusDi == 0x10u, "0 / sqrt(0) sets I");
     check(ps2x::vu::rsqrt(1.0f, -4.0f).statusDi == 0x10u, "RSQRT of a negative sets I");
+    _mm_setcsr(hostMode);
 
     // Flags.
     check(ps2fp::div(0x3F800000u, 0u).flags == ps2fp::kDivideByZero, "1/0 sets D");

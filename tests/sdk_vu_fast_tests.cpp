@@ -4,10 +4,12 @@
 // the core can be shown to leave its results bit for bit unchanged.
 #include "vu_random_programs.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/ps2_vu_aot_kernels.h"
 #include "runtime/ps2_vu_ops.h"
 
 #include <cstring>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,127 @@ uint64_t digest(const vu_random::Snapshot &snapshot)
     mix(&s.cycles, 8);
     mix(snapshot.data.data(), snapshot.data.size());
     return hash;
+}
+
+// A register word for the kernels: every exponent, the ends of the range often, and mantissas with few bits.
+uint32_t kernelWord(std::mt19937_64 &random)
+{
+    const uint64_t bits = random();
+    uint32_t mantissa = static_cast<uint32_t>(bits) & 0x007FFFFFu;
+    switch ((bits >> 40) & 7u)
+    {
+    case 0: mantissa &= ~0x7FFFu; break;
+    case 1: mantissa &= 0x007F0000u; break;
+    case 2: mantissa = 0u; break;
+    case 3: mantissa |= 0x007FFF00u; break;
+    default: break;
+    }
+    const uint32_t any = (bits >> 52) & 0xFFu;
+    const uint32_t kind = (bits >> 48) & 7u;
+    const uint32_t exponent = kind == 0u ? any : kind == 1u ? 0u : kind == 2u ? 253u + any % 3u : 120u + (any & 15u);
+    return (static_cast<uint32_t>(bits >> 63) << 31) | (exponent << 23) | mantissa;
+}
+
+// One form of the compiled FMAC, inline (Status) and shared (SharedStatus), against the scalar reference lane by
+// lane: value, MAC and sticky STATUS.
+template <uint32_t Op, uint32_t Source, uint32_t Known, uint32_t Components>
+int fmacDiffers(std::mt19937_64 &random)
+{
+    using namespace ps2x::vu;
+    int failures = 0;
+    VU1State state{};
+    for (int trial = 0; trial < 20000 && failures < 3; ++trial)
+    {
+        alignas(16) uint32_t fs[4], ft[4], acc[4], old[4], expected[4], results[2][4];
+        for (int lane = 0; lane < 4; ++lane)
+        {
+            fs[lane] = kernelWord(random);
+            ft[lane] = kernelWord(random);
+            old[lane] = kernelWord(random);
+        }
+        const uint32_t vf0[4] = {0u, 0u, 0u, 0x3F800000u};
+        if (Known & aot::kFsVf0)
+            std::memcpy(fs, vf0, 16);
+        if (Known & aot::kFtVf0)
+            std::memcpy(ft, vf0, 16);
+        if (Known & aot::kSameRegister)
+            std::memcpy(ft, fs, 16);
+        // The accumulator cancels the product now and then.
+        for (int lane = 0; lane < 4; ++lane)
+            acc[lane] = trial % 8 ? kernelWord(random)
+                                  : ps2fp::mul(fs[lane], ft[Source < 4u ? Source : lane]).value ^ ((trial & 8) ? 0x80000000u : 0u);
+        const auto load = [](const uint32_t *words) { return _mm_load_ps(reinterpret_cast<const float *>(words)); };
+        const __m128 a = load(fs), b = load(ft), c = load(acc), before = load(old);
+        FmacFlags flags;
+        const __m128 exact = detail::fmacExact<static_cast<FmacOp>(Op)>(a, aot::second<Source>(b, state), Op >= 3u ? c : _mm_setzero_ps(), Components, flags);
+        _mm_store_ps(reinterpret_cast<float *>(expected), aot::merge(before, exact, Components));
+        const uint32_t lanes = fmacLanes(flags), sticky = lanesToStatus(lanes | statusToLanes(flags.sticky));
+        VuAot::Pending pending{};
+        uint32_t got[2] = {}, seen[2] = {};
+        aot::Status local{0u, 0u, 0u};
+        aot::SharedStatus shared{0u, 0u, pending.statusSeen};
+        _mm_store_ps(reinterpret_cast<float *>(results[0]),
+                     aot::fmac<Op, Source, Known, Components, true>(before, a, b, c, state, pending, local, got[0], seen[0]));
+        uint32_t unused = 0;
+        _mm_store_ps(reinterpret_cast<float *>(results[1]),
+                     aot::fmac<Op, Source, Known, Components, false>(before, a, b, c, state, pending, shared, got[1], unused));
+        seen[1] = pending.statusSeen;
+        for (int kind = 0; kind < 2; ++kind)
+            if (std::memcmp(results[kind], expected, 16) != 0 || got[kind] != lanes || lanesToStatus(seen[kind]) != sticky ||
+                macToLanes(lanesToMac(lanes)) != lanes)
+            {
+                ++failures;
+                std::printf("FMAC op %u source %u known %u components %u, trial %d: differs from the reference (%s)\n",
+                            Op, Source, Known, Components, trial, kind ? "shared" : "inline");
+            }
+    }
+    return failures;
+}
+
+template <uint32_t Op>
+int fmacFormsDiffer(std::mt19937_64 &random)
+{
+    return fmacDiffers<Op, 6, 0, 15>(random) + fmacDiffers<Op, 0, 0, 15>(random) + fmacDiffers<Op, 6, 0, 7>(random) +
+           fmacDiffers<Op, 6, 0, 1>(random) + fmacDiffers<Op, 6, 1, 15>(random) + fmacDiffers<Op, 6, 1, 8>(random) +
+           fmacDiffers<Op, 6, 2, 7>(random) + fmacDiffers<Op, 3, 2, 15>(random) + fmacDiffers<Op, 0, 2, 15>(random) +
+           fmacDiffers<Op, 3, 1, 7>(random) + fmacDiffers<Op, 6, 4, 15>(random) + fmacDiffers<Op, 6, 7, 15>(random);
+}
+
+// The compiled kernels against ps2fp: every FMAC operation, DIV by a numerator of 1.0 in its two steps, SQRT and RSQRT.
+int kernelsDiffer()
+{
+    using namespace ps2x::vu;
+    const unsigned int mode = _mm_getcsr();
+    _mm_setcsr(mode | 0xE040u); // chopped, denormals as zeros: the mode programs run in
+    std::mt19937_64 random(20261222u);
+    int failures = fmacFormsDiffer<0>(random) + fmacFormsDiffer<1>(random) + fmacFormsDiffer<2>(random) +
+                   fmacFormsDiffer<3>(random) + fmacFormsDiffer<4>(random);
+    const auto status = [](uint32_t flags) {
+        return ((flags & ps2fp::kInvalid) ? 0x10u : 0u) | ((flags & ps2fp::kDivideByZero) ? 0x20u : 0u);
+    };
+    for (int trial = 0; trial < 2000000 && failures < 10; ++trial)
+    {
+        const uint32_t x = kernelWord(random), a = trial % 4 ? 0x3F800000u : kernelWord(random);
+        const auto check = [&](const char *name, float value, uint32_t di, ps2fp::Result expected, uint32_t extra) {
+            if (floatToBits(value) == expected.value && di == (status(expected.flags) | extra))
+                return;
+            ++failures;
+            std::printf("%s of %08X, %08X: %08X/%02X, reference %08X/%02X\n", name, a, x, floatToBits(value), di,
+                        expected.value, status(expected.flags) | extra);
+        };
+        VuAot::Pending pending{};
+        uint32_t mantissa = 0u, di = 0u;
+        aot::inverseInto(bitsToFloat(x), pending, mantissa);
+        aot::finishInverse(pending, mantissa);
+        check("1/x", pending.q, pending.qStatus, ps2fp::div(0x3F800000u, x), 0u);
+        float value = 0.0f;
+        sqrtInto(bitsToFloat(x), value, di);
+        check("SQRT", value, di, ps2fp::sqrt(x), 0u);
+        rsqrtInto(bitsToFloat(a), bitsToFloat(x), value, di);
+        check("RSQRT", value, di, ps2fp::rsqrt(a, x), (x >> 31) << 4);
+    }
+    _mm_setcsr(mode);
+    return failures;
 }
 
 // An EE COP2 macro must leave the registers and flags of the same instruction in a VU microprogram.
@@ -105,6 +228,7 @@ int main(int argc, char **argv)
     }
     for (uint32_t index = 0; index < 20000 && failures < 10; ++index)
         failures += macroDiffers(index, gs);
+    failures += kernelsDiffer();
     if (mode == "--write-digest")
         std::ofstream(argv[2], std::ios::binary).write(reinterpret_cast<const char *>(digests.data()),
                                                        static_cast<std::streamsize>(digests.size() * 8));

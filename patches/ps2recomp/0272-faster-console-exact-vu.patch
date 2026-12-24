@@ -1,0 +1,1462 @@
+diff --git a/ps2xRuntime/include/ps2fp.h b/ps2xRuntime/include/ps2fp.h
+index 2120325..531d560 100644
+--- a/ps2xRuntime/include/ps2fp.h
++++ b/ps2xRuntime/include/ps2fp.h
+@@ -59,6 +59,48 @@ namespace ps2fp
+     // [hardware] Radix-2 SRT digits without a final correction: the chopped quotient or one unit more.
+     Result div(uint32_t a, uint32_t b);
+ 
++    namespace detail
++    {
++        // One answer (0 or 1) for each of Count inputs, computed the first time it is asked for: two bits, whether it is
++        // known and the answer. Threads share it without a lock, and pages of inputs nobody uses are never touched. The
++        // answers here have no pattern a branch predictor could follow: looking one up saves more than its digits.
++        template <uint32_t Count>
++        struct Answers
++        {
++            uint8_t bits[Count / 4u]; // only accessed atomically (std::atomic would be initialised at start-up)
++
++            template <typename Compute>
++            uint32_t get(uint32_t input, Compute compute)
++            {
++                uint8_t *const entry = &bits[input >> 2];
++                const uint32_t shift = (input & 3u) * 2u, held = static_cast<uint32_t>(__atomic_load_n(entry, __ATOMIC_RELAXED)) >> shift;
++                if (held & 1u) [[likely]]
++                    return (held >> 1) & 1u;
++                const uint32_t answer = compute();
++                __atomic_fetch_or(entry, static_cast<uint8_t>((1u | (answer << 1)) << shift), __ATOMIC_RELAXED);
++                return answer;
++            }
++        };
++        extern Answers<1u << 23> inverseDigits;
++        uint32_t findInverseDigit(uint32_t mantissa);
++        extern Answers<1u << 24> rootDigits;
++        uint32_t findRootDigit(uint32_t radicand);
++    }
++
++    // What the digits of div(1.0, x) add to its chopped quotient, for the 23 mantissa bits of x: the division of nearly
++    // every perspective projection.
++    inline uint32_t inverseDigit(uint32_t mantissa)
++    {
++        return detail::inverseDigits.get(mantissa, [mantissa] { return detail::findInverseDigit(mantissa); });
++    }
++
++    // What the digits of sqrt(x) add to its chopped 25-digit root, for the low 24 bits of x (mantissa and exponent
++    // parity). The 25th digit is dropped, so this is also what they add to the chopped 24-bit root.
++    inline uint32_t rootDigit(uint32_t radicand)
++    {
++        return detail::rootDigits.get(radicand, [radicand] { return detail::findRootDigit(radicand); });
++    }
++
+     // [hardware] sqrt(-x) = sqrt(x) with I; sqrt(+-0) = +0. The same digit recurrence as div: sqrt(3FFFFFFF) =
+     //            3FB504F3 where chopping gives 3FB504F2, sqrt(4666A7FF) = 42F2FF78 where nearest gives 42F2FF79.
+     Result sqrt(uint32_t a);
+diff --git a/ps2xRuntime/include/ps2fp_simd.h b/ps2xRuntime/include/ps2fp_simd.h
+index 1f59027..2206add 100644
+--- a/ps2xRuntime/include/ps2fp_simd.h
++++ b/ps2xRuntime/include/ps2fp_simd.h
+@@ -22,22 +22,34 @@
+ 
+ namespace ps2fp::simd
+ {
++    PS2FP_INLINE __m128i exponentBits(__m128 x)
++    {
++        return _mm_and_si128(_mm_castps_si128(x), _mm_set1_epi32(0x7F800000));
++    }
++
+     // a + b. The PS2 adder drops the smaller operand's bits below half an ulp of the larger one. Adding and
+     // subtracting a power of two whose ulp is that half ulp drops them under round toward zero; the larger operand,
+     // and a smaller one with nothing to drop (exponent gap 0 or 1), stay as they are.
+-    PS2FP_INLINE __m128 add(__m128 a, __m128 b)
++    // Two zeros give +0 here: sum is for a caller that looks at zero results itself.
++    PS2FP_INLINE __m128 sum(__m128 a, __m128 b)
+     {
+-        const __m128i signMask = _mm_set1_epi32(static_cast<int>(0x80000000u));
+-        const __m128i bitsA = _mm_castps_si128(a), bitsB = _mm_castps_si128(b);
+-        const __m128i magnitudeA = _mm_andnot_si128(signMask, bitsA), magnitudeB = _mm_andnot_si128(signMask, bitsB);
+-        // 2^(larger exponent - 1); not above any magnitude when there is no such power.
+-        const __m128i power = _mm_sub_epi32(
+-            _mm_and_si128(_mm_max_epi32(magnitudeA, magnitudeB), _mm_set1_epi32(0x7F800000)), _mm_set1_epi32(0x00800000));
+-        const auto cut = [&](__m128 x, __m128i bits, __m128i magnitude) {
+-            const __m128 unit = _mm_castsi128_ps(_mm_or_si128(power, _mm_and_si128(bits, signMask)));
+-            return _mm_blendv_ps(x, _mm_sub_ps(_mm_add_ps(x, unit), unit), _mm_castsi128_ps(_mm_cmpgt_epi32(power, magnitude)));
++        const __m128i sign = _mm_set1_epi32(static_cast<int>(0x80000000u));
++        const __m128i exponentA = exponentBits(a), exponentB = exponentBits(b);
++        // 2^(larger exponent - 1); not above any exponent when there is no such power.
++        const __m128i power = _mm_sub_epi32(_mm_max_epi32(exponentA, exponentB), _mm_set1_epi32(0x00800000));
++        const auto cut = [&](__m128 x, __m128i exponent) {
++            const __m128i unit = _mm_or_si128(power, _mm_and_si128(_mm_castps_si128(x), sign));
++            // +0 where nothing is dropped.
++            const __m128 used = _mm_castsi128_ps(_mm_and_si128(_mm_cmpgt_epi32(power, exponent), unit));
++            return _mm_sub_ps(_mm_add_ps(x, used), used);
+         };
+-        return _mm_add_ps(cut(a, bitsA, magnitudeA), cut(b, bitsB, magnitudeB));
++        return _mm_add_ps(cut(a, exponentA), cut(b, exponentB));
++    }
++
++    PS2FP_INLINE __m128 add(__m128 a, __m128 b)
++    {
++        // Two negative operands have a negative sum, -0 included.
++        return _mm_or_ps(sum(a, b), _mm_and_ps(_mm_and_ps(a, b), _mm_set1_ps(-0.0f)));
+     }
+ 
+     PS2FP_INLINE __m128 sub(__m128 a, __m128 b)
+@@ -47,6 +59,26 @@ namespace ps2fp::simd
+ 
+     namespace detail
+     {
++        // All ones where a carry lost into column 15 leaves the host's product of a and b as it is: one of the mantissa
++        // product bits from 15 up to the result's last one is set. That is bit 22, or 23 for a mantissa product of 2^47
++        // or more (a result exponent one above the operands'); columns: those the caller has not checked. A host zero
++        // stays too, and so does a host overflow (FLT_MAX), which the caller must see.
++        PS2FP_INLINE __m128i lossStays(__m128 product, __m128i a, __m128i b, __m128i columns)
++        {
++            const __m128i mantissa = _mm_set1_epi32(0x007FFFFF), hidden = _mm_set1_epi32(0x00800000);
++            const __m128i zero = _mm_setzero_si128(), result = _mm_castps_si128(product);
++            const auto exponent = [](__m128i word) { return _mm_and_si128(word, _mm_set1_epi32(0x7F800000)); };
++            const __m128i exact = _mm_mullo_epi32(_mm_or_si128(_mm_and_si128(a, mantissa), hidden),
++                                                  _mm_or_si128(_mm_and_si128(b, mantissa), hidden));
++            const __m128i carried = _mm_sub_epi32(_mm_sub_epi32(exponent(result), exponent(a)),
++                                                  _mm_sub_epi32(exponent(b), _mm_set1_epi32(127 << 23))); // 0 or 1 << 23
++            const __m128i above = _mm_and_si128(_mm_and_si128(exact, columns), _mm_or_si128(carried, _mm_set1_epi32(0x007F8000)));
++            return _mm_or_si128(
++                _mm_cmpgt_epi32(above, zero),
++                _mm_or_si128(_mm_cmpeq_epi32(exponent(result), zero),
++                             _mm_cmpgt_epi32(_mm_and_si128(result, _mm_set1_epi32(0x7FFFFFFF)), _mm_set1_epi32(0x7F7FFFFE))));
++        }
++
+         // The multiplier array of ps2fp::mantissaProduct on the columns that decide the carry lost at column 15.
+         // product is the host's; the lanes whose result that carry changes lose one ulp.
+         PS2FP_NOINLINE __m128 loseCarry(__m128 product, __m128 fs, __m128 ft)
+@@ -87,49 +119,54 @@ namespace ps2fp::simd
+             const __m128i exact = _mm_mullo_epi32(a, b);
+             const __m128i column = _mm_xor_si128(_mm_xor_si128(last.sum, _mm_add_epi32(last.carry, fix(7))), exact);
+             const __m128i lost = _mm_srai_epi32(_mm_slli_epi32(column, 16), 31);
+-            // The loss reaches the result where the product bits from 15 up to the result's last one are all zero:
+-            // up to 22, or 23 for a mantissa product of 2^47 or more (a result exponent one above the operands').
+-            const auto exponent = [](__m128i word) { return _mm_and_si128(word, _mm_set1_epi32(0x7F800000)); };
+-            const __m128i result = _mm_castps_si128(product);
+-            const __m128i carried = _mm_sub_epi32(
+-                _mm_sub_epi32(exponent(result), exponent(_mm_castps_si128(fs))),
+-                _mm_sub_epi32(exponent(_mm_castps_si128(ft)), _mm_set1_epi32(127 << 23))); // 0 or 1 << 23
+-            const __m128i above = _mm_and_si128(exact, _mm_or_si128(carried, _mm_set1_epi32(0x007F8000)));
+-            // A host zero stays, and so does a host overflow (FLT_MAX), which the caller must see.
+-            const __m128i zero = _mm_setzero_si128();
+-            const __m128i kept = _mm_or_si128(
+-                _mm_cmpeq_epi32(exponent(result), zero),
+-                _mm_cmpgt_epi32(_mm_and_si128(result, _mm_set1_epi32(0x7FFFFFFF)), _mm_set1_epi32(0x7F7FFFFE)));
+-            const __m128i reaches = _mm_andnot_si128(kept, _mm_cmpeq_epi32(above, zero));
+-            return _mm_castsi128_ps(_mm_add_epi32(result, _mm_and_si128(lost, reaches)));
++            const __m128i stays = lossStays(product, _mm_castps_si128(fs), _mm_castps_si128(ft), _mm_set1_epi32(0x007F8000 | 0x00800000));
++            return _mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(product), _mm_andnot_si128(stays, lost)));
++        }
++
++        // All ones where the array loses the carry into column 15 for a multiplicand whose 15 low bits are zero: its rows
++        // are then zero in the columns below but for the ones' complements of ft's negative Booth digits, and the
++        // carry is lost when one of the digits 0 to 4 is negative or just one of 5 and 7 is.
++        PS2FP_INLINE __m128i shortLosesCarry(__m128i b)
++        {
++            // Booth digit k is negative: bit 2k (bit 23 of ft, hidden in the mantissa, is above the digits used).
++            const __m128i negative = _mm_andnot_si128(_mm_and_si128(b, _mm_slli_epi32(b, 1)), _mm_srli_epi32(b, 1));
++            const __m128i decides = _mm_or_si128(
++                _mm_and_si128(negative, _mm_set1_epi32(0x155)),
++                _mm_and_si128(_mm_xor_si128(negative, _mm_srli_epi32(negative, 4)), _mm_set1_epi32(0x400)));
++            return _mm_cmpgt_epi32(decides, _mm_setzero_si128());
+         }
+     }
+ 
+     // fs * ft (fs the multiplicand, ft the Booth recoded multiplier). The host product is the PS2's unless the
+     // product bits 15 to 22 are all zero (one random pair in 256) and ft has a Booth row there. A lane lost below
+     // the smallest normal comes out with exponent 0.
+-    // A power of two in fs (or a zero, whose product does not change) always has those bits zero, and is common: 1.0
+-    // in a W, unused components. Its rows are zero but for the ones' complements of ft's negative Booth digits, so
+-    // the carry is lost when one of the digits 0 to 4 is negative or just one of 5 and 7 is, and the product is
+-    // that of ft one ulp down.
++    // Multiplicands with few mantissa bits (constants, unit and scale factors, fixed point data) have those bits zero
++    // often; detail::shortLosesCarry decides them.
+     // Lanes outside the mask are left as the host's product (or not): the caller does not use them.
+-    PS2FP_INLINE __m128 mul(__m128 fs, __m128 ft, uint32_t lanes = 15u)
++    // False: the array has to tell (detail::loseCarry on the product).
++    PS2FP_INLINE bool mulCommon(__m128 fs, __m128 ft, uint32_t lanes, __m128 &product)
+     {
+-        const __m128 product = _mm_mul_ps(fs, ft);
++        product = _mm_mul_ps(fs, ft);
+         const __m128i a = _mm_castps_si128(fs), b = _mm_castps_si128(ft), zero = _mm_setzero_si128();
+-        const __m128i clear = _mm_cmpeq_epi32(_mm_and_si128(_mm_mullo_epi32(a, b), _mm_set1_epi32(0x007F8000)), zero);
+-        const __m128i suspect = _mm_andnot_si128(_mm_cmpeq_epi32(_mm_slli_epi32(b, 16), zero), clear);
++        // The product bits 15 to 22, one place up: 0, or above the rows (the low half of ft; none for a zero fs).
++        const __m128i twice = _mm_add_epi32(a, a);
++        const __m128i bits = _mm_and_si128(_mm_mullo_epi32(twice, b), _mm_set1_epi32(0x00FF0000));
++        const __m128i suspect = _mm_cmpgt_epi32(_mm_min_epu32(_mm_blend_epi16(b, zero, 0xAA), twice), bits);
+         if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(suspect))) & lanes) == 0u) [[likely]]
+-            return product;
+-        const __m128i power = _mm_cmpeq_epi32(_mm_slli_epi32(a, 9), zero);
+-        if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_andnot_si128(power, suspect)))) & lanes) != 0u) [[unlikely]]
++            return true;
++        const __m128i isShort = _mm_cmpeq_epi32(_mm_and_si128(a, _mm_set1_epi32(0x7FFF)), zero);
++        if ((static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_andnot_si128(isShort, suspect)))) & lanes) != 0u) [[unlikely]]
++            return false;
++        const __m128i lost = _mm_and_si128(_mm_and_si128(suspect, isShort), detail::shortLosesCarry(b));
++        product = _mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(product), _mm_andnot_si128(detail::lossStays(product, a, b, _mm_set1_epi32(0x00800000)), lost)));
++        return true;
++    }
++
++    PS2FP_INLINE __m128 mul(__m128 fs, __m128 ft, uint32_t lanes = 15u)
++    {
++        __m128 product;
++        if (!mulCommon(fs, ft, lanes, product)) [[unlikely]]
+             return detail::loseCarry(product, fs, ft);
+-        // Booth digit k is negative: bit 2k (bit 23 of ft, hidden in the mantissa, is above the digits used).
+-        const __m128i negative = _mm_andnot_si128(_mm_and_si128(b, _mm_slli_epi32(b, 1)), _mm_srli_epi32(b, 1));
+-        const __m128i decides = _mm_or_si128(
+-            _mm_and_si128(negative, _mm_set1_epi32(0x155)),
+-            _mm_and_si128(_mm_xor_si128(negative, _mm_srli_epi32(negative, 4)), _mm_set1_epi32(0x400)));
+-        const __m128i lost = _mm_and_si128(power, _mm_cmpgt_epi32(decides, zero));
+-        return _mm_mul_ps(fs, _mm_castsi128_ps(_mm_add_epi32(b, lost)));
++        return product;
+     }
+ }
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot.h b/ps2xRuntime/include/runtime/ps2_vu_aot.h
+index 4ee6120..dad50b5 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_aot.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_aot.h
+@@ -15,6 +15,24 @@
+ #include <cstdint>
+ #include <cstring>
+ 
++// The calling convention of the blocks of a compiled program: they keep no host register for their caller, the
++// program's loop, which saves them once.
++#if defined(__has_attribute)
++#if __has_attribute(preserve_none)
++#define PS2_VU_BLOCK __attribute__((preserve_none))
++#endif
++#endif
++#ifndef PS2_VU_BLOCK
++#define PS2_VU_BLOCK
++#endif
++
++// Vectors in host registers, as arguments and result.
++#if defined(_WIN32)
++#define PS2_VU_KERNEL __vectorcall
++#else
++#define PS2_VU_KERNEL
++#endif
++
+ struct VU1State
+ {
+     float vf[32][4];
+@@ -98,6 +116,8 @@ struct VuAot
+ {
+     static constexpr uint32_t kMaxFlags = 16; // ps2x::vu::EntryState::kMaxFlags
+ 
++    // mac: the lanes of an FMAC (ps2x::vu::lanesToMac); sticky: those and its product's; status: the value of an
++    // FSSET. Only what the entry writes is set. enter() and leave() convert from and to the core's entries.
+     struct Flag
+     {
+         uint32_t mac = 0, status = 0, sticky = 0, clip = 0;
+@@ -112,6 +132,9 @@ struct VuAot
+         float p[2]{};
+         int32_t backup = 0;   // the VI value a branch in the next pair reads
+         uint32_t workingClip = 0;
++        // MAC and STATUS as compiled code keeps them (ps2x::vu::aot::Status); VU1State has them outside of it.
++        uint32_t mac = 0, statusHeld = 0, statusCurrent = 0, statusSeen = 0;
++        uint32_t fmacLanes = 0, fmacSeen = 0; // results of ps2x::vu::aot::fmacKernel
+     };
+ 
+     // What a compiled program works on, filled by enter().
+@@ -140,6 +163,7 @@ struct VuAot
+         bool whole = false; // VuAotProgram::Fn
+     };
+     static constexpr uint32_t kExit = 0x80000000u;
++    using Block = uint32_t (PS2_VU_BLOCK *)(Context &);
+ 
+     // Makes a compiled program known to every VU core (VU1Interpreter::registerProgram).
+     static void registerProgram(const VuAotProgram &program);
+@@ -152,8 +176,6 @@ struct VuAot
+     // XGKICK issued at cycle; kickBusy: the last one's PATH1 transfer still runs at cycle (the core stalls).
+     static void kick(VU1Interpreter &vu, uint32_t qwordAddress, uint64_t cycle);
+     static bool kickBusy(const VU1Interpreter &vu, uint64_t cycle);
+-    static inline void applyFlags(VU1State &state, const Flag &flag, uint32_t writes);
+-    static inline void applyQ(VU1State &state, const Pending &pending);
+ 
+     // Out-of-line kernels. The FMAC, MAX/MIN, conversion and move kernels on registers held in host registers are
+     // inline, in runtime/ps2_vu_aot_kernels.h (namespace ps2x::vu::aot).
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+index b6d3a54..4a00945 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+@@ -38,29 +38,32 @@ PS2_VU_INLINE __m128 merge(__m128 old, __m128 value, uint32_t components)
+     }
+ }
+ 
+-// Two component masks (bit c = component c, zero in bits 0-3 and sign in bits 4-7) in the MAC flag layout
+-// (x = bit 3 of each nibble).
+-inline constexpr auto kMacNibbles = [] {
+-    std::array<uint8_t, 256> table{};
+-    for (uint32_t index = 0; index < 256u; ++index)
+-        table[index] = static_cast<uint8_t>(kComponents[index & 15u] | (kComponents[index >> 4] << 4));
+-    return table;
+-}();
+-
+ struct FmacResult
+ {
+     __m128 value;
+-    VuAot::Flag flag;
++    uint32_t lanes, seen;
+ };
+ 
+-// The lanes the fast path cannot decide (rare): the whole operation through the reference, its flags packed.
+-// Returned by value, so the caller's flag stays in host registers.
+-template <uint32_t Op, bool Mac>
+-PS2_VU_NOINLINE FmacResult fmacSlow(__m128 old, __m128 a, __m128 b, __m128 acc, uint32_t components)
++PS2_VU_INLINE FmacResult fmacResult(__m128 value, __m128 product, uint32_t zero, uint32_t zeroProduct, uint32_t components)
++{
++    return {value, (detail::laneBits(value) & components) | (zero << kZeroShift),
++            (detail::laneBits(_mm_or_ps(value, product)) & components) | ((zero | zeroProduct) << kZeroShift)};
++}
++
++// What the inline path leaves (rare): a product whose carry the multiplier array decides, and the lanes that take
++// the reference. Returned by value, so the caller's flags stay in host registers.
++template <uint32_t Op>
++PS2_VU_NOINLINE FmacResult fmacRare(__m128 a, __m128 b, __m128 acc, uint32_t components)
+ {
++    constexpr FmacOp op = static_cast<FmacOp>(Op);
++    __m128 value, product;
++    uint32_t zero, zeroProduct;
++    if (fmacFast<op>(a, b, acc, components, value, product, zero, zeroProduct))
++        return fmacResult(value, product, zero, zeroProduct, components);
+     FmacFlags flags;
+-    const __m128 value = detail::fmacExact<static_cast<FmacOp>(Op)>(a, b, acc, components, flags);
+-    return {merge(old, value, components), {Mac ? fmacMac(flags) : 0u, fmacStatus(flags), flags.sticky, 0u}};
++    value = detail::fmacExact<op>(a, b, acc, components, flags);
++    const uint32_t lanes = fmacLanes(flags);
++    return {value, lanes, lanes | statusToLanes(flags.sticky)};
+ }
+ 
+ PS2_VU_INLINE __m128 load(const uint8_t *address)
+@@ -136,69 +139,247 @@ struct VfRef
+     PS2_VU_INLINE VfRef &operator=(const VfRef &other) { return *this = static_cast<__m128>(other); }
+ };
+ 
++// What the recompiler knows about the operands of an FMAC: FS is VF0, FT is VF0, FT is the same register as FS.
++constexpr uint32_t kFsVf0 = 1u, kFtVf0 = 2u, kSameRegister = 4u;
++
++// An FMAC whose result is one of its operands, its opposite or zero, whatever the values: games copy and clear
++// registers with VF0 (0, 0, 0, 1) and a register minus itself. False for the others.
++template <FmacOp Op, uint32_t Source, uint32_t Known>
++PS2_VU_INLINE bool fmacKnown(__m128 vs, __m128 b, uint32_t components, __m128 &value, uint32_t &lanes)
++{
++    // The operand is zero, or one, in every component written.
++    constexpr bool vector = Source == FmacForm::Vector;
++    const bool fsZero = (Known & kFsVf0) != 0u && !(components & 8u), fsOne = (Known & kFsVf0) != 0u && components == 8u;
++    const bool ftZero = (Known & kFtVf0) != 0u && (Source < 3u || (vector && !(components & 8u)));
++    const bool ftOne = (Known & kFtVf0) != 0u && (Source == 3u || (vector && components == 8u));
++    const __m128i sign = _mm_set1_epi32(static_cast<int>(0x80000000u));
++    const auto isZero = [](__m128i x) {
++        return _mm_cmpgt_epi32(_mm_set1_epi32(0x00800000), _mm_and_si128(x, _mm_set1_epi32(0x7FFFFFFF)));
++    };
++    const auto done = [&](__m128i bits, __m128i zero) {
++        value = _mm_castsi128_ps(bits);
++        // The narrowing saturates: every lane keeps its sign.
++        const __m128i words = _mm_packs_epi32(bits, zero);
++        lanes = static_cast<uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(words, words))) & (components * 0x11u);
++        return true;
++    };
++    const __m128i s = _mm_castps_si128(vs), t = _mm_castps_si128(b);
++    if constexpr (Op == FmacOp::Sub && vector && (Known & kSameRegister) != 0u)
++    {
++        value = _mm_setzero_ps();
++        lanes = components << kZeroShift;
++        return true;
++    }
++    else if constexpr (Op == FmacOp::Add)
++    {
++        if (fsZero || ftZero) // +0 with -0 is +0
++        {
++            const __m128i x = fsZero ? t : s, zero = isZero(x);
++            return done(_mm_andnot_si128(zero, x), zero);
++        }
++    }
++    else if constexpr (Op == FmacOp::Sub)
++    {
++        if (ftZero)
++        {
++            const __m128i zero = isZero(s);
++            return done(_mm_andnot_si128(_mm_andnot_si128(sign, zero), s), zero);
++        }
++        if (fsZero)
++        {
++            const __m128i zero = isZero(t);
++            return done(_mm_andnot_si128(zero, _mm_xor_si128(t, sign)), zero);
++        }
++    }
++    else if constexpr (Op == FmacOp::Mul)
++    {
++        if (ftOne)
++        {
++            const __m128i zero = isZero(s);
++            return done(_mm_andnot_si128(_mm_andnot_si128(sign, zero), s), zero);
++        }
++        if (fsOne) // the multiplier array is not symmetric (ps2fp::simd::mul)
++        {
++            const __m128i zero = isZero(t);
++            return done(_mm_add_epi32(_mm_andnot_si128(_mm_andnot_si128(sign, zero), t),
++                                      _mm_andnot_si128(zero, ps2fp::simd::detail::shortLosesCarry(t))), zero);
++        }
++    }
++    return false;
++}
++
++// STATUS held in host registers: the FMAC conditions stay lane masks until something reads them. held: the FDIV
++// bits and the sticky bits; current: the last FMAC's lanes; seen: every lane flagged since held.
++struct Status
++{
++    uint32_t held, current, seen;
++    PS2_VU_INLINE uint32_t value() const { return held | lanesToStatus(current) | (lanesToStatus(seen) << 6); }
++};
++
++// The same with seen in memory, where the shared kernels add to it.
++struct SharedStatus
++{
++    uint32_t held, current, &seen;
++    PS2_VU_INLINE uint32_t value() const { return held | lanesToStatus(current) | (lanesToStatus(seen) << 6); }
++};
++
++// One FMAC operation as a function shared by all its uses: value returned, flags to pd (Late: seen apart). A block
++// that is not a loop runs a few times in a row at most, and fetching its code is most of its cost.
++template <uint32_t Op, uint32_t Components, bool Late>
++PS2_VU_INLINE __m128 fmacStore(const FmacResult &result, VuAot::Pending &pd)
++{
++    pd.fmacLanes = result.lanes;
++    if constexpr (Late)
++        pd.fmacSeen = result.seen;
++    else
++        pd.statusSeen |= result.seen;
++    return result.value;
++}
++
++template <uint32_t Op, uint32_t Components, bool Late>
++PS2_VU_NOINLINE __m128 PS2_VU_KERNEL fmacSharedRare(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
++{
++    return fmacStore<Op, Components, Late>(fmacRare<Op>(vs, b, acc, Components), pd);
++}
++
++template <uint32_t Op, uint32_t Components, bool Late>
++PS2_VU_NOINLINE __m128 PS2_VU_KERNEL fmacKernel(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
++{
++    __m128 value, product;
++    uint32_t zero, zeroProduct;
++    if (!fmacFast<static_cast<FmacOp>(Op), false>(vs, b, acc, Components, value, product, zero, zeroProduct)) [[unlikely]]
++        return fmacSharedRare<Op, Components, Late>(vs, b, acc, pd);
++    return fmacStore<Op, Components, Late>(fmacResult(value, product, zero, zeroProduct, Components), pd);
++}
++
+ // The FMAC instructions. Source: 0-3 broadcast x-w of vt, 4 Q, 5 I, 6 vector vt, 7 cross terms (OPMULA/OPMSUB).
+-// Op: ps2x::vu::FmacOp. Mac false: no reader can see this MAC value (the recompiler proved a later write
+-// replaces it before any reader); it is left 0. Returns the destination: old with the DEST components replaced; the
+-// flag entry's MAC, status and sticky values go to mac, status and sticky.
+-template <uint32_t Op, uint32_t Source, bool Mac>
+-PS2_VU_INLINE __m128 fmac(__m128 old, __m128 vs, __m128 vt, __m128 accRaw, const VU1State &state,
+-                          uint32_t components, uint32_t &mac, uint32_t &status, uint32_t &sticky)
++// Op: ps2x::vu::FmacOp. Returns the destination: old with the DEST components replaced; its flags go to lanes
++// (ps2x::vu::lanesToMac, lanesToStatus) and, with those of the product of a multiply-accumulate, are added to
++// STATUS's sticky ones, or left in seen when something may read those before the flags are due (Late).
++// Shared: through fmacKernel.
++template <bool Shared, uint32_t Op, uint32_t Source, uint32_t Known, uint32_t Components, bool Late, typename StatusType>
++PS2_VU_INLINE __m128 fmacInstruction(__m128 old, __m128 vs, __m128 vt, __m128 accRaw, const VU1State &state,
++                                     VuAot::Pending &pd, StatusType &status, uint32_t &lanes, uint32_t &seen)
+ {
+     constexpr FmacOp op = static_cast<FmacOp>(Op);
+     const __m128 b = second<Source>(vt, state);
+-    constexpr bool accumulates = op == FmacOp::Madd || op == FmacOp::Msub;
+-    const __m128 acc = accumulates ? accRaw : _mm_setzero_ps();
++    const __m128 acc = op == FmacOp::Madd || op == FmacOp::Msub ? accRaw : _mm_setzero_ps();
++    FmacResult result;
+     if constexpr (Source == FmacForm::Cross)
+     {
+         static_assert(op == FmacOp::Mul || op == FmacOp::Msub, "cross terms: OPMULA, OPMSUB");
+         FmacFlags flags;
+-        const __m128 value = fmacCross<op>(vs, b, acc, components, flags);
+-        mac = Mac ? fmacMac(flags) : 0u;
+-        status = fmacStatus(flags);
+-        sticky = flags.sticky;
+-        return merge(old, value, components);
++        result.value = fmacCross<op>(vs, b, acc, Components, flags);
++        result.lanes = fmacLanes(flags);
++        result.seen = result.lanes | statusToLanes(flags.sticky);
++    }
++    else if (fmacKnown<op, Source, Known>(vs, b, Components, result.value, result.lanes))
++        result.seen = result.lanes;
++    else if constexpr (Shared)
++    {
++        const __m128 value = fmacKernel<Op, Components, Late>(vs, b, acc, pd);
++        lanes = pd.fmacLanes;
++        if constexpr (Late)
++            seen = pd.fmacSeen;
++        return merge(old, value, Components);
+     }
+     else
+     {
+-        // The common case packs its flags here: Z and S only, no table walk per component.
+-        __m128 value;
+-        uint32_t zero, sign;
+-        if (!fmacFast<op>(vs, b, acc, components, value, zero, sign, sticky)) [[unlikely]]
+-        {
+-            const FmacResult slow = fmacSlow<Op, Mac>(old, vs, b, acc, components);
+-            mac = slow.flag.mac;
+-            status = slow.flag.status;
+-            sticky = slow.flag.sticky;
+-            return slow.value;
+-        }
+-        mac = Mac ? static_cast<uint32_t>(kMacNibbles[zero | (sign << 4)]) : 0u;
+-        status = (zero != 0u ? 1u : 0u) | (sign != 0u ? 2u : 0u);
+-        return merge(old, value, components);
++        __m128 value, product;
++        uint32_t zero, zeroProduct;
++        if (fmacFast<op, false>(vs, b, acc, Components, value, product, zero, zeroProduct)) [[likely]]
++            result = fmacResult(value, product, zero, zeroProduct, Components);
++        else
++            result = fmacRare<Op>(vs, b, acc, Components);
+     }
++    lanes = result.lanes;
++    if constexpr (Late)
++        seen = result.seen;
++    else
++        status.seen |= result.seen;
++    return merge(old, result.value, Components);
+ }
+ 
+-// VuAot::applyFlags and applyQ on MAC, status and clip held in host registers.
+-PS2_VU_INLINE void applyFlags(uint32_t &mac, uint32_t &status, uint32_t &clip, uint32_t flagMac, uint32_t flagStatus,
+-                              uint32_t flagSticky, uint32_t flagClip, uint32_t writes)
++template <uint32_t Op, uint32_t Source, uint32_t Known, uint32_t Components, bool Late>
++PS2_VU_INLINE __m128 fmac(__m128 old, __m128 vs, __m128 vt, __m128 acc, const VU1State &state, VuAot::Pending &pd,
++                          Status &status, uint32_t &lanes, uint32_t &seen)
++{
++    return fmacInstruction<false, Op, Source, Known, Components, Late>(old, vs, vt, acc, state, pd, status, lanes, seen);
++}
++
++template <uint32_t Op, uint32_t Source, uint32_t Known, uint32_t Components, bool Late>
++PS2_VU_INLINE __m128 fmac(__m128 old, __m128 vs, __m128 vt, __m128 acc, const VU1State &state, VuAot::Pending &pd,
++                          SharedStatus &status, uint32_t &lanes, uint32_t &seen)
++{
++    return fmacInstruction<true, Op, Source, Known, Components, Late>(old, vs, vt, acc, state, pd, status, lanes, seen);
++}
++
++PS2_VU_INLINE uint32_t macOf(uint32_t lanes)
++{
++    return lanesToMac(lanes);
++}
++
++// A flag entry of an FMAC of the same block. Seen: STATUS did not take its sticky bits when it was issued.
++template <bool Mac, bool Seen, typename StatusType>
++PS2_VU_INLINE void applyFmac(uint32_t &mac, StatusType &status, uint32_t lanes, uint32_t seen)
++{
++    if constexpr (Mac)
++        mac = lanes;
++    status.current = lanes;
++    if constexpr (Seen)
++        status.seen |= seen;
++}
++
++// A flag entry that is ready, on MAC (as lanes), STATUS and CLIP held in host registers. lanes and seen: of an FMAC;
++// sticky: the value of an FSSET.
++template <typename StatusType>
++PS2_VU_INLINE void applyFlags(uint32_t &mac, StatusType &status, uint32_t &clip, uint32_t lanes, uint32_t sticky,
++                              uint32_t seen, uint32_t flagClip, uint32_t writes)
+ {
+     if (writes & EntryState::kFlagMac)
+-        mac = flagMac;
++        mac = lanes;
+     if (writes & EntryState::kFlagStatus)
+     {
+-        const uint32_t current = flagStatus & 0xFu;
+-        status = (status & 0xFF0u) | current | ((current | flagSticky) << 6);
++        status.current = lanes;
++        status.seen |= seen;
+     }
+     if (writes & EntryState::kFlagSticky)
+-        status = (status & 0x03Fu) | (flagStatus & 0xFC0u);
++    {
++        status.held = (status.held & 0x03Fu) | (sticky & 0xFC0u);
++        status.seen = 0u;
++    }
+     if (writes & EntryState::kFlagClip)
+         clip = flagClip;
+ }
+ 
+-PS2_VU_INLINE void applyQ(VU1State &state, uint32_t &status, const VuAot::Pending &pending)
++// DIV with a numerator of 1.0 (VF0w): the host's chopped quotient now, and ps2fp::inverseDigit once Q is due
++// (finishInverse), when the table line asked for here has arrived. mantissa: of the divisor, or 0, which adds nothing.
++PS2_VU_INLINE void inverseInto(float divisor, VuAot::Pending &pending, uint32_t &mantissa)
++{
++    const uint32_t bits = floatToBits(divisor);
++    if (hostInverts(bits)) [[likely]]
++    {
++        mantissa = bits & 0x007FFFFFu;
++        _mm_prefetch(reinterpret_cast<const char *>(&ps2fp::detail::inverseDigits.bits[mantissa >> 2]), _MM_HINT_T0);
++        pending.q = _mm_cvtss_f32(_mm_div_ss(_mm_set_ss(1.0f), _mm_set_ss(divisor)));
++        pending.qStatus = 0u;
++        return;
++    }
++    mantissa = 0u;
++    divInto(1.0f, divisor, pending.q, pending.qStatus);
++}
++
++PS2_VU_INLINE void finishInverse(VuAot::Pending &pending, uint32_t mantissa)
++{
++    pending.q = bitsToFloat(floatToBits(pending.q) + ps2fp::inverseDigit(mantissa));
++}
++
++template <typename StatusType>
++PS2_VU_INLINE void applyQ(VU1State &state, StatusType &status, const VuAot::Pending &pending)
+ {
+     state.q = pending.q;
+     const uint32_t di = pending.qStatus & 0x30u;
+-    status = (status & 0xFCFu) | di | (di << 6);
++    status.held = (status.held & 0xFCFu) | di | (di << 6);
+ }
+ 
+ // MAX/MINI. Source: 0-3 broadcast, 5 I, 6 vector.
+@@ -251,27 +432,4 @@ PS2_VU_INLINE float efu(uint32_t code, __m128 vs, uint32_t component)
+ }
+ } // namespace ps2x::vu::aot
+ 
+-PS2_VU_INLINE void VuAot::applyFlags(VU1State &state, const Flag &flag, uint32_t writes)
+-{
+-    using EntryState = ps2x::vu::EntryState;
+-    if (writes & EntryState::kFlagMac)
+-        state.mac = flag.mac;
+-    if (writes & EntryState::kFlagStatus)
+-    {
+-        const uint32_t current = flag.status & 0xFu;
+-        state.status = (state.status & 0xFF0u) | current | ((current | flag.sticky) << 6);
+-    }
+-    if (writes & EntryState::kFlagSticky)
+-        state.status = (state.status & 0x03Fu) | (flag.status & 0xFC0u);
+-    if (writes & EntryState::kFlagClip)
+-        state.clip = flag.clip;
+-}
+-
+-PS2_VU_INLINE void VuAot::applyQ(VU1State &state, const Pending &pending)
+-{
+-    state.q = pending.q;
+-    const uint32_t di = pending.qStatus & 0x30u;
+-    state.status = (state.status & 0xFCFu) | di | (di << 6);
+-}
+-
+ #endif
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_ops.h b/ps2xRuntime/include/runtime/ps2_vu_ops.h
+index 9909d04..960d453 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_ops.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_ops.h
+@@ -18,6 +18,7 @@
+ #include <immintrin.h>
+ #endif
+ 
++#include <array>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
+@@ -84,6 +85,43 @@ PS2_VU_INLINE uint32_t fmacStatus(const FmacFlags &flags)
+     return (flags.zero ? 1u : 0u) | (flags.sign ? 2u : 0u) | (flags.under ? 4u : 0u) | (flags.over ? 8u : 0u);
+ }
+ 
++// The same conditions in one word, bit c of each nibble for component c: sign, zero, overflow, underflow.
++constexpr uint32_t kZeroShift = 4u;
++
++// Two nibbles swapped, each with its component order reversed: a byte of such a word as a byte of MAC, and back.
++inline constexpr auto kMacNibbles = [] {
++    std::array<uint8_t, 256> table{};
++    for (uint32_t index = 0; index < 256u; ++index)
++        table[index] = static_cast<uint8_t>(kComponents[index >> 4] | (kComponents[index & 15u] << 4));
++    return table;
++}();
++
++PS2_VU_INLINE uint32_t lanesToMac(uint32_t lanes)
++{
++    return static_cast<uint32_t>(kMacNibbles[lanes & 0xFFu]) | (static_cast<uint32_t>(kMacNibbles[(lanes >> 8) & 0xFFu]) << 8);
++}
++
++PS2_VU_INLINE uint32_t macToLanes(uint32_t mac)
++{
++    return lanesToMac(mac);
++}
++
++PS2_VU_INLINE uint32_t lanesToStatus(uint32_t lanes)
++{
++    return ((lanes & 0xF0u) ? 1u : 0u) | ((lanes & 0xFu) ? 2u : 0u) | ((lanes & 0xF000u) ? 4u : 0u) | ((lanes & 0xF00u) ? 8u : 0u);
++}
++
++// One lane for each status bit set.
++PS2_VU_INLINE uint32_t statusToLanes(uint32_t status)
++{
++    return ((status & 1u) << 4) | ((status & 2u) >> 1) | ((status & 4u) << 10) | ((status & 8u) << 5);
++}
++
++PS2_VU_INLINE uint32_t fmacLanes(const FmacFlags &flags)
++{
++    return flags.sign | (flags.zero << kZeroShift) | (flags.over << 8) | (flags.under << 12);
++}
++
+ namespace detail
+ {
+     // The lanes the host cannot decide: every lane through the reference.
+@@ -129,12 +167,16 @@ namespace detail
+         return _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(value)));
+     }
+ 
+-    // Lanes with a magnitude in [FLT_MIN, FLT_MAX): chopping gives FLT_MAX for a host overflow.
+-    PS2_VU_INLINE __m128i inRange(__m128 value)
++    // Lanes with an exponent of 1 to 253: chopping gives FLT_MAX, exponent 254, for a host overflow.
++    // rangeKey moves them to the lowest signed integers, so the larger key of two values tells for both.
++    PS2_VU_INLINE __m128i rangeKey(__m128 value)
++    {
++        return _mm_add_epi32(ps2fp::simd::exponentBits(value), _mm_set1_epi32(0x7F800000));
++    }
++
++    PS2_VU_INLINE __m128i outOfRange(__m128i key)
+     {
+-        const __m128i offset = _mm_sub_epi32(_mm_and_si128(_mm_castps_si128(value), _mm_set1_epi32(0x7FFFFFFF)),
+-                                             _mm_set1_epi32(0x00800000));
+-        return _mm_cmpeq_epi32(_mm_min_epu32(offset, _mm_set1_epi32(0x7EFFFFFE)), offset);
++        return _mm_cmpgt_epi32(key, _mm_set1_epi32(static_cast<int>(0xFE000000u)));
+     }
+ 
+     PS2_VU_INLINE uint32_t laneBits(__m128i mask)
+@@ -149,53 +191,62 @@ namespace detail
+ }
+ 
+ // The common case of one FMAC operation on four lanes, registers as held: vs op b, or acc op vs*b. Returns true when
+-// the host decides the lanes in components, with their Z and S lane masks (U and O are clear) and the sticky Z/S bits
+-// of the products; false sends the operation to detail::fmacExact.
++// the host decides the lanes in components (U and O are clear): result and, for a multiply-accumulate, product hold
++// their values, whose signs are the sign lanes; zero and zeroProduct hold their zero lanes. false sends the operation
++// to detail::fmacExact.
+ // An operand with exponent 255 is infinite or NaN on the host and so is its result, out of range; a denormal one is
+ // the zero it is on the PS2 (DAZ). A result in range came from operands and steps the SIMD form covers.
+-template <FmacOp Op>
+-PS2_VU_INLINE bool fmacFast(__m128 vs, __m128 b, __m128 acc, uint32_t components, __m128 &result, uint32_t &zero,
+-                            uint32_t &sign, uint32_t &sticky)
++// Carry: false also leaves a product that ps2fp::simd::mulCommon does not decide.
++template <FmacOp Op, bool Carry = true>
++PS2_VU_INLINE bool fmacFast(__m128 vs, __m128 b, __m128 acc, uint32_t components, __m128 &result, __m128 &product,
++                            uint32_t &zero, uint32_t &zeroProduct)
+ {
+     const __m128 none = _mm_setzero_ps(), negate = _mm_set1_ps(-0.0f);
++    zero = zeroProduct = 0u;
++    if constexpr (Op == FmacOp::Mul || Op == FmacOp::Madd || Op == FmacOp::Msub)
++    {
++        if constexpr (Carry)
++            product = ps2fp::simd::mul(vs, b, components);
++        else if (!ps2fp::simd::mulCommon(vs, b, components, product)) [[unlikely]]
++            return false;
++    }
+     if constexpr (Op == FmacOp::Add || Op == FmacOp::Sub || Op == FmacOp::Mul)
+     {
+         (void)acc;
+         const __m128 second = Op == FmacOp::Sub ? _mm_xor_ps(b, negate) : b;
+-        const __m128 value = Op == FmacOp::Mul ? ps2fp::simd::mul(vs, b, components) : ps2fp::simd::add(vs, second);
++        const __m128 value = Op == FmacOp::Mul ? product : ps2fp::simd::sum(vs, second);
+         result = value;
+-        zero = ~detail::laneBits(detail::inRange(value)) & components;
+-        if (zero != 0u)
++        product = none;
++        const uint32_t outside = detail::laneBits(detail::outOfRange(detail::rangeKey(value))) & components;
++        if (outside != 0u)
+         {
+             // An exact zero (a zero factor, or a sum of opposite values) is the host's, sign included.
+             const __m128 exact = Op == FmacOp::Mul ? _mm_or_ps(_mm_cmpeq_ps(vs, none), _mm_cmpeq_ps(b, none))
+                                                    : _mm_cmpeq_ps(vs, _mm_xor_ps(second, negate));
+-            if ((zero & ~detail::laneBits(_mm_and_ps(exact, _mm_cmpeq_ps(value, none)))) != 0u)
++            if ((outside & ~detail::laneBits(_mm_and_ps(exact, _mm_cmpeq_ps(value, none)))) != 0u)
+                 return false;
++            // -0 from two of them, which sum leaves to us; a negative sum of two negative operands is one anyway.
++            if constexpr (Op != FmacOp::Mul)
++                result = _mm_or_ps(value, _mm_and_ps(_mm_and_ps(vs, second), negate));
++            zero = outside;
+         }
+-        sign = detail::laneBits(value) & components;
+-        sticky = 0u;
+         return true;
+     }
+     else
+     {
+-        const __m128 product = ps2fp::simd::mul(vs, b, components);
+         const __m128 term = Op == FmacOp::Msub ? _mm_xor_ps(product, negate) : product;
+-        const __m128 value = ps2fp::simd::add(acc, term);
++        const __m128 value = ps2fp::simd::sum(acc, term);
+         result = value;
+-        sign = detail::laneBits(value) & components;
+-        sticky = (detail::laneBits(product) & components) ? 2u : 0u;
+-        zero = 0u;
+-        const __m128i productGood = detail::inRange(product), valueGood = detail::inRange(value);
+-        if ((~detail::laneBits(_mm_and_si128(productGood, valueGood)) & components) == 0u) [[likely]]
++        const __m128i productKey = detail::rangeKey(product), valueKey = detail::rangeKey(value);
++        if ((detail::laneBits(detail::outOfRange(_mm_max_epi32(productKey, valueKey))) & components) == 0u) [[likely]]
+             return true;
+-        const uint32_t zeroProduct = ~detail::laneBits(productGood) & components;
+-        zero = ~detail::laneBits(valueGood) & components;
++        zeroProduct = detail::laneBits(detail::outOfRange(productKey)) & components;
++        zero = detail::laneBits(detail::outOfRange(valueKey)) & components;
+         const __m128 zeroFactor = _mm_and_ps(_mm_or_ps(_mm_cmpeq_ps(vs, none), _mm_cmpeq_ps(b, none)), _mm_cmpeq_ps(product, none));
+         const __m128 cancelled = _mm_and_ps(_mm_cmpeq_ps(acc, _mm_xor_ps(term, negate)), _mm_cmpeq_ps(value, none));
+         if (((zeroProduct & ~detail::laneBits(zeroFactor)) | (zero & ~detail::laneBits(cancelled))) != 0u)
+             return false;
+-        sticky |= zeroProduct != 0u ? 1u : 0u;
++        result = _mm_or_ps(value, _mm_and_ps(_mm_and_ps(acc, term), negate));
+         return true;
+     }
+ }
+@@ -206,13 +257,14 @@ template <FmacOp Op>
+ PS2_VU_INLINE __m128 fmac(__m128 vs, __m128 b, __m128 acc, uint32_t components, FmacFlags &flags)
+ {
+     __m128 value;
+-    uint32_t zero, sign, sticky;
+-    if (!fmacFast<Op>(vs, b, acc, components, value, zero, sign, sticky))
++    __m128 product;
++    uint32_t zero, zeroProduct;
++    if (!fmacFast<Op>(vs, b, acc, components, value, product, zero, zeroProduct))
+         return detail::fmacExact<Op>(vs, b, acc, components, flags);
+     flags = {};
+     flags.zero = zero;
+-    flags.sign = sign;
+-    flags.sticky = sticky;
++    flags.sign = detail::laneBits(value) & components;
++    flags.sticky = lanesToStatus((detail::laneBits(product) & components) | (zeroProduct << kZeroShift));
+     return value;
+ }
+ 
+@@ -333,6 +385,28 @@ struct FdivResult
+     uint32_t statusDi; // status I (0x10) and D (0x20) bits
+ };
+ 
++// ps2fp::div(1.0, x) and ps2fp::sqrt(x) without their flags: the host's chopped result and the last digit.
++PS2_VU_INLINE bool hostInverts(uint32_t x) // the result is a normal number
++{
++    return ((x >> 23) & 0xFFu) - 1u < 252u;
++}
++
++PS2_VU_INLINE uint32_t reciprocal(uint32_t x)
++{
++    if (!hostInverts(x)) [[unlikely]]
++        return ps2fp::div(0x3F800000u, x).value;
++    const __m128 quotient = _mm_div_ss(_mm_set_ss(1.0f), _mm_set_ss(bitsToFloat(x)));
++    return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(quotient))) + ps2fp::inverseDigit(x & 0x007FFFFFu);
++}
++
++PS2_VU_INLINE uint32_t squareRoot(uint32_t x)
++{
++    if (((x >> 23) & 0xFFu) - 1u >= 254u) [[unlikely]]
++        return ps2fp::sqrt(x).value;
++    const __m128 root = _mm_sqrt_ss(_mm_set_ss(bitsToFloat(x & 0x7FFFFFFFu)));
++    return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(root))) + ps2fp::rootDigit(x & 0x00FFFFFFu);
++}
++
+ // DIV, SQRT and RSQRT into value and statusDi (compiled code: straight into the pending Q, no result struct to
+ // pass through memory), and as FdivResult.
+ PS2_VU_INLINE void fdivInto(ps2fp::Result r, float &value, uint32_t &statusDi)
+@@ -348,14 +422,23 @@ PS2_VU_INLINE void divInto(float numerator, float denominator, float &value, uin
+ 
+ PS2_VU_INLINE void sqrtInto(float radicand, float &value, uint32_t &statusDi)
+ {
+-    fdivInto(ps2fp::sqrt(floatToBits(radicand)), value, statusDi);
++    const uint32_t bits = floatToBits(radicand);
++    value = bitsToFloat(squareRoot(bits));
++    statusDi = !ps2fp::isZero(bits) && (bits >> 31) ? 0x10u : 0u;
+ }
+ 
+ PS2_VU_INLINE void rsqrtInto(float numerator, float radicand, float &value, uint32_t &statusDi)
+ {
+-    fdivInto(ps2fp::rsqrt(floatToBits(numerator), floatToBits(radicand)), value, statusDi);
+     // A console sets I for any negative radicand, -0 included: 1 / sqrt(-0) reads I and D.
+-    statusDi |= (floatToBits(radicand) >> 31) << 4;
++    const uint32_t dividend = floatToBits(numerator), bits = floatToBits(radicand), root = squareRoot(bits);
++    if (dividend == 0x3F800000u && hostInverts(root)) [[likely]]
++    {
++        value = bitsToFloat(reciprocal(root));
++        statusDi = 0u;
++    }
++    else
++        fdivInto(ps2fp::div(dividend, root), value, statusDi);
++    statusDi |= (bits >> 31) << 4;
+ }
+ 
+ PS2_VU_INLINE FdivResult div(float numeratorRaw, float denominatorRaw)
+@@ -426,7 +509,7 @@ namespace detail
+         constexpr uint32_t kCoefficients[] = {0x3E7FFFA8u, 0x3D0007F4u, 0x3B29D3FFu, 0x3933E553u, 0x36B63510u, 0x353961ACu};
+         uint32_t sum = series(x, x, kCoefficients, 0x3F800000u);
+         sum = ps2fp::mul(sum, sum).value;
+-        return ps2fp::div(0x3F800000u, ps2fp::mul(sum, sum).value).value;
++        return reciprocal(ps2fp::mul(sum, sum).value);
+     }
+ 
+     inline uint32_t squares(const uint32_t vs[4])
+@@ -435,10 +518,6 @@ namespace detail
+                           ps2fp::mul(vs[2], vs[2]).value).value;
+     }
+ 
+-    inline uint32_t reciprocal(uint32_t x)
+-    {
+-        return ps2fp::div(0x3F800000u, x).value;
+-    }
+ }
+ 
+ // The EFU operation of a lower special code (0x70-0x7E): its P result as written, and its latency. vs is the FS
+@@ -460,13 +539,13 @@ inline EfuResult efu(uint32_t code, const float vs[4], uint32_t component)
+     {
+     case 0x70u: return done(squares(v));                                // ESADD
+     case 0x71u: return done(reciprocal(squares(v)));                    // ERSADD
+-    case 0x72u: return done(ps2fp::sqrt(squares(v)).value);             // ELENG
+-    case 0x73u: return done(reciprocal(ps2fp::sqrt(squares(v)).value)); // ERLENG
++    case 0x72u: return done(squareRoot(squares(v)));                    // ELENG
++    case 0x73u: return done(reciprocal(squareRoot(squares(v))));        // ERLENG
+     case 0x74u: return done(eatan(v[1], v[0]));                         // EATANxy
+     case 0x75u: return done(eatan(v[2], v[0]));                         // EATANxz
+     case 0x76u: return done(ps2fp::add(ps2fp::add(ps2fp::add(v[0], v[1]).value, v[2]).value, v[3]).value); // ESUM
+-    case 0x78u: return done(ps2fp::sqrt(x).value);                      // ESQRT
+-    case 0x79u: return done(reciprocal(ps2fp::sqrt(x).value));          // ERSQRT
++    case 0x78u: return done(squareRoot(x));                             // ESQRT
++    case 0x79u: return done(reciprocal(squareRoot(x)));                 // ERSQRT
+     case 0x7Au: return done(reciprocal(x));                             // ERCPR
+     case 0x7Cu: return done(esin(x));                                   // ESIN
+     case 0x7Du: return done(eatan(x, 0x3F800000u));                     // EATAN
+diff --git a/ps2xRuntime/src/lib/ps2fp.cpp b/ps2xRuntime/src/lib/ps2fp.cpp
+index 4dd4656..646806c 100644
+--- a/ps2xRuntime/src/lib/ps2fp.cpp
++++ b/ps2xRuntime/src/lib/ps2fp.cpp
+@@ -71,6 +71,42 @@ namespace ps2fp
+             return static_cast<int32_t>(current.sum + current.carry) < 0;
+         }
+ 
++        // digitRecurrence for a pair of 24-bit operands (never both 0), remembered: a program's operands repeat (the
++        // same vertices in several passes) and the 25 digits cost as much as a hundred instructions of the program.
++        // An entry holds its operands with the answer in bit 0, so threads share the table without a lock.
++        template <typename Recurrence>
++        bool lastDigit(uint32_t first, uint32_t second, Recurrence recurrence)
++        {
++            static uint64_t table[4096]; // only accessed atomically
++            const uint64_t key = ((static_cast<uint64_t>(first) << 24) | second) << 1;
++            uint64_t *const entry = &table[((second ^ (first << 7) ^ (first >> 5)) * 0x9E3779B1u) >> 20];
++            const uint64_t held = __atomic_load_n(entry, __ATOMIC_RELAXED);
++            if ((held ^ key) <= 1u) [[likely]]
++                return (held & 1u) != 0u;
++            const bool answer = recurrence();
++            __atomic_store_n(entry, key | (answer ? 1u : 0u), __ATOMIC_RELAXED);
++            return answer;
++        }
++
++        // digitRecurrence for a division; dividend and divisor are mantissas with the hidden bit.
++        bool divisionDigit(uint32_t dividend, uint32_t divisor)
++        {
++            return digitRecurrence(dividend << 2, [divisor](int32_t, int) { return divisor << 2; });
++        }
++
++        // What the digits add to the chopped quotient of a division. They are only needed (last) where the last one can go
++        // either way. 25 digits: at or above 1 the last one is dropped, so an even chopped quotient is the result as it
++        // is. Otherwise, with r the chopped remainder before the last digit (2r is this one, plus the divisor for an odd
++        // quotient) and h half the hidden bit: the digit is 1 for r >= h, which ends negative from an even quotient, and
++        // -1 for r - divisor < -h, which does not from an odd one.
++        template <typename Last>
++        uint32_t quotientExtra(uint32_t divisor, uint32_t quotient, uint32_t remainder, Last last)
++        {
++            if (quotient & 1u)
++                return remainder + kHiddenBit >= divisor && last() ? 1u : 0u;
++            return quotient < (1u << 24) && (remainder >= kHiddenBit || last()) ? 1u : 0u;
++        }
++
+         uint32_t squareRoot(uint64_t n) // chopped, n below 2^50
+         {
+             uint32_t root = static_cast<uint32_t>(std::sqrt(static_cast<double>(n)));
+@@ -107,6 +143,28 @@ namespace ps2fp
+         }
+     }
+ 
++    detail::Answers<1u << 23> detail::inverseDigits;
++    detail::Answers<1u << 24> detail::rootDigits;
++
++    uint32_t detail::findRootDigit(uint32_t radicand)
++    {
++        const uint32_t scaled = static_cast<uint32_t>(mantissaOf(radicand)) << ((radicand & kHiddenBit) ? 1 : 2);
++        uint32_t partial = 0u;
++        return (squareRoot(static_cast<uint64_t>(scaled) << 24) & 1u) != 0u && digitRecurrence(scaled, [&partial](int32_t digit, int step) {
++            const uint32_t term = partial + (static_cast<uint32_t>(digit) << (24 - step));
++            partial += static_cast<uint32_t>(digit) << (25 - step);
++            return term;
++        }) ? 1u : 0u;
++    }
++
++    uint32_t detail::findInverseDigit(uint32_t mantissa)
++    {
++        const uint32_t divisor = kHiddenBit | mantissa;
++        const uint32_t quotient = static_cast<uint32_t>((1ull << 47) / divisor);
++        const uint32_t remainder = static_cast<uint32_t>((1ull << 47) - static_cast<uint64_t>(quotient) * divisor);
++        return quotientExtra(divisor, quotient, remainder, [divisor] { return divisionDigit(kHiddenBit, divisor); });
++    }
++
+     uint64_t mantissaProduct(uint32_t multiplicand24, uint32_t multiplier24)
+     {
+         // The low eight radix-4 Booth rows; a negative one is the ones' complement plus a bit at its own column.
+@@ -196,15 +254,12 @@ namespace ps2fp
+         const uint64_t scaled = static_cast<uint64_t>(dividend) << 24;
+         uint32_t quotient = static_cast<uint32_t>(scaled / divisor);
+         const uint32_t remainder = static_cast<uint32_t>(scaled - static_cast<uint64_t>(quotient) * divisor);
+-        // The digits are only needed where the last one can go either way. 25 digits: at or above 1 the last one is
+-        // dropped, so an even chopped quotient is the result as it is. Otherwise, with r the chopped remainder
+-        // before the last digit (2r is this one, plus the divisor for an odd quotient) and h half the hidden bit:
+-        // the digit is 1 for r >= h, which ends negative from an even quotient, and -1 for r - divisor < -h, which
+-        // does not from an odd one.
+-        if (quotient & 1u)
+-            quotient += remainder + kHiddenBit >= divisor && digitRecurrence(dividend << 2, [divisor](int32_t, int) { return divisor << 2; });
+-        else if (quotient < (1u << 24))
+-            quotient += remainder >= kHiddenBit || digitRecurrence(dividend << 2, [divisor](int32_t, int) { return divisor << 2; });
++        if (dividend == kHiddenBit) [[likely]]
++            quotient += inverseDigit(divisor & (kHiddenBit - 1u));
++        else
++            quotient += quotientExtra(divisor, quotient, remainder, [&] {
++                return lastDigit(dividend, divisor, [&] { return divisionDigit(dividend, divisor); });
++            });
+         return pack(sign, quotient, static_cast<int>(exponentOf(a)) - static_cast<int>(exponentOf(b)) - 24);
+     }
+ 
+@@ -215,15 +270,7 @@ namespace ps2fp
+         // The mantissa of the root is 24 of its 25 digits: an even chopped root is the result either way.
+         const uint32_t radicand = static_cast<uint32_t>(mantissaOf(a)) << ((a & kHiddenBit) ? 1 : 2);
+         uint32_t root = squareRoot(static_cast<uint64_t>(radicand) << 24);
+-        if (root & 1u)
+-        {
+-            uint32_t partial = 0u;
+-            root += digitRecurrence(radicand, [&partial](int32_t digit, int step) {
+-                const uint32_t term = partial + (static_cast<uint32_t>(digit) << (24 - step));
+-                partial += static_cast<uint32_t>(digit) << (25 - step);
+-                return term;
+-            });
+-        }
++        root += rootDigit(a & 0x00FFFFFFu);
+         return {(((exponentOf(a) + 127u) >> 1) << 23) + (root >> 1) - kHiddenBit, (a & kSignBit) ? kInvalid : 0u};
+     }
+ 
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index faca948..43986f3 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1550,6 +1550,20 @@ std::string VU1Interpreter::entryState() const
+ 
+ void VU1Interpreter::entryState(std::string &out) const
+ {
++    // Nothing in flight and no branch or end pending, as nearly every program starts: the empty encoding.
++    if (m_fastDrain <= m_cycle && m_fastFlagCount == 0u && !m_fdiv.valid && !m_efu[0].valid && !m_efu[1].valid &&
++        m_efuResourceReady <= m_cycle && !m_viBranchBackupValid && !m_state.branchPending && !m_state.ebit &&
++        !m_state.haltAfterDelaySlot)
++    {
++        bool pending = false;
++        for (uint32_t reg = 1; reg < 16u; ++reg)
++            pending |= m_viReady[reg] > m_cycle;
++        if (!pending)
++        {
++            out.clear();
++            return;
++        }
++    }
+     ps2x::vu::EntryState entry;
+     const auto remaining = [this](uint64_t ready) {
+         return static_cast<uint8_t>(ready > m_cycle ? std::min<uint64_t>(ready - m_cycle, 255u) : 0u);
+@@ -1626,7 +1640,7 @@ void VuAot::enter(VU1Interpreter &vu, Pending &pending, Frame &frame)
+     for (uint32_t index = 0; index < vu.m_fastFlagCount && index < ps2x::vu::EntryState::kMaxFlags; ++index)
+     {
+         const auto &flag = vu.m_fastFlags[(vu.m_fastFlagHead + index) % VU1Interpreter::kFastFlagEntries];
+-        pending.flags[index] = {flag.mac, flag.status, flag.extraSticky, flag.clip};
++        pending.flags[index] = {ps2x::vu::macToLanes(flag.mac), flag.status, ps2x::vu::macToLanes(flag.mac) | ps2x::vu::statusToLanes(flag.extraSticky), flag.clip};
+     }
+     if (vu.m_fdiv.valid)
+     {
+@@ -1642,6 +1656,9 @@ void VuAot::enter(VU1Interpreter &vu, Pending &pending, Frame &frame)
+             pending.p[count++] = entry->value;
+     pending.backup = vu.m_viBranchBackupValue;
+     pending.workingClip = vu.m_workingClip;
++    pending.mac = ps2x::vu::macToLanes(vu.m_state.mac);
++    pending.statusHeld = vu.m_state.status & 0xFF0u;
++    pending.statusCurrent = ps2x::vu::statusToLanes(vu.m_state.status);
+ }
+ 
+ uint32_t VuAot::leave(VU1Interpreter &vu, uint64_t cycle, uint32_t pc, const uint8_t *state, uint32_t stateSize,
+@@ -1677,14 +1694,16 @@ uint32_t VuAot::leave(VU1Interpreter &vu, uint64_t cycle, uint32_t pc, const uin
+         flag.valid = true;
+         flag.readyCycle = cycle + entry.flags[index].remaining;
+         flag.issueCycle = flag.readyCycle - VU1Interpreter::kFmacLatency;
+-        flag.mac = pending.flags[index].mac;
+-        flag.status = pending.flags[index].status;
+-        flag.extraSticky = pending.flags[index].sticky;
+-        flag.clip = pending.flags[index].clip;
+         flag.writesMac = (entry.flags[index].writes & EntryState::kFlagMac) != 0u;
+         flag.writesStatus = (entry.flags[index].writes & EntryState::kFlagStatus) != 0u;
+         flag.writesSticky = (entry.flags[index].writes & EntryState::kFlagSticky) != 0u;
+         flag.writesClip = (entry.flags[index].writes & EntryState::kFlagClip) != 0u;
++        const VuAot::Flag &value = pending.flags[index];
++        const bool fmac = flag.writesMac || flag.writesStatus;
++        flag.mac = fmac ? ps2x::vu::lanesToMac(value.mac) : 0u;
++        flag.status = flag.writesSticky ? value.status : fmac ? ps2x::vu::lanesToStatus(value.mac) : 0u;
++        flag.extraSticky = flag.writesStatus ? ps2x::vu::lanesToStatus(value.sticky) : 0u;
++        flag.clip = flag.writesClip ? value.clip : 0u;
+     }
+     vu.m_fdiv = {};
+     if (entry.fdiv != 0u)
+@@ -1704,5 +1723,7 @@ uint32_t VuAot::leave(VU1Interpreter &vu, uint64_t cycle, uint32_t pc, const uin
+     vu.m_pendingHaltD = entry.haltD;
+     vu.m_pendingHaltT = entry.haltT;
+     vu.m_workingClip = pending.workingClip;
++    vu.m_state.mac = ps2x::vu::lanesToMac(pending.mac);
++    vu.m_state.status = pending.statusHeld | ps2x::vu::lanesToStatus(pending.statusCurrent) | (ps2x::vu::lanesToStatus(pending.statusSeen) << 6);
+     return static_cast<uint32_t>(status);
+ }
+diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
+index 0ba55c8..5a57962 100644
+--- a/ps2xVu/src/vu_recompiler.cpp
++++ b/ps2xVu/src/vu_recompiler.cpp
+@@ -35,14 +35,15 @@ struct Abs
+         int ready;
+         int issue;
+         uint8_t writes;
+-        int id = -1; // the FMAC whose MAC value this is (Compiler::m_macLive), -1 for none or one before the block
+-        int var = -1; // its values: the block's locals fm/fs/fk/fc<var> (MAC, status, sticky, clip), or for -1
++        int id = -1; // the FMAC of this program it comes from (Compiler::m_late), -1 for none or one before the block
++        int var = -1; // its values: the block's locals fm/fs/fk/fc<var> (VuAot::Flag), or for -1
+                       // (issued before the block) pd.flags[its index]
+     };
+     // In issue order. The entries issued before the block come first; their values move down pd.flags as entries
+     // commit. A block's own entries live in locals, stored to pd.flags where control leaves it (spillFlags).
+     std::vector<Flag> flags;
+     bool fdiv = false;       // a Q result not committed yet (its values in pd.q/pd.qStatus)
++    bool inverse = false;    // that Q still lacks its last digit (K::finishInverse, the block's local qx)
+     int fdivReady = 0;
+     std::vector<int> efu;    // P results not committed yet, in ready order (values pd.p[i])
+     int efuResource = 0;
+@@ -101,9 +102,11 @@ private:
+     std::ostringstream m_body;
+     CompiledProgram m_result;
+     uint32_t m_regionBytes = 0;
+-    // Per FMAC flag entry: whether its MAC value can be observed. Only a MAC that a later entry replaces in the
+-    // same commit, before any reader, is not: the kernel then skips it (@MAC<id>@ in the code until run() ends).
+-    mutable std::vector<uint8_t> m_macLive;
++    // Per FMAC flag entry: whether something can see STATUS without its sticky bits while they are in flight. When
++    // nothing can, STATUS takes them at issue (@LATE<id>@ in the code until run() ends) and only the
++    // values that MAC and the current STATUS bits still need stay alive in the block.
++    mutable std::vector<uint8_t> m_late;
++    static void keepLate(const Abs &s, std::vector<uint8_t> &late);
+     mutable int m_flagVars = 0; // the flag entries in locals of the block being compiled
+     uint32_t m_blockId = 0;     // the node of the block being compiled (Compiler::toNode)
+     uint32_t pcMask() const { return m_source.unit == Unit::VU1 ? 0x3FFFu : 0x0FFFu; }
+@@ -266,14 +269,15 @@ private:
+     std::string leave(const Abs &s, int at, const std::string &pc, uint32_t offset, const char *status, int pairs);
+     std::string transfer(Abs s, uint32_t offset, int pairs);
+     std::string toNode(uint32_t id, int now, int pairs) const;
+-    std::string resolveMac(const std::string &body) const;
+-    std::string registerBlock(const std::string &body) const;
++    std::string registerBlock(const std::string &body, bool shared) const;
+     bool emitPair(Abs &s, uint32_t offset, const DecodedPair &d, std::string &out);
+     bool emitUpper(Abs &s, const DecodedPair &d, std::string &out, bool &deferred);
+     bool emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::string &out);
+     void pushFlag(Abs &s, uint8_t writes, const std::string &values, std::string &out, int id = -1) const;
++    std::string resolveLate(const std::string &body) const;
+     static std::string flagRef(const Abs &s, size_t index);
+-    static void spillFlags(const Abs &s, std::string &out);
++    void spillFlags(const Abs &s, std::string &out) const;
++    static std::string storeFlag(size_t index, uint8_t writes, const std::string &object, const std::string &var);
+ };
+ 
+ Abs Compiler::fromState(const EntryState &entry)
+@@ -305,9 +309,6 @@ EntryState Compiler::toState(const Abs &s, int at, uint32_t offset) const
+ {
+     (void)offset;
+     // The entries still in flight leave with pd: the core or the next block applies them.
+-    for (const Abs::Flag &flag : s.flags)
+-        if (flag.id >= 0)
+-            m_macLive[static_cast<size_t>(flag.id)] = 1;
+     EntryState entry;
+     for (uint32_t reg = 1; reg < 32u; ++reg)
+         for (uint32_t c = 0; c < 4u; ++c)
+@@ -369,8 +370,6 @@ void Compiler::commit(Abs &s, int at, std::string &out) const
+     for (size_t index = 0; index < s.flags.size() && s.flags[index].ready <= at; ++index)
+         if (s.flags[index].writes & EntryState::kFlagMac)
+             lastMac = index;
+-    if (lastMac != SIZE_MAX && s.flags[lastMac].id >= 0)
+-        m_macLive[static_cast<size_t>(s.flags[lastMac].id)] = 1;
+     for (;;)
+     {
+         int next = 0x7FFFFFFF;
+@@ -387,14 +386,19 @@ void Compiler::commit(Abs &s, int at, std::string &out) const
+             uint8_t writes = s.flags[flagsDone].writes;
+             if (flagsDone != lastMac)
+                 writes &= static_cast<uint8_t>(~EntryState::kFlagMac);
+-            if (writes)
++            if (writes && s.flags[flagsDone].id >= 0 && (writes & EntryState::kFlagStatus))
++                out += std::format("    K::applyFmac<{0}, @LATE{1}@>(stMac, stStatus, fm{2}, fk{2});\n",
++                                   (writes & EntryState::kFlagMac) ? "true" : "false", s.flags[flagsDone].id, s.flags[flagsDone].var);
++            else if (writes)
+                 out += std::format("    K::applyFlags(stMac, stStatus, stClip, {}, {}u);\n", flagRef(s, flagsDone), writes);
+             ++flagsDone;
+         }
+         if (s.fdiv && s.fdivReady <= next)
+         {
++            if (s.inverse)
++                out += "    K::finishInverse(pd, qx);\n";
+             out += "    K::applyQ(st, stStatus, pd);\n";
+-            s.fdiv = false;
++            s.fdiv = s.inverse = false;
+         }
+         while (efuDone < s.efu.size() && s.efu[efuDone] <= next)
+         {
+@@ -405,9 +409,7 @@ void Compiler::commit(Abs &s, int at, std::string &out) const
+     if (flagsDone)
+     {
+         for (size_t index = flagsDone; index < s.flags.size() && s.flags[index].var < 0; ++index)
+-            out += std::format("    pd.flags[{0}].mac = pd.flags[{1}].mac; pd.flags[{0}].status = pd.flags[{1}].status; "
+-                               "pd.flags[{0}].sticky = pd.flags[{1}].sticky; pd.flags[{0}].clip = pd.flags[{1}].clip;\n",
+-                               index - flagsDone, index);
++            out += storeFlag(index - flagsDone, s.flags[index].writes, std::format("pd.flags[{}].", index), "");
+         s.flags.erase(s.flags.begin(), s.flags.begin() + static_cast<std::ptrdiff_t>(flagsDone));
+     }
+     if (efuDone)
+@@ -493,6 +495,12 @@ void Compiler::pushFlag(Abs &s, uint8_t writes, const std::string &values, std::
+             at = comma == std::string::npos ? values.size() : comma + 2;
+         }
+     }
++    if (writes & EntryState::kFlagSticky)
++        keepLate(s, m_late);
++    else if (id >= 0)
++        for (const Abs::Flag &flag : s.flags)
++            if (flag.writes & EntryState::kFlagSticky)
++                m_late[static_cast<size_t>(id)] = 1;
+     s.flags.push_back({s.now + static_cast<int>(kFmacLatency), s.now, writes, id, var});
+ }
+ 
+@@ -506,14 +514,34 @@ std::string Compiler::flagRef(const Abs &s, size_t index)
+     return std::format("pd.flags[{0}].mac, pd.flags[{0}].status, pd.flags[{0}].sticky, pd.flags[{0}].clip", index);
+ }
+ 
++// What an entry that writes `writes` needs of its values, stored to pd.flags[index]: from another entry (object, with
++// its trailing dot) or from a block's locals (var).
++std::string Compiler::storeFlag(size_t index, uint8_t writes, const std::string &object, const std::string &var)
++{
++    std::string out = "   ";
++    const auto field = [&](const char *name, const char *local) {
++        out += std::format(" pd.flags[{}].{} = {};", index, name, object.empty() ? local + var : object + name);
++    };
++    if (writes & (EntryState::kFlagMac | EntryState::kFlagStatus))
++        field("mac", "fm");
++    if (writes & EntryState::kFlagStatus)
++        field("sticky", "fk");
++    if (writes & EntryState::kFlagSticky)
++        field("status", "fs");
++    if (writes & EntryState::kFlagClip)
++        field("clip", "fc");
++    return out + "\n";
++}
++
+ // Where control leaves the block: the values of its own entries in flight to pd.flags, at their indices.
+-void Compiler::spillFlags(const Abs &s, std::string &out)
++void Compiler::spillFlags(const Abs &s, std::string &out) const
+ {
++    if (s.inverse)
++        out += "    K::finishInverse(pd, qx);\n";
++    keepLate(s, m_late);
+     for (size_t index = 0; index < s.flags.size(); ++index)
+         if (const int var = s.flags[index].var; var >= 0)
+-            out += std::format("    pd.flags[{0}].mac = fm{1}; pd.flags[{0}].status = fs{1}; pd.flags[{0}].sticky = fk{1}; "
+-                               "pd.flags[{0}].clip = fc{1};\n",
+-                               index, var);
++            out += storeFlag(index, s.flags[index].writes, "", std::to_string(var));
+ }
+ 
+ // The upper instruction. Its VF result is stored unless the lower instruction must not see it (deferred: the
+@@ -553,11 +581,15 @@ bool Compiler::emitUpper(Abs &s, const DecodedPair &d, std::string &out, bool &d
+         if (dest == 0u)
+             return true; // no lane written, no flags
+         const std::string to = form.toAcc ? std::string("vacc") : fd == 0u ? std::string("sink") : target(fd);
+-        const int id = static_cast<int>(m_macLive.size());
+-        m_macLive.push_back(0);
+-        out += std::format("    {0} = K::fmac<{1}u, {2}u, @MAC{3}@>({0}, vf_{4}, vf_{5}, vacc, st, {6}u, fm{7}, fs{7}, fk{7});\n",
+-                           to, static_cast<uint32_t>(form.op), static_cast<uint32_t>(form.source), id, fs, ft,
+-                           components, m_flagVars);
++        // What the operands are known to be (ps2x::vu::aot::kFsVf0, kFtVf0, kSameRegister).
++        const bool vector = form.source == FmacForm::Vector;
++        const int id = static_cast<int>(m_late.size());
++        m_late.push_back(0);
++        const uint32_t known = (fs == 0u ? 1u : 0u) | (ft == 0u && (vector || form.source < FmacForm::Q) ? 2u : 0u) |
++                               (fs == ft && vector ? 4u : 0u);
++        out += std::format("    {0} = K::fmac<{1}u, {2}u, {3}u, {4}u, @LATE{5}@>({0}, vf_{6}, vf_{7}, vacc, st, pd, stStatus, fm{8}, fk{8});\n",
++                           to, static_cast<uint32_t>(form.op), static_cast<uint32_t>(form.source), known, components, id, fs, ft,
++                           m_flagVars);
+         pushFlag(s, EntryState::kFlagMac | EntryState::kFlagStatus, "", out, id);
+         return true;
+     }
+@@ -695,7 +727,8 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+         setVi(1, std::format("(stClip | 0x{:X}u) == 0xFFFFFFu ? 1 : 0", instr & 0xFFFFFFu));
+         return true;
+     case 0x14: // FSEQ
+-        setVi(viT, std::format("(stStatus & 0xFFFu) == 0x{:X}u ? 1 : 0", fieldImm12(instr)));
++        keepLate(s, m_late);
++        setVi(viT, std::format("(stStatus.value() & 0xFFFu) == 0x{:X}u ? 1 : 0", fieldImm12(instr)));
+         return true;
+     case 0x15: // FSSET
+         for (Abs::Flag &flag : s.flags)
+@@ -704,19 +737,21 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+         pushFlag(s, EntryState::kFlagSticky, std::format("0u, 0x{:X}u, 0u, 0u", fieldImm12(instr) & 0xFC0u), out);
+         return true;
+     case 0x16: // FSAND
+-        setVi(viT, std::format("static_cast<int32_t>((stStatus & 0xFFFu) & 0x{:X}u)", fieldImm12(instr)));
++        keepLate(s, m_late);
++        setVi(viT, std::format("static_cast<int32_t>((stStatus.value() & 0xFFFu) & 0x{:X}u)", fieldImm12(instr)));
+         return true;
+     case 0x17: // FSOR
+-        setVi(viT, std::format("static_cast<int32_t>((stStatus & 0xFFFu) | 0x{:X}u)", fieldImm12(instr)));
++        keepLate(s, m_late);
++        setVi(viT, std::format("static_cast<int32_t>((stStatus.value() & 0xFFFu) | 0x{:X}u)", fieldImm12(instr)));
+         return true;
+     case 0x18: // FMEQ
+-        setVi(viT, std::format("(stMac & 0xFFFFu) == static_cast<uint32_t>(static_cast<uint16_t>(vi_{})) ? 1 : 0", viS));
++        setVi(viT, std::format("(K::macOf(stMac) & 0xFFFFu) == static_cast<uint32_t>(static_cast<uint16_t>(vi_{})) ? 1 : 0", viS));
+         return true;
+     case 0x1A: // FMAND
+-        setVi(viT, std::format("static_cast<int32_t>(stMac & static_cast<uint32_t>(static_cast<uint16_t>(vi_{})))", viS));
++        setVi(viT, std::format("static_cast<int32_t>(K::macOf(stMac) & static_cast<uint32_t>(static_cast<uint16_t>(vi_{})))", viS));
+         return true;
+     case 0x1B: // FMOR
+-        setVi(viT, std::format("static_cast<int32_t>(stMac | static_cast<uint32_t>(static_cast<uint16_t>(vi_{})))", viS));
++        setVi(viT, std::format("static_cast<int32_t>(K::macOf(stMac) | static_cast<uint32_t>(static_cast<uint16_t>(vi_{})))", viS));
+         return true;
+     case 0x1C: // FCGET
+         setVi(viT, "static_cast<int32_t>(stClip & 0x0FFFu)");
+@@ -772,6 +807,7 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+         out += "    " + call + ";\n";
+         s.fdiv = true;
+         s.fdivReady = s.now + static_cast<int>(latency);
++        s.inverse = false;
+     };
+     switch (special)
+     {
+@@ -796,7 +832,14 @@ bool Compiler::emitLower(Abs &s, uint32_t offset, const DecodedPair &d, std::str
+         setVi(viT, std::format("vi_{} - 1", viT));
+         storeData(plainAddress(viT), std::format("vf_{}", vfS));
+         return true;
+-    case 0x38: queueQ(std::format("ps2x::vu::divInto(K::lane<{}>(vf_{}), K::lane<{}>(vf_{}), pd.q, pd.qStatus)", fsf, vfS, ftf, vfT), 7u); return true;
++    case 0x38:
++        if (vfS == 0u && fsf == 3u)
++        {
++            queueQ(std::format("K::inverseInto(K::lane<{}>(vf_{}), pd, qx)", ftf, vfT), 7u);
++            s.inverse = true;
++            return true;
++        }
++        queueQ(std::format("ps2x::vu::divInto(K::lane<{}>(vf_{}), K::lane<{}>(vf_{}), pd.q, pd.qStatus)", fsf, vfS, ftf, vfT), 7u); return true;
+     case 0x39: queueQ(std::format("ps2x::vu::sqrtInto(K::lane<{}>(vf_{}), pd.q, pd.qStatus)", ftf, vfT), 7u); return true;
+     case 0x3A: queueQ(std::format("ps2x::vu::rsqrtInto(K::lane<{}>(vf_{}), K::lane<{}>(vf_{}), pd.q, pd.qStatus)", fsf, vfS, ftf, vfT), 13u); return true;
+     case 0x3B: return true; // WAITQ
+@@ -1108,7 +1151,7 @@ void Compiler::block(const Node &start)
+         head += "    }\n";
+         head = replaceAll(head, "@FLUSH@", ""); // nothing changed yet
+     }
+-    m_body << std::format("uint32_t {}_n{}(VuAot::Context &c) // {:04X}\n{{\n", m_symbol, start.id, m_source.lo + start.offset);
++    m_body << std::format("uint32_t PS2_VU_BLOCK {}_n{}(VuAot::Context &c) // {:04X}\n{{\n", m_symbol, start.id, m_source.lo + start.offset);
+     m_body << "    VU1Interpreter &vu = *c.vu;\n"
+               "    const uint32_t lo = c.lo;\n"
+               "    const uint64_t budgetEnd = c.budgetEnd;\n"
+@@ -1137,7 +1180,7 @@ void Compiler::block(const Node &start)
+     else
+         for (size_t at; (at = body.find("@LOOP@")) != std::string::npos;)
+             body.erase(at, body.find('\n', at) + 1 - at);
+-    m_body << replaceAll(registerBlock(body), "@SELF@", loops ? "self_loop:\n" : "");
++    m_body << replaceAll(registerBlock(body, !loops), "@SELF@", loops ? "self_loop:\n" : "");
+     m_body << "}\n";
+     m_result.pairs += static_cast<uint32_t>(pairs);
+ }
+@@ -1153,7 +1196,7 @@ std::string replaceAll(std::string text, const std::string &from, const std::str
+ 
+ // The VF, VI and ACC registers a block uses live in locals (host registers): loaded when the block starts, the ones
+ // it writes stored back wherever control leaves it (@FLUSH@).
+-std::string Compiler::registerBlock(const std::string &body) const
++std::string Compiler::registerBlock(const std::string &body, bool shared) const
+ {
+     std::set<uint32_t> vfUsed, vfWritten, viUsed, viWritten;
+     std::map<uint32_t, uint32_t> uses; // per VF register
+@@ -1212,12 +1255,24 @@ std::string Compiler::registerBlock(const std::string &body) const
+     if (accUsed)
+         load += "    __m128 vacc = _mm_loadu_ps(st.acc);\n";
+     // MAC, status and clip too: a commit is then a few register operations, not a chain through memory.
+-    for (const auto &[local, field] : {std::pair{"stMac", "mac"}, std::pair{"stStatus", "status"}, std::pair{"stClip", "clip"}})
+-        if (body.find(local) != std::string::npos)
+-        {
+-            load += std::format("    uint32_t {} = st.{};\n", local, field);
+-            flush += std::format("    st.{} = {};\n", field, local);
+-        }
++    if (body.find("stMac") != std::string::npos)
++    {
++        load += "    uint32_t stMac = pd.mac;\n";
++        flush += "    pd.mac = stMac;\n";
++    }
++    if (body.find("stStatus") != std::string::npos)
++    {
++        load += std::format("    K::{} stStatus{{pd.statusHeld, pd.statusCurrent, pd.statusSeen}};\n", shared ? "SharedStatus" : "Status");
++        flush += std::string("    pd.statusHeld = stStatus.held; pd.statusCurrent = stStatus.current;") +
++                 (shared ? "\n" : " pd.statusSeen = stStatus.seen;\n");
++    }
++    if (body.find("stClip") != std::string::npos)
++    {
++        load += "    uint32_t stClip = st.clip;\n";
++        flush += "    st.clip = stClip;\n";
++    }
++    if (body.find("qx") != std::string::npos)
++        load += "    uint32_t qx = 0u;\n";
+     load += "    __m128 up = _mm_setzero_ps(), sink = _mm_setzero_ps();\n    (void)up; (void)sink;\n";
+     for (const uint32_t reg : vfWritten)
+         if (!inMemory.count(reg))
+@@ -1229,17 +1284,23 @@ std::string Compiler::registerBlock(const std::string &body) const
+     return load + replaceAll(body, "@FLUSH@", flush);
+ }
+ 
+-std::string Compiler::resolveMac(const std::string &body) const
++void Compiler::keepLate(const Abs &s, std::vector<uint8_t> &late)
++{
++    for (const Abs::Flag &flag : s.flags)
++        if (flag.id >= 0)
++            late[static_cast<size_t>(flag.id)] = 1;
++}
++
++std::string Compiler::resolveLate(const std::string &body) const
+ {
+     std::string text;
+     text.reserve(body.size());
+     size_t at = 0;
+-    for (size_t mark; (mark = body.find("@MAC", at)) != std::string::npos;)
++    for (size_t mark; (mark = body.find('@', at)) != std::string::npos;)
+     {
+-        const size_t end = body.find('@', mark + 4u);
+-        const size_t id = std::stoul(body.substr(mark + 4u, end - mark - 4u));
++        const size_t end = body.find('@', mark + 1u);
+         text.append(body, at, mark - at);
+-        text += m_macLive[id] ? "true" : "false";
++        text += m_late[std::stoul(body.substr(mark + 5u, end - mark - 5u))] ? "true" : "false";
+         at = end + 1u;
+     }
+     text.append(body, at, std::string::npos);
+@@ -1249,7 +1310,7 @@ std::string Compiler::resolveMac(const std::string &body) const
+ CompiledProgram Compiler::run()
+ {
+     m_result = {};
+-    m_macLive.clear();
++    m_late.clear();
+     m_regionBytes = static_cast<uint32_t>(m_source.words.size() * 4u);
+     if (m_source.lo % 8u || m_regionBytes % 8u || m_regionBytes == 0u)
+     {
+@@ -1412,10 +1473,10 @@ CompiledProgram Compiler::run()
+             out << (index ? "," : "") << static_cast<unsigned>(static_cast<uint8_t>(state[index]));
+         out << "};\n";
+     }
+-    out << resolveMac(m_body.str());
++    out << resolveLate(m_body.str());
+     // The program: enters at a node and runs block after block until one hands control back.
+     out << std::format("uint32_t {}(VU1Interpreter &vu, uint32_t lo, uint32_t node, uint64_t budgetEnd, bool whole)\n{{\n", m_symbol);
+-    out << "    using Block = uint32_t (*)(VuAot::Context &);\n    static constexpr Block kBlocks[] = {";
++    out << "    static constexpr VuAot::Block kBlocks[] = {";
+     for (size_t id = 0; id < m_nodes.size(); ++id)
+         out << (id ? ", " : "") << (id % 4 ? "" : "\n        ") << std::format("{}_n{}", m_symbol, id);
+     out << "};\n    switch (node) {\n";
