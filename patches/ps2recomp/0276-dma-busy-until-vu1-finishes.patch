@@ -1,0 +1,120 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 0f6f71f..2584a5f 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -451,6 +451,7 @@ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
+         arguments.push_back(std::move(argument));
+     }
+     validateExecutableArguments(arguments);
++    ps2vif1worker::sync(m_runtime.memory()); // transfers the VIF1/VU1 thread is still running finish first
+     // Pending device ownership cannot be transferred by this HLE path yet.
+     static constexpr uint32_t channels[] = {0x10008000, 0x10009000, 0x1000a000, 0x1000b000,
+         0x1000b400, 0x1000c000, 0x1000c400, 0x1000c800, 0x1000d000, 0x1000d400};
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+index 0784285..c5ec376 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -1274,6 +1274,7 @@ namespace ps2_stubs
+         if (mode == 0)
+         {
+             mem.processPendingTransfers();
++            ps2vif1worker::sync(mem);
+ 
+             uint32_t count = 0;
+             constexpr uint32_t kTimeout = 0x1000000;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index b3b7639..f301295 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -385,6 +385,10 @@ namespace
+         bool gifPending = false;
+         bool vif1Pending = false;
+         bool mfifoPending = false; // MFIFO drain bytes queued, or its END waiting (TransferState::mfifoCompletion)
++        // VIF1 bytes were handed over since the worker was last idle: the VIF1 registers are its own until then.
++        // VIF1_STAT as it stood before that answers status reads meanwhile.
++        bool vif1Queued = false;
++        uint32_t vif1Stat = 0u;
+         bool completionPending() const { return gifPending || vif1Pending || mfifoPending; }
+         // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
+         std::vector<std::function<void()>> eeCalls;
+@@ -493,6 +497,14 @@ namespace
+         return g_vif1Worker->owner == &memory ? g_vif1Worker : nullptr;
+     }
+ 
++    // EE thread, before VIF1 bytes are queued: the worker has not touched the VIF1 registers yet.
++    void claimVif1(Vif1Worker &worker, const PS2Memory &memory)
++    {
++        if (!worker.vif1Queued)
++            worker.vif1Stat = memory.vif1_regs.stat;
++        worker.vif1Queued = true;
++    }
++
+     // Hands VIF1 or GIF (PATH3) transfers to the worker, which runs them in kick order. False when this
+     // memory has no worker (it runs them inline).
+     template <typename Transfers>
+@@ -502,6 +514,8 @@ namespace
+         if (!worker)
+             return false;
+ 
++        if (!gif)
++            claimVif1(*worker, memory);
+         std::unique_lock lock(worker->mutex);
+         for (auto &transfer : transfers)
+         {
+@@ -569,6 +583,8 @@ namespace
+             dstat &= ~(1u << 31);
+         memory.m_ioRegisters[kDStat] = dstat;
+         memory.queueCompletedDmacCause(cause);
++        if (g_lazyEeTimers.owner == &memory)
++            g_lazyEeTimers.dmacCompleted = true; // a status read can complete it: no guest store follows
+         memory.m_ioRegisters[channelBase] &= ~0x100u;
+         memory.m_ioRegisters[channelBase + 0x20u] = 0u;
+     }
+@@ -579,7 +595,7 @@ namespace
+         if (!worker.completionPending())
+             return;
+         const bool gif = worker.gifPending, vif1 = worker.vif1Pending, mfifo = worker.mfifoPending;
+-        worker.gifPending = worker.vif1Pending = worker.mfifoPending = false;
++        worker.gifPending = worker.vif1Pending = worker.mfifoPending = worker.vif1Queued = false;
+         std::vector<std::function<void()>> calls;
+         calls.swap(worker.eeCalls);
+         for (auto &call : calls)
+@@ -702,6 +718,8 @@ namespace ps2vif1worker
+         worker->mfifoPending = true;
+         if (bytes.empty())
+             return;
++        if (!gif)
++            claimVif1(*worker, memory);
+         std::unique_lock lock(worker->mutex);
+         std::vector<uint8_t> job;
+         if (!worker->freeBuffers.empty())
+@@ -3619,10 +3637,26 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+ {
+     if (g_vif1Worker)
+     {
+-        if (address >= 0x10003C00u && address < 0x10003E00u)
++        constexpr uint32_t kFdrOrStalled = (1u << 23u) | 0xF00u;
++        Vif1Worker *const worker = vif1WorkerFor(*this);
++        if (address == 0x10003C00u && worker &&
++            !((worker->vif1Queued ? worker->vif1Stat : vif1_regs.stat) & kFdrOrStalled))
++        {
++            // Programs ask whether drawing ended without meaning to wait for it. Waiting here would stop the
++            // guest's clock for as long as the host takes; answer that VIF1 is transferring, FIFO full. A worker
++            // that only runs GIF transfers leaves the VIF1 registers alone: read them as they are.
++            if (!ps2vif1worker::poll(*this) && worker->vif1Queued)
++                return (worker->vif1Stat & ~0x1F000003u) | 0x10000003u;
++        }
++        else if (address >= 0x10003C00u && address < 0x10003E00u)
+             ps2vif1worker::sync(*this); // VIF1 registers belong to the worker while it runs
+-        else if (address == 0x10009000u || address == 0x1000E010u || (address >= 0x10003000u && address < 0x10003100u))
+-            ps2vif1worker::poll(*this); // VIF1 CHCR, D_STAT, GIF: still running until the worker is idle
++        else if (address == 0x10009000u || address == 0x1000A000u || address == 0x1000E010u ||
++                 (address >= 0x10003000u && address < 0x10003100u))
++            ps2vif1worker::poll(*this); // VIF1/GIF CHCR, D_STAT, GIF: still running until the worker is idle
++        // STR stays set until the worker has run the channel's transfer.
++        if (worker && ((address == 0x10009000u && worker->vif1Pending) ||
++                       (address == 0x1000A000u && worker->gifPending)))
++            return m_ioRegisters[address];
+     }
+     if (address == 0x1000F520u)
+     {

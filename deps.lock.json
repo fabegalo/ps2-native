@@ -3993,6 +3993,21 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "66409111b17733403d1541a91f066e04c3cc3d4121df03fb40da853d45d7c248"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0276-dma-busy-until-vu1-finishes.patch",
+        "sha256": "4410dc54fef822ca6971f416b1a8f2d118b279f81d0ad50579236ae73c6d3380",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "ef9f1697ff47394ef03408adb567f7814b0fe53f4cd4658b66bf545e192bfcc9",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "59f0b11a030a473681e884e4260a0ae9d94ef976990ad4f3194a0da5c1d510a2",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "18c17b5bb337851a4beb46e6edfc3869291112e60ebc414fda90f9c7fdc36744"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "4b088a1354e3a4fcafd0879fe1929e239e64daca0f667b4d64b62bb524331e47",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "9725d0c674341f09a027fdf6b114cd9267a3cb430c801cf91dd1cc6b21bcf91d",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "e895c038c6594df3ec7b121787fa9251acd5d5ba98cf13fbc52c0909cea2f254"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

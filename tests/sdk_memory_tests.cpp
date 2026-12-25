@@ -935,6 +935,52 @@ void mfifo_worker_test() {
     ps2vif1worker::shutdown(memory);
 }
 
+// Games ask at a vertical blank whether drawing ended and move on if not. While the VIF1/VU1 thread runs the
+// transfer the answer must be "no", and asking must not wait for it: that would stop the guest's clock.
+void busy_channel_test() {
+    for (const bool gif : {false, true}) {
+        std::atomic<bool> entered{false}, release{false};
+        GifArbiter arbiter([&](const uint8_t *, uint32_t) {
+            entered = true;
+            while (!release) std::this_thread::yield();
+        });
+        PS2Memory memory;
+        require(memory.initialize(), "Busy channel memory initialization");
+        if (!ps2vif1worker::takesMfifo(memory)) return; // transfers run inline: nothing is ever busy
+        memory.setGifArbiter(&arbiter);
+        const uint32_t channel = gif ? 0x1000A000u : 0x10009000u, cause = gif ? 2u : 1u;
+        const uint64_t packet[]{0x1000000000008001ull, 0xE, 0, GS_REG_FINISH};
+        const uint32_t direct[]{0u, 0u, 0u, 0x50000002u};
+        std::memcpy(memory.getRDRAM() + 0x4000, direct, sizeof direct);
+        std::memcpy(memory.getRDRAM() + 0x4010, packet, sizeof packet);
+        memory.writeIORegister(channel + 0x10u, gif ? 0x4010u : 0x4000u);
+        memory.writeIORegister(channel + 0x20u, gif ? 2u : 3u);
+        memory.writeIORegister(channel, 0x101u);
+        memory.processPendingTransfers();
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            release = true;
+        });
+        while (!entered && !release) std::this_thread::yield();
+        const bool busy = (memory.readIORegister(channel) & 0x100u) && (memory.readIORegister(channel) & 0x100u);
+        const bool vifBusy = (memory.readIORegister(0x10003C00u) & 0x1F000003u) != 0u;
+        const bool pendingCause = !(memory.readIORegister(0x1000E010u) & (1u << cause)) &&
+                                  memory.consumeCompletedDmacCauses().empty();
+        const bool asked = !release;
+        releaser.join();
+        while (memory.readIORegister(channel) & 0x100u) std::this_thread::yield();
+        const bool completed = (memory.readIORegister(0x1000E010u) & (1u << cause)) &&
+                               memory.consumeCompletedDmacCauses() == std::vector<uint32_t>{cause};
+        const uint32_t vifStat = memory.readIORegister(0x10003C00u);
+        ps2vif1worker::shutdown(memory);
+        require(busy && pendingCause, "DMA channel looked finished while its transfer was running");
+        require(vifBusy != gif, "VIF1_STAT did not follow the VIF1 transfer");
+        require(asked, "Reading VIF1 status waited for the VIF1/VU1 thread");
+        require(completed, "DMA channel did not complete exactly once after its transfer ran");
+        require(!(vifStat & 0x1F000003u), "VIF1_STAT stayed busy after the transfer");
+    }
+}
+
 void dma_chain_test() {
     constexpr uint32_t base = 0x20000u, spr = 0x1000D000u, vif = 0x10009000u;
     for (uint32_t id : {0u, 3u, 4u, 5u, 1u, 2u}) {
@@ -1750,6 +1796,7 @@ int main(int argc, char** argv) {
         mfifo_test(2u, true);
         mfifo_test(2u, 2u);
         mfifo_worker_test();
+        busy_channel_test();
         dma_chain_test();
         dma_resume_test();
         spr_destination_chain_test();
