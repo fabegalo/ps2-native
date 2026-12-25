@@ -3972,6 +3972,27 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "c70da3fd934f61f2812c821ef3b499939eb488708b3dd28f77fea6fbb769dfc5"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0275-cheaper-vu1-packet-path.patch",
+        "sha256": "6e428c21cc2aa516da725165cb68dd49a647d553cd23ac332bd89a70b63b2b46",
+        "base_files": {
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "805c78fc7297c0e2c197281498487422a531c653275729e4e009f2084a0e3e97",
+          "ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp": "b7226e85ca7c904c5baaf05de6e8ae4469f8cd03c5803c9feeb54c0e0e39cc6e",
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "86ca75df85433ca112df5710714093a2751fd6113a0bccd5f17cf595addc3499",
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "67221a31504743ceccaa98e85a22a36d5ef139951d5fe47b912c8158706289a4",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "b41d7e362f7e33afc3d50aa69c8ab5b5d8ab6588d37752df18c43d124c84649b",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "c70da3fd934f61f2812c821ef3b499939eb488708b3dd28f77fea6fbb769dfc5"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "d4de23e355c91940fd27ff9a2a1cfd1433bc29fc8f9c8830b35b84a67846f388",
+          "ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp": "bdd83b798e48e849534af37f81371ce9db71b1ba3fff4ebc818f0bdbef8ed334",
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "d97317c69ad7f64f1b196bb02cbd79b63dab216bd46dc7b3d291ea8c5470fe81",
+          "ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp": "cff911892d42b81af571bc47a519e909022c4faa11090c1ce76045bb8a6bcc4b",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "8f6f83c151d1a3001fa190a4e369d6dce4a498412cc31152a521a3d7908f88b2",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "66409111b17733403d1541a91f066e04c3cc3d4121df03fb40da853d45d7c248"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

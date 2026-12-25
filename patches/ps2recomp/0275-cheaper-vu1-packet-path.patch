@@ -1,0 +1,492 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+index 860bb2b..2db1a6d 100644
+--- a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+@@ -15,7 +15,6 @@
+ 
+ #include <atomic>
+ #include <condition_variable>
+-#include <deque>
+ #include <exception>
+ #include <iostream>
+ #include <mutex>
+@@ -24,23 +23,35 @@
+ 
+ namespace
+ {
++    // A ring with one poster (the VIF1/VU1 worker) and one reader (the thread). Each side writes its own cache line,
++    // and a slot's buffer goes back to the poster with the slot: a packet costs neither a lock nor an allocation.
+     struct PacketThread
+     {
++        static constexpr uint64_t kSlots = 1024;             // a power of two
++        static constexpr size_t kKeptBytes = 32u * 1024u; // a larger buffer is freed once processed
++        struct alignas(64) Packet
++        {
++            std::vector<uint8_t> data;
++            unsigned mxcsr = 0; // the poster's: GS float state (Q, fog, ST) rounds as on the thread that kicked it
++        };
+         GS *gs = nullptr;
+         std::thread thread;
++        std::vector<Packet> slots{kSlots};
++        alignas(64) std::atomic<uint64_t> posted{0}; // written by the poster
++        alignas(64) std::atomic<uint64_t> done{0};   // written by the thread, after processing
++        // Sleeping only: each side announces it, then tests the other's counter again under the mutex.
++        alignas(64) std::atomic<bool> sleeping{false};
++        std::atomic<uint32_t> waiters{0};
++        std::atomic<bool> stop{false};
+         std::mutex mutex;
+         std::condition_variable workCv;
+         std::condition_variable idleCv;
+-        struct Packet
++
++        bool idle() const
+         {
+-            std::vector<uint8_t> data;
+-            unsigned mxcsr = 0; // the poster's: GS float state (Q, fog, ST) rounds as on the thread that kicked it
+-        };
+-        std::deque<Packet> queue;
+-        std::vector<std::vector<uint8_t>> freeBuffers;
+-        std::atomic<uint32_t> pending{0}; // queued and not yet processed
+-        bool stop = false;
+-        bool sleeping = false; // the loop waits on workCv (under mutex): only then does a post notify
++            const uint64_t processed = done.load();
++            return processed == posted.load();
++        }
+     };
+ 
+ #if defined(USE_SSE2NEON)
+@@ -61,25 +72,25 @@ namespace
+     {
+         t_onPacketThread = true;
+         unsigned mxcsr = _mm_getcsr();
++        uint64_t next = 0;
+         for (;;)
+         {
+-            PacketThread::Packet packet;
+-            if (self->pending.load(std::memory_order_acquire) == 0u)
++            if (self->posted.load(std::memory_order_acquire) == next)
+             {
+                 const auto until = spinNow() + kSpinDuration;
+-                while (self->pending.load(std::memory_order_acquire) == 0u && spinNow() < until)
++                while (self->posted.load(std::memory_order_acquire) == next && spinNow() < until)
+                     _mm_pause();
+             }
++            if (self->posted.load(std::memory_order_acquire) == next)
+             {
+                 std::unique_lock lock(self->mutex);
+-                self->sleeping = true;
+-                self->workCv.wait(lock, [self] { return self->stop || !self->queue.empty(); });
+-                self->sleeping = false;
+-                if (self->queue.empty())
++                self->sleeping.store(true);
++                self->workCv.wait(lock, [&] { return self->stop.load() || self->posted.load() != next; });
++                self->sleeping.store(false);
++                if (self->posted.load() == next)
+                     return;
+-                packet = std::move(self->queue.front());
+-                self->queue.pop_front();
+             }
++            PacketThread::Packet &packet = self->slots[next % PacketThread::kSlots];
+             if (packet.mxcsr != mxcsr)
+                 _mm_setcsr(mxcsr = packet.mxcsr);
+             try
+@@ -90,15 +101,14 @@ namespace
+             {
+                 std::cerr << "[gs-thread] packet failed: " << error.what() << std::endl;
+             }
+-            bool idle = false;
++            if (packet.data.capacity() > PacketThread::kKeptBytes)
++                std::vector<uint8_t>().swap(packet.data);
++            self->done.store(++next);
++            if (self->waiters.load() != 0u && self->idle())
+             {
+-                std::lock_guard lock(self->mutex);
+-                if (self->freeBuffers.size() < 64u)
+-                    self->freeBuffers.push_back(std::move(packet.data));
+-                idle = self->pending.fetch_sub(1u, std::memory_order_acq_rel) == 1u;
+-            }
+-            if (idle)
++                { std::lock_guard lock(self->mutex); } // a waiter between its test and its sleep
+                 self->idleCv.notify_all();
++            }
+         }
+     }
+ 
+@@ -136,62 +146,26 @@ namespace ps2gspackets
+             gs.processGIFPacket(packet.data(), static_cast<uint32_t>(packet.size()));
+             return;
+         }
+-        bool wake = false;
+-        {
+-            std::lock_guard lock(self->mutex);
+-            PacketThread::Packet queued;
+-            queued.data.swap(packet);
+-            if (!self->freeBuffers.empty())
+-            {
+-                packet.swap(self->freeBuffers.back());
+-                self->freeBuffers.pop_back();
+-            }
+-            queued.mxcsr = _mm_getcsr();
+-            self->queue.push_back(std::move(queued));
+-            self->pending.fetch_add(1u, std::memory_order_release);
+-            wake = self->sleeping;
+-        }
++        const uint64_t index = self->posted.load(std::memory_order_relaxed);
++        while (index - self->done.load(std::memory_order_acquire) >= PacketThread::kSlots)
++            std::this_thread::yield(); // the GS is a whole ring behind
++        PacketThread::Packet &slot = self->slots[index % PacketThread::kSlots];
++        slot.data.swap(packet);
++        slot.mxcsr = _mm_getcsr();
++        self->posted.store(index + 1u);
+         packet.clear();
+-        if (wake)
++        if (self->sleeping.load())
++        {
++            { std::lock_guard lock(self->mutex); } // the thread between its test and its sleep
+             self->workCv.notify_one();
++        }
+     }
+ 
+     void post(GS &gs, const uint8_t *data, uint32_t sizeBytes)
+     {
+-        PacketThread *self = threadFor(gs);
+-        if (!self)
+-        {
+-            std::lock_guard lock(g_threadMutex);
+-            if (!g_thread)
+-            {
+-                g_thread = new PacketThread();
+-                g_thread->gs = &gs;
+-                g_thread->thread = std::thread(packetLoop, g_thread);
+-            }
+-            self = threadFor(gs);
+-            if (!self) // another GS owns the thread: process here
+-            {
+-                gs.processGIFPacket(data, sizeBytes);
+-                return;
+-            }
+-        }
+-        bool wake = false;
+-        {
+-            std::lock_guard lock(self->mutex);
+-            PacketThread::Packet packet;
+-            if (!self->freeBuffers.empty())
+-            {
+-                packet.data = std::move(self->freeBuffers.back());
+-                self->freeBuffers.pop_back();
+-            }
+-            packet.data.assign(data, data + sizeBytes);
+-            packet.mxcsr = _mm_getcsr();
+-            self->queue.push_back(std::move(packet));
+-            self->pending.fetch_add(1u, std::memory_order_release);
+-            wake = self->sleeping;
+-        }
+-        if (wake)
+-            self->workCv.notify_one();
++        thread_local std::vector<uint8_t> packet;
++        packet.assign(data, data + sizeBytes);
++        post(gs, packet);
+     }
+ 
+     void wait(const GS &gs)
+@@ -199,15 +173,17 @@ namespace ps2gspackets
+         if (t_onPacketThread)
+             return;
+         PacketThread *self = threadFor(gs);
+-        if (!self || self->pending.load(std::memory_order_acquire) == 0u)
++        if (!self || self->idle())
+             return;
+         // A frame's last packets usually finish within microseconds: spin briefly before sleeping.
+-        for (int spin = 0; spin < 2000 && self->pending.load(std::memory_order_acquire) != 0u; ++spin)
++        for (int spin = 0; spin < 2000 && !self->idle(); ++spin)
+             _mm_pause();
+-        if (self->pending.load(std::memory_order_acquire) == 0u)
++        if (self->idle())
+             return;
+         std::unique_lock lock(self->mutex);
+-        self->idleCv.wait(lock, [self] { return self->pending.load(std::memory_order_acquire) == 0u; });
++        ++self->waiters;
++        self->idleCv.wait(lock, [self] { return self->idle(); });
++        --self->waiters;
+     }
+ 
+     bool onPacketThread()
+@@ -223,7 +199,7 @@ namespace ps2gspackets
+             return;
+         {
+             std::lock_guard lock(self->mutex);
+-            self->stop = true; // the loop still processes what is queued
++            self->stop.store(true); // the loop still processes what is queued
+         }
+         self->workCv.notify_one();
+         if (self->thread.joinable())
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+index 4123a21..fbf949b 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+@@ -43,17 +43,17 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
+     if (!data || sizeBytes < 16 || !m_processFn)
+         return;
+ 
+-    GifArbiterPacket pkt;
++    // Filled in place: moving a packet whose buffer pointers were just written stalls on store forwarding.
++    GifArbiterPacket &pkt = m_queue.emplace_back();
+     pkt.pathId = pathId;
+     pkt.path2DirectHl = (pathId == GifPathId::Path2) && path2DirectHl;
+     pkt.path3Image = (pathId == GifPathId::Path3) && isImagePacket(data, sizeBytes);
+     if (!t_packetBuffers.empty())
+     {
+-        pkt.data = std::move(t_packetBuffers.back());
++        pkt.data.swap(t_packetBuffers.back());
+         t_packetBuffers.pop_back();
+     }
+     pkt.data.assign(data, data + sizeBytes);
+-    m_queue.push_back(std::move(pkt));
+ }
+ 
+ void GifArbiter::drain()
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+index d655e88..04fd106 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer.cpp
++++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
+@@ -81,7 +81,10 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
+                 const uint8_t *const start = data;
+                 data += whole;
+                 sizeBytes -= whole;
+-                if (channel) executeVIF1Data(start, whole);
++                const uint32_t op = (command >> 24u) & 0x7Fu;
++                if (channel && (op == 0u || ps2vif1::unpackDirect(command, start + 4u, whole - 4u, regs, m_vu1Data)))
++                    regs.code = command; // NOP and most UNPACKs, by far the most frequent; NUM ends at 0 below
++                else if (channel) executeVIF1Data(start, whole);
+                 else executeVIF0Data(start, whole);
+                 if (finished(command)) return;
+                 continue;
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index f6503c8..b40f371 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -74,6 +74,13 @@ extern std::atomic<uint64_t> g_ps2FunctionBindingGeneration;
+ // Same, for the system call handlers a title replaced (PS2Runtime::m_eeSyscallOverrides).
+ extern std::atomic<uint64_t> g_ps2SyscallOverrideGeneration;
+ 
++namespace ps2vif1
++{
++    // An UNPACK that writes every lane from its own source vector (no mask, CL >= WL, 8/16/32-bit elements), without
++    // touching CODE and NUM. False, with nothing done, for any other one or when source holds less than it needs.
++    bool unpackDirect(uint32_t command, const uint8_t *source, uint32_t sizeBytes, VIFRegisters &regs, uint8_t *vuData);
++}
++
+ // Default VIF1/VU1 thread (PS2N_VU1_THREAD=0 disables), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
+ // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,
+ // MSKPATH3) run there, through the GIF arbiter into the GS frontend (which locks its own state). EE-side
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 94fa31e..7a5650d 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -114,30 +114,28 @@ namespace
+         }
+     }
+ 
+-    template <uint32_t Vl, uint32_t Vn>
+-    UnpackVectors unpackFor(bool zeroExtend, uint32_t mode)
++    struct UnpackFormat
+     {
+-        return zeroExtend ? unpackForMode<Vl, Vn, true>(mode) : unpackForMode<Vl, Vn, false>(mode);
+-    }
++        UnpackVectors run[2][4]; // [zero extended][STMOD]
++        uint8_t bytesPerVector;
++        uint8_t loadBytes; // what one vector reads: V3 also its W, the next element
++    };
+ 
+-    UnpackVectors unpackFor(uint32_t vl, uint32_t vn, bool zeroExtend, uint32_t mode)
++    template <uint32_t Vl, uint32_t Vn>
++    constexpr UnpackFormat unpackFormat()
+     {
+-        switch (vl * 4u + vn)
+-        {
+-        case 0: return unpackFor<0u, 0u>(zeroExtend, mode);
+-        case 1: return unpackFor<0u, 1u>(zeroExtend, mode);
+-        case 2: return unpackFor<0u, 2u>(zeroExtend, mode);
+-        case 3: return unpackFor<0u, 3u>(zeroExtend, mode);
+-        case 4: return unpackFor<1u, 0u>(zeroExtend, mode);
+-        case 5: return unpackFor<1u, 1u>(zeroExtend, mode);
+-        case 6: return unpackFor<1u, 2u>(zeroExtend, mode);
+-        case 7: return unpackFor<1u, 3u>(zeroExtend, mode);
+-        case 8: return unpackFor<2u, 0u>(zeroExtend, mode);
+-        case 9: return unpackFor<2u, 1u>(zeroExtend, mode);
+-        case 10: return unpackFor<2u, 2u>(zeroExtend, mode);
+-        default: return unpackFor<2u, 3u>(zeroExtend, mode);
+-        }
++        constexpr uint8_t element = Vl == 0u ? 4u : Vl == 1u ? 2u : 1u;
++        return {{{unpackForMode<Vl, Vn, false>(0u), unpackForMode<Vl, Vn, false>(1u), unpackForMode<Vl, Vn, false>(2u), unpackForMode<Vl, Vn, false>(3u)},
++                 {unpackForMode<Vl, Vn, true>(0u), unpackForMode<Vl, Vn, true>(1u), unpackForMode<Vl, Vn, true>(2u), unpackForMode<Vl, Vn, true>(3u)}},
++                static_cast<uint8_t>(element * (Vn + 1u)), static_cast<uint8_t>(element * (Vn == 2u ? 4u : Vn + 1u))};
+     }
++
++    // By VIFcode bits 24-27 (VN, VL). VL=3 has no entry.
++    constexpr UnpackFormat kUnpackFormats[16] = {
++        unpackFormat<0u, 0u>(), unpackFormat<1u, 0u>(), unpackFormat<2u, 0u>(), {},
++        unpackFormat<0u, 1u>(), unpackFormat<1u, 1u>(), unpackFormat<2u, 1u>(), {},
++        unpackFormat<0u, 2u>(), unpackFormat<1u, 2u>(), unpackFormat<2u, 2u>(), {},
++        unpackFormat<0u, 3u>(), unpackFormat<1u, 3u>(), unpackFormat<2u, 3u>(), {}};
+ #endif
+ 
+     constexpr uint8_t kGifFmtImage = 2u;
+@@ -202,6 +200,39 @@ namespace
+     }
+ }
+ 
++bool ps2vif1::unpackDirect(uint32_t command, const uint8_t *source, uint32_t sizeBytes, VIFRegisters &regs, uint8_t *vuData)
++{
++#if defined(_M_X64) || defined(__SSE2__)
++    static_assert(PS2_VU1_DATA_SIZE >= 0x400u * 16u, "every masked VU1 address is a whole qword");
++    const uint32_t cl = std::max(1u, regs.cycle & 0xFFu), wl = std::max(1u, (regs.cycle >> 8u) & 0xFFu);
++    if ((command & 0x70000000u) != 0x60000000u || (command & 0x03000000u) == 0x03000000u || cl < wl || !vuData)
++        return false;
++    const UnpackFormat &format = kUnpackFormats[(command >> 24u) & 0xFu];
++    const uint32_t num = (command >> 16u) & 0xFFu, count = num ? num : 256u;
++    const uint32_t stride = format.bytesPerVector;
++    if (count * stride > sizeBytes)
++        return false;
++    uint32_t destination = command & 0x3FFu, cycle = 0u;
++    if (command & 0x8000u)
++        destination = (destination + regs.tops) & 0x3FFu;
++    const UnpackVectors run = format.run[(command >> 14u) & 1u][regs.mode & 3u];
++    // Only the last V3 vector can read past the end (its W): it runs from a copy, where a missing W is 0.
++    const uint32_t last = (count - 1u) * stride;
++    const bool split = last + format.loadBytes > sizeBytes;
++    run(source, stride, split ? count - 1u : count, vuData, regs.row, destination, cycle, wl, cl - wl);
++    if (split)
++    {
++        alignas(16) uint8_t vector[16] = {};
++        std::memcpy(vector, source + last, sizeBytes - last);
++        run(vector, stride, 1u, vuData, regs.row, destination, cycle, wl, cl - wl);
++    }
++    return true;
++#else
++    (void)command; (void)source; (void)sizeBytes; (void)regs; (void)vuData;
++    return false;
++#endif
++}
++
+ void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
+ {
+     if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
+@@ -570,7 +601,9 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+             if (sizeBytes - pos < mpgBytes)
+                 break;
+ 
+-            if (m_vu1Code)
++            // The same code sent again (titles do it every frame) leaves what was looked up from it valid.
++            if (m_vu1Code && (destAddr + mpgBytes > PS2_VU1_CODE_SIZE ||
++                              std::memcmp(m_vu1Code + destAddr, data + pos, mpgBytes) != 0))
+             {
+                 uploadMicroMemory(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, data + pos, mpgBytes);
+                 markVU1CodeModified();
+@@ -700,26 +733,9 @@ void PS2Memory::executeVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                             laneMasks[cycle][select] = _mm_cmpeq_epi32(selections, _mm_set1_epi32(select));
+                     }
+ #endif
+-                uint32_t fastWrites = 0u;
+-#if defined(_M_X64) || defined(__SSE2__)
+-                // The common case in one tight loop: no mask, every write reads a source vector (CL >= WL), 8/16/32-bit
+-                // elements. V3 reads its W from the next element like V4 (see below), so S, V2, V3 and V4 are one
+-                // load and one widening each. Vectors whose load would pass the end of the buffer (only the last V3
+-                // one) are left to the loop below, which continues from the state this one leaves.
+-                if (!maskEnable && cl >= wl && vl != 3u)
+-                {
+-                    const uint32_t elementBytes = vl == 0u ? 4u : vl == 1u ? 2u : 1u;
+-                    const uint32_t loadBytes = elementBytes * (vn == 0u ? 1u : vn == 1u ? 2u : 4u);
+-                    const size_t available = static_cast<size_t>(data + sizeBytes - srcBase);
+-                    const uint32_t fastCount = available < loadBytes ? 0u
+-                        : static_cast<uint32_t>(std::min<size_t>(writeVectorCount, (available - loadBytes) / bytesPerVector + 1u));
+-                    static_assert(PS2_VU1_DATA_SIZE >= 0x400u * 16u, "every masked VU1 address is a whole qword");
+-                    unpackFor(vl, vn, zeroExtend, vif1_regs.mode)(srcBase, bytesPerVector, fastCount, m_vu1Data,
+-                                                                  vif1_regs.row, nextDestVec, nextCyclePos, wl, cycleSkip);
+-                    fastWrites = fastCount;
+-                    srcIndex = fastCount;
+-                }
+-#endif
++                // The common case: no mask, every write reads a source vector (CL >= WL), 8/16/32-bit elements.
++                const uint32_t fastWrites =
++                    ps2vif1::unpackDirect(cmd, srcBase, sizeBytes - pos, vif1_regs, m_vu1Data) ? writeVectorCount : 0u;
+                 for (uint32_t writeIndex = fastWrites; writeIndex < writeVectorCount; ++writeIndex)
+                 {
+                     const uint32_t cyclePos = nextCyclePos;
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 43986f3..cbb34d6 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -61,6 +61,20 @@ VU1Interpreter::VU1Interpreter(Unit unit)
+     reset();
+ }
+ 
++namespace
++{
++    // An idle PATH1 transfer. The packet bytes stay: a transfer reads only those it copied itself, and clearing the
++    // 64 KiB at every MSCAL also pushed the program's data out of the host's first level cache.
++    template <typename Transfer>
++    void resetTransfer(Transfer &transfer)
++    {
++        transfer.sourceAddress = transfer.totalBytes = transfer.copiedBytes = 0u;
++        transfer.currentTagEnd = transfer.cycleCredit = 0u;
++        transfer.issueCycle = 0u;
++        transfer.active = transfer.currentTagEop = false;
++    }
++}
++
+ void VU1Interpreter::resetScheduler()
+ {
+     m_flagPipeline = {};
+@@ -70,8 +84,7 @@ void VU1Interpreter::resetScheduler()
+     m_vfWritePipeline = {};
+     m_viWritePipeline = {};
+     m_accWritePipeline = {};
+-    // XGKICK is reserved on VU0; its unused 64 KiB packet buffer is already empty.
+-    if (m_unit == Unit::VU1) m_xgkick = {};
++    resetTransfer(m_xgkick);
+     m_vfReady = {};
+     m_viReady = {};
+     m_accReady = {};
+@@ -583,7 +596,7 @@ void VU1Interpreter::startXgkick(uint32_t qwordAddress)
+         return;
+     }
+     const uint32_t sourceAddress = (qwordAddress * 16u) % m_activeVuDataSize;
+-    m_xgkick = {};
++    resetTransfer(m_xgkick);
+     m_xgkick.active = true;
+     m_xgkick.sourceAddress = sourceAddress;
+     m_xgkick.cycleCredit = 1u; // XGKICK's issue cycle counts toward PATH1.
+@@ -1183,14 +1196,29 @@ void VU1Interpreter::fastLeave(bool programEnded)
+ void VU1Interpreter::fastKick(uint32_t qwordAddress, uint64_t issueCycle)
+ {
+     const uint32_t size = m_activeVuDataSize;
+-    uint8_t *const packet = m_xgkick.packet.data();
+-    uint32_t source = (qwordAddress * 16u) % size;
++    const uint32_t start = (qwordAddress * 16u) % size;
++    // A packet is read where it is in data memory; only one that wraps around the end is put together first.
++    const uint8_t *packet = m_activeVuData + start;
++    bool copied = false;
++    uint32_t source = start;
+     uint32_t bytes = 0;
+     const auto copy = [&](uint32_t count) {
++        if (!copied)
++        {
++            if (count <= size - start - bytes)
++            {
++                bytes += count;
++                return;
++            }
++            std::memcpy(m_xgkick.packet.data(), packet, bytes);
++            packet = m_xgkick.packet.data();
++            source = (start + bytes) % size;
++            copied = true;
++        }
+         while (count != 0u)
+         {
+             const uint32_t chunk = std::min(count, size - source);
+-            std::memcpy(packet + bytes, m_activeVuData + source, chunk);
++            std::memcpy(m_xgkick.packet.data() + bytes, m_activeVuData + source, chunk);
+             bytes += chunk;
+             source = (source + chunk) % size;
+             count -= chunk;

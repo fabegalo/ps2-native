@@ -173,6 +173,21 @@ void vif_stream_test() {
     std::memcpy(&first, whole.getVU1Code() + 64u, 4u);
     require(first == 0x12345678u, "VIF1 MPG did not upload its instructions");
     for (uint32_t i = 0; i < size; ++i) split.processVIF1Data(bytes + i, 1u);
+    {
+        // The same microcode sent again keeps the generation, so programs found in it stay valid; other code moves it.
+        PS2Memory memory;
+        require(memory.initialize(), "Initialize failed");
+        uint32_t mpg[] = {0x4A020010u, 1u, 2u, 3u, 4u};
+        const auto send = [&] {
+            memory.processVIF1Data(reinterpret_cast<const uint8_t *>(mpg), sizeof mpg);
+            require(std::memcmp(memory.getVU1Code() + 0x80u, mpg + 1, 16u) == 0, "MPG did not write its code");
+            return memory.getVU1CodeGeneration();
+        };
+        const auto generation = send();
+        require(send() == generation, "MPG with the same code changed the generation");
+        mpg[4] = 5u;
+        require(send() != generation, "MPG with new code kept the generation");
+    }
     require(std::memcmp(whole.getVU1Data(), split.getVU1Data(), PS2_VU1_DATA_SIZE) == 0, "Fragmented VIF1 UNPACK differs");
     require(std::memcmp(whole.getVU1Code(), split.getVU1Code(), PS2_VU1_CODE_SIZE) == 0, "Fragmented VIF1 MPG differs");
     whole.processVIF0Data(bytes, size);

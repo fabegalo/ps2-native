@@ -4,6 +4,7 @@
 // the core can be shown to leave its results bit for bit unchanged.
 #include "vu_random_programs.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/ps2_memory.h"
 #include "runtime/ps2_vu_aot_kernels.h"
 #include "runtime/ps2_vu_ops.h"
 
@@ -201,6 +202,55 @@ bool macroDiffers(uint32_t index, GS &gs)
 }
 } // namespace
 
+// XGKICK sends the packet at its address, reading on from the start of data memory past the end, in both modes.
+int kicksDiffer(GS &gs)
+{
+    std::vector<uint8_t> code(PS2_VU1_CODE_SIZE), data(PS2_VU1_DATA_SIZE);
+    const uint32_t program[] = {0x80000EFCu, 0x000002FFu, 0x8000033Cu, 0x400002FFu, 0x8000033Cu, 0x000002FFu};
+    std::memcpy(code.data(), program, sizeof program); // XGKICK VI01; the end
+    PS2Memory memory;
+    std::vector<uint8_t> sent;
+    GifArbiter arbiter([&](const uint8_t *bytes, uint32_t size) { sent.insert(sent.end(), bytes, bytes + size); });
+    memory.setGifArbiter(&arbiter);
+    const uint32_t qwords = PS2_VU1_DATA_SIZE / 16u;
+    int failures = 0;
+    for (const bool fast : {false, true})
+    {
+        VU1Interpreter vu(VU1Interpreter::Unit::VU1);
+        vu.setAotEnabled(false);
+        vu.setFastMode(fast);
+        // Address and the NLOOP of each tag (one register, PACKED); a long packet comes before shorter ones.
+        const struct { uint32_t address; std::vector<uint32_t> loops; } kicks[] = {
+            {5, {300}}, {5, {3}}, {qwords - 4, {3}}, {qwords - 2, {3}}, {qwords - 1, {2}}, {qwords - 5, {1, 2, 4}},
+            {qwords - 4, {3, 5}}, {qwords - 3, {0, 1, 0, 2}}, {qwords + 7, {2, 2}}, {0, {qwords - 1}}};
+        for (const auto &kick : kicks)
+        {
+            for (uint32_t i = 0; i < data.size(); ++i)
+                data[i] = static_cast<uint8_t>(i * 31u + (i >> 8));
+            uint32_t at = kick.address;
+            for (size_t tag = 0; tag < kick.loops.size(); ++tag)
+            {
+                const uint64_t words[2] = {kick.loops[tag] | (tag + 1 == kick.loops.size() ? 1ull << 15 : 0) | 1ull << 60, 0xE};
+                std::memcpy(data.data() + at % qwords * 16u, words, 16);
+                at += 1u + kick.loops[tag];
+            }
+            std::vector<uint8_t> expected;
+            for (uint32_t qword = kick.address; qword < at; ++qword)
+                expected.insert(expected.end(), data.begin() + qword % qwords * 16u, data.begin() + qword % qwords * 16u + 16);
+            sent.clear();
+            vu.state().vi[1] = static_cast<int16_t>(kick.address);
+            vu.execute(code.data(), PS2_VU1_CODE_SIZE, data.data(), PS2_VU1_DATA_SIZE, gs, &memory, 0, 0, 0, 65536);
+            if (sent != expected)
+            {
+                std::printf("XGKICK at %u (%s): %zu bytes sent, %zu expected\n", kick.address,
+                            fast ? "fast" : "reference", sent.size(), expected.size());
+                ++failures;
+            }
+        }
+    }
+    return failures;
+}
+
 int main(int argc, char **argv)
 {
     using namespace vu_random;
@@ -229,6 +279,7 @@ int main(int argc, char **argv)
     for (uint32_t index = 0; index < 20000 && failures < 10; ++index)
         failures += macroDiffers(index, gs);
     failures += kernelsDiffer();
+    failures += kicksDiffer(gs);
     if (mode == "--write-digest")
         std::ofstream(argv[2], std::ios::binary).write(reinterpret_cast<const char *>(digests.data()),
                                                        static_cast<std::streamsize>(digests.size() * 8));

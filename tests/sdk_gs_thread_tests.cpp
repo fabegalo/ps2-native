@@ -3,6 +3,7 @@
 #include "gs_async_backend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/gs/gs_packet_thread.h"
 #include "runtime/ps2_memory.h"
 #include <atomic>
 #include <chrono>
@@ -122,9 +123,62 @@ std::vector<uint8_t> seeded() {
     for (auto& byte : vram) { seed = seed * 1664525u + 1013904223u; byte = seed >> 24; }
     return vram;
 }
+
+// Uploads that overlap the ones before them, so a lost or reordered packet shows in VRAM: 4 pixels each, and
+// now and then a large one. The register writes in front keep the decoding slower than the posting.
+std::vector<uint8_t> uploadPacket(uint32_t index) {
+    const bool large = index % 1500 == 0;
+    const uint64_t width = large ? 512 : 4, height = large ? 248 : 1;
+    const uint64_t x = large ? 0 : index % 61, y = large ? 0 : (index / 7) % 64;
+    const uint64_t qwords = width * height / 4;
+    std::vector<uint64_t> words{256 | 1ull << 60, 0xE};
+    for (uint32_t i = 0; i < 256; ++i) words.insert(words.end(), {i, 0x3D}); // FOGCOL
+    words.insert(words.end(), {4 | 1ull << 60, 0xE,
+        (large ? 0x2000ull << 32 | 8ull << 48 : 0x3000ull << 32 | 2ull << 48), 0x50, x << 32 | y << 48, 0x51, width | height << 32, 0x52, 0, 0x53,
+        qwords | 1ull << 15 | 2ull << 58, 0});
+    for (uint64_t i = 0; i < qwords * 2; ++i) words.push_back((index + 1) * 0x9E3779B97F4A7C15ull + i);
+    std::vector<uint8_t> packet(words.size() * 8);
+    std::memcpy(packet.data(), words.data(), packet.size());
+    return packet;
+}
+
+// Packets posted to the packet thread, faster than it decodes them and after pauses, leave what decoding them in
+// place leaves.
+void packetThread() {
+    constexpr uint32_t packets = 6000;
+    std::vector<std::vector<uint8_t>> uploads; // made first: posting must outrun the decoding and fill the queue
+    for (uint32_t i = 0; i < packets; ++i) uploads.push_back(uploadPacket(i));
+    const auto pixels = [&](bool threaded) {
+        GS gs;
+        GSRegisters registers{};
+        std::vector<uint8_t> vram(4 * 1024 * 1024);
+        gs.init(vram.data(), static_cast<uint32_t>(vram.size()), &registers);
+        for (uint32_t i = 0; i < packets; ++i) {
+            auto packet = uploads[i];
+            if (!threaded) {
+                gs.processGIFPacket(packet.data(), static_cast<uint32_t>(packet.size()));
+                continue;
+            }
+            if (i % 2) ps2gspackets::post(gs, packet);
+            else ps2gspackets::post(gs, packet.data(), static_cast<uint32_t>(packet.size()));
+            if (i % 4000 == 3999) ps2gspackets::wait(gs);
+            if (i % 2000 == 1999) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (threaded) ps2gspackets::wait(gs);
+        std::vector<uint32_t> out;
+        for (uint32_t y = 0; y < 96; ++y)
+            for (uint32_t x = 0; x < 128; ++x) out.push_back(gs.ReadVram(0, 0x3000, 2, x, y));
+        if (threaded) ps2gspackets::shutdown(gs);
+        return out;
+    };
+    const auto expected = pixels(false);
+    check(expected != std::vector<uint32_t>(expected.size()), "The uploads did not reach VRAM");
+    check(pixels(true) == expected, "GS packet thread lost or reordered packets");
+}
 }
 
 int main() try {
+    packetThread();
     // A later draw must not reach the backend during scanout, after its display registers were latched. The
     // thread that sends it goes on: only the GS command queue waits.
     {
