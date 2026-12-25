@@ -1,7 +1,7 @@
 // Static VU microcode discovery (tools/ps2n_vu_discover.h): uploads stored back to back over the same micro memory
 // become separate images, routines without an E bit are code only with dense NOPs, and a word no VIF code uses
 // ends an upload run (generate_vu_programs puts one between the files it scans together). Return points of
-// BAL/JALR and constant register-jump targets are entries. A routine library outside MPG packets is found by its
+// BAL/JALR and constant register-jump targets, direct or through a stored table, are entries. A routine library outside MPG packets is found by its
 // NOP words and gives each routine whole and its body without the JR that ends it; EE COP2 macros are not code.
 #include "ps2n_vu_discover.h"
 
@@ -119,6 +119,27 @@ int main() {
             for (const auto& [offset, state] : found_program.entries)
                 target = target || (found_program.lo + offset == 0x20 && state.empty());
         expect(target, "a constant register-jump target is an entry");
+    }
+    {
+        // A program stores its entry points in data and loads the one it jumps to: each stored constant is an
+        // entry. Without the jump through a loaded VI the constants are plain data.
+        for (const bool jump : {true, false}) {
+            auto code = program(32, 7);
+            code[2].first = 0x10020010u;  // IADDIU vi2, vi0, 0x10: 0x80
+            code[3].first = 0x10030014u;  // IADDIU vi3, vi0, 0x14: 0xA0
+            code[4].first = 0x0B025000u;  // ISW.x vi2, 0(vi10)
+            code[5].first = 0x0B035001u;  // ISW.x vi3, 1(vi10)
+            code[8].first = 0x09073800u;  // ILW.x vi7, 0(vi7)
+            if (jump) code[11].first = 0x48003800u; // JR vi7
+            std::vector<uint8_t> bytes;
+            upload(bytes, 0, code);
+            const auto found = ps2n_vu::discover(bytes);
+            int targets = 0;
+            for (const auto& found_program : found.programs)
+                for (const auto& [offset, state] : found_program.entries)
+                    targets += (found_program.lo + offset == 0x80 || found_program.lo + offset == 0xA0) && state.empty();
+            expect(targets == (jump ? 2 : 0), "stored jump targets are entries only for a jump through a loaded VI");
+        }
     }
     {
         // A library of two routines between EE words, no MPG packet: each routine whole, and its body alone.

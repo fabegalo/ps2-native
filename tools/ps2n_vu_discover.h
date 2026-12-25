@@ -8,7 +8,7 @@
 // uploaded segment, after the delay slot of an E bit, of an unconditional B or JR (code nothing falls into) and of
 // BAL or JALR (where the callee returns, in any state), after an XGKICK (where the core resumes compiled code after
 // running it while PATH1 is busy), and where JR or JALR jumps through a VI just set from a
-// constant. Programs of one image whose regions overlap become one program with several entries.
+// constant, or loaded from a table the program stores such constants in. Programs of one image whose regions overlap become one program with several entries.
 // Microcode also sits in the executable outside MPG packets: a routine library the game uploads or copies into the
 // programs it assembles itself (stub calls to resident routines with routine bodies inlined between them), each
 // routine aligned after zero pairs. It is
@@ -139,6 +139,34 @@ inline uint32_t past_padding(const Image& image, uint32_t pc) {
 // A routine ends at a JR (not in an I-bit pair) or an E bit; its delay slot follows.
 inline bool ends_routine(uint32_t lower, uint32_t upper) {
     return ((upper >> 30) & 1u) || (!((upper >> 31) & 1u) && ps2x::vu::lowerOpHi(lower) == 0x24u);
+}
+
+// Entry points a program stores in its own data and jumps to later (one per bone count in a skinning loop):
+// constants set with IADDIU and stored with ISW a few pairs on, where some JR or JALR takes its VI from an ILW.
+inline std::vector<uint32_t> stored_jump_targets(const Image& image) {
+    constexpr uint32_t kWindow = 8 * 8; // bytes
+    const auto lower_at = [&](uint32_t pc) { // zero for a pair that is absent or holds an immediate
+        const bool code = pc + 8 <= image.hi && image.present[pc / 8] && !((word_at(image.code, pc + 4) >> 31) & 1u);
+        return code ? word_at(image.code, pc) : 0u;
+    };
+    std::vector<uint32_t> targets;
+    bool jumps = false;
+    for (uint32_t pc = image.lo; pc + 8 <= image.hi; pc += 8) {
+        const uint32_t lower = lower_at(pc), op = ps2x::vu::lowerOpHi(lower), reg = (lower >> 16) & 0x1Fu;
+        const bool load = op == 0x04u, constant = op == 0x08u && !((lower >> 11) & 0x1Fu);
+        if (!load && !constant) continue;
+        for (uint32_t at = pc + 8; at <= pc + kWindow; at += 8) {
+            const uint32_t next = lower_at(at), nextOp = ps2x::vu::lowerOpHi(next);
+            if (load && ps2x::vu::isRegisterJump(next) && ((next >> 11) & 0x1Fu) == reg) jumps = true;
+            if (constant && nextOp == 0x05u && ((next >> 16) & 0x1Fu) == reg) {
+                targets.push_back(((((lower >> 21) & 0xFu) << 11) | (lower & 0x7FFu)) * 8u);
+                break;
+            }
+            if ((nextOp == 0x04u || nextOp == 0x08u || nextOp == 0x09u) && ((next >> 16) & 0x1Fu) == reg) break;
+        }
+    }
+    if (!jumps) targets.clear();
+    return targets;
 }
 
 }  // namespace detail
@@ -278,6 +306,7 @@ inline Discovery discover(const std::vector<uint8_t>& elf) {
         if (!image.raw) {
             for (const uint32_t pc : vu0 ? vcallms : mscal) starts.insert(pc);
             for (const uint32_t pc : constantTargets) starts.insert(pc);
+            for (const uint32_t pc : detail::stored_jump_targets(image)) starts.insert(pc);
         }
         // Each start's region, where every pair of it was uploaded by this image and none is reserved.
         std::vector<std::pair<Region, uint32_t>> regions;
