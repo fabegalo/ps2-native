@@ -280,6 +280,57 @@ static void invocation_stack_reuse_test() {
             "Completed invocation stacks were retained per thread instead of reused");
 }
 
+// Two threads of equal priority that only hand the processor to each other: the EE clock has to move by at least
+// what the original kernel spends on each call and switch, or waits on time spin without bound.
+static struct { uint32_t calls = 0, count = 0; } handoff;
+
+static void handoff_thread(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    if (handoff.calls == 0) handoff.count = scheduler.readCop0Count();
+    if (handoff.calls++ == 100) {
+        require(scheduler.readCop0Count() - handoff.count >= 100 * (244 + 90), "Thread switches cost no EE time");
+        runtime->requestStop();
+        return;
+    }
+    SET_GPR_U32(context, 4, 1u);
+    ps2_syscalls::dispatchNumericSyscall(0x2B, ram, context, runtime); // RotateThreadReadyQueue
+}
+
+static void kernel_call_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize(), "Kernel call fixture RAM initialization");
+    auto* ram = runtime->memory().getRDRAM();
+    auto& scheduler = runtime->eeScheduler();
+    scheduler.setFunctionOverride(0x1200, handoff_thread);
+    runtime->cpu().pc = 0;
+    scheduler.reset(ram, runtime->cpu());
+    for (uint32_t n = 0; n < 2; ++n) {
+        EeThreadCreateParams params;
+        params.entry = 0x1200; params.priority = 1; params.stack = 0x180000 + n * 0x1000; params.stackSize = 0x1000;
+        require(scheduler.startThread(scheduler.createThread(params), 0, runtime->cpu(), false) == 0,
+                "Kernel call fixture thread creation");
+    }
+    handoff = {};
+    scheduler.run();
+    require(handoff.calls == 101, "Equal priority threads did not hand over");
+
+    // Lookups are cached per thread: every change has to be seen at once, for one runtime and for the next.
+    uint32_t handler = 0;
+    require(!runtime->findEeSyscallOverride(0x83, handler), "System call replaced before any request");
+    runtime->setEeSyscallOverride(ram, 0x83, 0x1234);
+    require(runtime->findEeSyscallOverride(0x83, handler) && handler == 0x1234, "Replaced system call not seen");
+    require(!runtime->findEeSyscallOverride(0x183, handler), "Another number answered from the same cache line");
+    runtime->setEeSyscallOverride(ram, 0x83, 0x5678);
+    require(runtime->findEeSyscallOverride(0x83, handler) && handler == 0x5678, "Second replacement not seen");
+    runtime->setEeSyscallOverride(ram, 0x83, 0);
+    require(!runtime->findEeSyscallOverride(0x83, handler), "Removed replacement still answers");
+    runtime->setEeSyscallOverride(ram, 0x83, 0x1234);
+    runtime->findEeSyscallOverride(0x83, handler);
+    runtime.reset();
+    runtime = std::make_unique<PS2Runtime>();
+    require(!runtime->findEeSyscallOverride(0x83, handler), "A new runtime kept the previous one's replacement");
+}
+
 int main() {
     try {
         invocation_stack_reuse_test();
@@ -458,6 +509,7 @@ int main() {
         require(second->memory().initialize(), "Second fixture RAM initialization");
         second->eeScheduler().writeExecutableArguments(second->memory().getRDRAM(), 0x4000, "default");
         require(word(second->memory().getRDRAM() + 0x4000) == 1, "Executable argv leaked to another console");
+        kernel_call_test();
         exec_test(1);
         exec_test(2);
         exec_test(1, 1);

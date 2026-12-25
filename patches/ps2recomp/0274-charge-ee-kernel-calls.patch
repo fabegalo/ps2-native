@@ -1,0 +1,275 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 749c98b..0f6f71f 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -55,6 +55,9 @@ namespace
+     constexpr int KE_EVF_COND = -421;
+     constexpr int KE_WAIT_DELETE = -425;
+ 
++    // Picking the next thread, on top of the call that gave up the processor (counted like kernelCallCycles).
++    constexpr uint32_t kThreadSwitchCycles = 90u;
++
+     constexpr uint32_t WEF_OR = 0x01u;
+     constexpr uint32_t WEF_CLEAR = 0x10u;
+     constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
+@@ -413,7 +416,7 @@ void EeScheduler::resetKernelObjects(uint8_t *rdram, const R5900Context &mainCon
+         scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+                       std::chrono::steady_clock::now() + kVBlankPeriod,
+                       EeEvent{EeEventType::VBlankStart, 0, 0});
+-    publishSnapshot();
++    buildSnapshot();
+ }
+ 
+ bool EeScheduler::transferExecutable(const GuestExecutableRequest& request)
+@@ -505,7 +508,7 @@ void EeScheduler::run()
+     {
+         if (m_sessionService) {
+             try { m_sessionService(m_sessionOwner, m_runtime); }
+-            catch (...) { m_running.store(false, std::memory_order_release); publishSnapshot(); throw; }
++            catch (...) { m_running.store(false, std::memory_order_release); buildSnapshot(); throw; }
+         }
+         // Savestates are taken and restored only here: no guest frame is on the host stack.
+         if (ps2ServiceStateRequests(m_runtime))
+@@ -697,18 +700,18 @@ void EeScheduler::run()
+             catch (...)
+             {
+                 m_running.store(false, std::memory_order_release);
+-                publishSnapshot();
++                buildSnapshot();
+                 throw;
+             }
+             m_running.store(false, std::memory_order_release);
+-            publishSnapshot();
++            buildSnapshot();
+             throw;
+         }
+         catch (...)
+         {
+             m_guestExecuting.store(false, std::memory_order_release);
+             m_running.store(false, std::memory_order_release);
+-            publishSnapshot();
++            buildSnapshot();
+             throw;
+         }
+ 
+@@ -727,7 +730,7 @@ void EeScheduler::run()
+     m_guestExecuting.store(false, std::memory_order_release);
+     m_running.store(false, std::memory_order_release);
+     copyMainContextToRuntime();
+-    publishSnapshot();
++    buildSnapshot();
+ }
+ 
+ void EeScheduler::requestStop()
+@@ -1250,6 +1253,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
+     }
+     m_rescheduleRequested = false;
+     m_timeSliceExpired = false;
++    advanceGuestCycles(kThreadSwitchCycles);
+     publishSnapshot();
+     throw EeDispatcherTransfer{};
+ }
+@@ -1961,11 +1965,10 @@ EeKernelSnapshot EeScheduler::snapshot() const
+ 
+ void EeScheduler::publishSnapshot()
+ {
+-    // Kernel calls in tight guest loops (semaphore polling) made rebuilding on every change dominate the EE.
+-    constexpr auto kSnapshotInterval = std::chrono::milliseconds(1);
++    // Only marks the copy stale: kernel calls in tight guest loops (semaphore polling) made even reading the
++    // host clock here show up in profiles. The event test, at least once per field, rebuilds it; so does an
++    // idle EE before it waits and snapshot() on the executor.
+     m_snapshotDirty = true;
+-    if (std::chrono::steady_clock::now() - m_lastSnapshotBuild >= kSnapshotInterval)
+-        buildSnapshot();
+ }
+ 
+ void EeScheduler::flushSnapshot()
+@@ -2183,6 +2186,7 @@ void EeScheduler::blockCurrent(EeWaitState wait)
+     self->wait = std::move(wait);
+     self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
+     m_currentThreadId = 0;
++    advanceGuestCycles(kThreadSwitchCycles);
+     publishSnapshot();
+     throw EeDispatcherTransfer{};
+ }
+@@ -2252,8 +2256,9 @@ void EeScheduler::processPendingEvents()
+         }
+     }
+     processDueDeadlines();
+-    if (m_snapshotDirty)
+-        publishSnapshot();
++    constexpr auto kSnapshotInterval = std::chrono::milliseconds(1);
++    if (m_snapshotDirty && std::chrono::steady_clock::now() - m_lastSnapshotBuild >= kSnapshotInterval)
++        buildSnapshot();
+     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
+     m_pendingEeTimerInterrupts = 0u;
+     if ((timerInterrupts & kEeCheckpointDmacCompleted) != 0u)
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
+index 314f83f..363f9db 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp
+@@ -7,8 +7,43 @@
+ 
+ namespace ps2_syscalls
+ {
++    namespace
++    {
++        // EE cycles the original kernel needs for a call, at one per instruction on its shortest path and with no
++        // cache misses, so never more than the console. Counted by running the handlers of the SCPH-70012 kernel:
++        // the exception entry and exit take 54, and the thread and semaphore calls that save and restore the whole
++        // context (registers, HI/LO, FPU) at least 244; EeScheduler adds the thread switch. With free calls, threads
++        // that hand over to each other until a deadline did it tens of thousands of times per field.
++        constexpr uint32_t kernelCallCycles(uint32_t syscallNumber)
++        {
++            switch (syscallNumber)
++            {
++            case 0x21: // DeleteThread
++            case 0x22: // StartThread
++            case 0x23: // ExitThread
++            case 0x24: // ExitDeleteThread
++            case 0x25: // TerminateThread
++            case 0x29: // ChangeThreadPriority
++            case 0x2B: // RotateThreadReadyQueue
++            case 0x2D: // ReleaseWaitThread
++            case 0x32: // SleepThread
++            case 0x33: // WakeupThread
++            case 0x39: // ResumeThread
++            case 0x41: // DeleteSema
++            case 0x42: // SignalSema
++            case 0x44: // WaitSema
++                return 244u;
++            default:
++                return 54u;
++            }
++        }
++    }
++
+     bool dispatchNumericSyscall(uint32_t syscallNumber, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
++        if (runtime)
++            runtime->eeScheduler().accountCycles(kernelCallCycles(syscallNumber));
++
+         if (dispatchSyscallOverride(syscallNumber, rdram, ctx, runtime))
+         {
+             return true;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e8d638c..908c6a6 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -616,6 +616,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+ 
+ PS2Runtime::PS2Runtime()
+ {
++    g_ps2SyscallOverrideGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     m_iopHost = std::make_unique<PS2IopHostAdapter>(*this);
+     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
+     m_memory.transferState()->iop = m_iopSubsystem.get();
+@@ -1301,6 +1302,21 @@ namespace
+     const PS2Runtime::RecompiledFunction kNoOverride =
+         reinterpret_cast<PS2Runtime::RecompiledFunction>(static_cast<uintptr_t>(1u));
+ 
++    // Every guest system call asks whether the title replaced its handler (a lock and a hash lookup).
++    // Same scheme as above: repeats are answered per thread, and any change bumps the generation.
++    struct SyscallOverrideCache
++    {
++        struct Entry
++        {
++            uint64_t number = ~0ull; // never a syscall number
++            uint32_t handler = 0u;   // 0: not replaced
++        };
++        const PS2Runtime *owner = nullptr;
++        uint64_t generation = 0u;
++        std::array<Entry, 256> entries{};
++    };
++    thread_local SyscallOverrideCache t_syscallOverrideCache;
++
+     std::optional<PS2Runtime::RecompiledFunction> cachedFunctionOverride(const EeScheduler &scheduler,
+                                                                          uint32_t address)
+     {
+@@ -1325,6 +1341,7 @@ namespace
+ }
+ 
+ std::atomic<uint64_t> g_ps2FunctionBindingGeneration{1u};
++std::atomic<uint64_t> g_ps2SyscallOverrideGeneration{1u};
+ 
+ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
+ {
+@@ -2674,13 +2691,24 @@ void PS2Runtime::removeEeExitHandlers(int threadId)
+ 
+ bool PS2Runtime::findEeSyscallOverride(uint32_t syscallNumber, uint32_t &handler) const
+ {
+-    std::lock_guard lock(m_eeKernelStateMutex);
+-    const auto it = m_eeSyscallOverrides.find(syscallNumber);
+-    if (it == m_eeSyscallOverrides.end())
++    SyscallOverrideCache &cache = t_syscallOverrideCache;
++    const uint64_t generation = g_ps2SyscallOverrideGeneration.load(std::memory_order_acquire);
++    if (cache.owner != this || cache.generation != generation) [[unlikely]]
+     {
+-        return false;
++        cache.entries.fill({});
++        cache.owner = this;
++        cache.generation = generation;
++    }
++    SyscallOverrideCache::Entry &entry = cache.entries[syscallNumber & 255u];
++    if (entry.number != syscallNumber) [[unlikely]]
++    {
++        std::lock_guard lock(m_eeKernelStateMutex);
++        const auto it = m_eeSyscallOverrides.find(syscallNumber);
++        entry = {syscallNumber, it == m_eeSyscallOverrides.end() ? 0u : it->second};
+     }
+-    handler = it->second;
++    if (entry.handler == 0u)
++        return false;
++    handler = entry.handler;
+     return true;
+ }
+ 
+@@ -2700,6 +2728,7 @@ void PS2Runtime::setEeSyscallOverride(uint8_t *rdram, uint32_t syscallNumber, ui
+     {
+         m_eeSyscallOverrides[syscallNumber] = handler;
+     }
++    g_ps2SyscallOverrideGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     if (!rdram || address < 0 || address + 4 > kMirrorLimit)
+     {
+         return;
+@@ -2775,6 +2804,7 @@ void PS2Runtime::resetConsole()
+         std::lock_guard lock(m_eeKernelStateMutex);
+         m_eeExitHandlers.clear();
+         m_eeSyscallOverrides.clear();
++        g_ps2SyscallOverrideGeneration.fetch_add(1u, std::memory_order_acq_rel);
+         m_eeSyscallMirrorAddresses.clear();
+     }
+     {
+@@ -2811,6 +2841,7 @@ void PS2Runtime::prepareExecutableTransfer()
+         std::lock_guard lock(m_eeKernelStateMutex);
+         m_eeExitHandlers.clear();
+         std::erase_if(m_eeSyscallOverrides, [](const auto& entry) { return (entry.second & 0x1fffffffu) >= 0x100000u; });
++        g_ps2SyscallOverrideGeneration.fetch_add(1u, std::memory_order_acq_rel);
+     }
+     initializeCpuContext(m_cpuContext);
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_savestate.cpp b/ps2xRuntime/src/lib/ps2_savestate.cpp
+index cb41748..694d07b 100644
+--- a/ps2xRuntime/src/lib/ps2_savestate.cpp
++++ b/ps2xRuntime/src/lib/ps2_savestate.cpp
+@@ -561,6 +561,7 @@ void Ps2StateAccess::loadRuntime(PS2Runtime &runtime, Reader &in)
+             const auto number = in.pod<uint32_t>();
+             runtime.m_eeSyscallOverrides[number] = in.pod<uint32_t>();
+         }
++        g_ps2SyscallOverrideGeneration.fetch_add(1u, std::memory_order_acq_rel);
+         std::vector<uint32_t> mirrors;
+         in.podVector(mirrors);
+         runtime.m_eeSyscallMirrorAddresses = {mirrors.begin(), mirrors.end()};
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index d3c7ff1..f6503c8 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -71,6 +71,8 @@ inline constexpr uint32_t kEeCheckpointDmacCompleted = 1u << 31u;
+ 
+ // Bumped whenever EE function overrides or active AOT modules change (cached call lookups).
+ extern std::atomic<uint64_t> g_ps2FunctionBindingGeneration;
++// Same, for the system call handlers a title replaced (PS2Runtime::m_eeSyscallOverrides).
++extern std::atomic<uint64_t> g_ps2SyscallOverrideGeneration;
+ 
+ // Default VIF1/VU1 thread (PS2N_VU1_THREAD=0 disables), after PCSX2's MTVU. Each VIF1 and GIF (PATH3) DMA
+ // transfer is queued on it in kick order and the EE keeps running: VIF1 unpacks, VU1 microprograms and their GIF output (XGKICK, DIRECT,

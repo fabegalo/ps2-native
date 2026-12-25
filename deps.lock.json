@@ -3953,6 +3953,25 @@
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "0929bb64977deb02cbb00a10071ccbd0005ba35599473507c94933ae788d44b4"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0274-charge-ee-kernel-calls.patch",
+        "sha256": "57f2983e664c763409dbdfa04713fcefc1cfec41580274b1a3755bd3084fd8c1",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "67be9b829c939d3e3f2f0c2577098259e3a3dc09e9bc3c01a9c24828397659cd",
+          "ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp": "6e97990006fe8a2adaca99f93430f1a3538292d9173d72187335856b60f1f464",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "49cf7bbb78d7ed045c551891f54a407d25d08c12ca277cc5d93706d744bcb2d1",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "fd3cffd1d0de573ff3dca7d1d30b9e8d770ac12c20f092e08846bbabbe36e61c",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "86da7dda07f0eaa4e2770dd5c76159dc9b1ff860347b700eafe84d9f5f64f6ad"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "59f0b11a030a473681e884e4260a0ae9d94ef976990ad4f3194a0da5c1d510a2",
+          "ps2xRuntime/src/lib/Kernel/Syscalls/Dispatcher.cpp": "f2be3790ca86522a0f9818072c9a2c38f804db1634372bcf4769e68246e47cb9",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "d097acacfe2a5c0d0880f8ce9caaee076bae561290d06e829478448b485fc200",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "223dff1439b803dea032d0ac2d8beb6a58263a10fd5c6f3ec2d4ed10fbd3930e",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "c70da3fd934f61f2812c821ef3b499939eb488708b3dd28f77fea6fbb769dfc5"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
