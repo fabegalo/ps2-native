@@ -1,0 +1,308 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index f301295..ef36d3b 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -374,6 +374,7 @@ namespace
+         struct Job
+         {
+             bool gif = false; // PATH3 GIF DMA instead of VIF1
++            bool resume = false; // the VIF1 stream an interrupt held back (TransferState::vifBlocked)
+             std::vector<uint8_t> data;
+         };
+         std::deque<Job> jobs;
+@@ -384,12 +385,13 @@ namespace
+         // EE thread only: DMA channels whose completion waits for the worker.
+         bool gifPending = false;
+         bool vif1Pending = false;
++        bool vif1Resumed = false; // FBRST.STC handed the interrupted VIF1 stream back
+         bool mfifoPending = false; // MFIFO drain bytes queued, or its END waiting (TransferState::mfifoCompletion)
+         // VIF1 bytes were handed over since the worker was last idle: the VIF1 registers are its own until then.
+         // VIF1_STAT as it stood before that answers status reads meanwhile.
+         bool vif1Queued = false;
+         uint32_t vif1Stat = 0u;
+-        bool completionPending() const { return gifPending || vif1Pending || mfifoPending; }
++        bool completionPending() const { return gifPending || vif1Pending || vif1Resumed || mfifoPending; }
+         // EE-thread work queued by the worker while busy; run by the EE thread once it is idle.
+         std::vector<std::function<void()>> eeCalls;
+     };
+@@ -414,9 +416,17 @@ namespace
+     {
+         t_vif1Worker = worker;
+         unsigned mxcsr = _mm_getcsr();
++        bool stalled = false; // the last transfer stopped at a VIF1 interrupt: its handler is about to restart it
+         for (;;)
+         {
+             Vif1Worker::Job job;
++            if (stalled)
++            {
++                // Lists with an interrupt per batch come back here many times a frame; sleeping costs more.
++                const auto spinUntil = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
++                while (!worker->busy.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < spinUntil)
++                    _mm_pause();
++            }
+             {
+                 std::unique_lock lock(worker->mutex);
+                 worker->workCv.wait(lock, [worker] { return worker->stop || !worker->jobs.empty(); });
+@@ -432,6 +442,8 @@ namespace
+                 if (job.gif)
+                     worker->owner->submitGifPacket(GifPathId::Path3, job.data.data(),
+                                                    static_cast<uint32_t>(job.data.size()), false);
++                else if (job.resume)
++                    ps2ResumeVif(*worker->owner, 1u);
+                 else
+                     worker->owner->processVIF1Data(job.data.data(), static_cast<uint32_t>(job.data.size()));
+                 if (worker->owner->m_gifArbiter)
+@@ -456,9 +468,10 @@ namespace
+             {
+                 std::lock_guard lock(worker->mutex);
+                 job.data.clear();
+-                if (worker->freeBuffers.size() < 8u)
++                if (!job.resume && worker->freeBuffers.size() < 8u)
+                     worker->freeBuffers.push_back(std::move(job.data));
+                 idle = worker->jobs.empty();
++                stalled = idle && (worker->owner->vif1_regs.stat & (1u << 9u)) != 0u;
+                 if (idle)
+                     worker->busy.store(false, std::memory_order_release);
+             }
+@@ -552,7 +565,7 @@ namespace
+                 }
+             }
+             if (!job.empty())
+-                worker->jobs.push_back(Vif1Worker::Job{gif, std::move(job)});
++                worker->jobs.push_back(Vif1Worker::Job{gif, false, std::move(job)});
+         }
+         worker->mxcsr = _mm_getcsr();
+         worker->busy.store(true, std::memory_order_relaxed);
+@@ -565,6 +578,40 @@ namespace
+         return true;
+     }
+ 
++    // EE thread: any worker transfers left are GIF ones, so the VIF1 registers are the EE's.
++    bool vif1RegistersFree(PS2Memory &memory)
++    {
++        ps2vif1worker::poll(memory);
++        const Vif1Worker *worker = vif1WorkerFor(memory);
++        return worker && !worker->vif1Queued;
++    }
++
++    // FBRST.STC on VIF1: the stream its interrupt held back continues on the worker, in kick order after the
++    // transfers the handler started. False when there is nothing to hand over or no worker.
++    bool resumeVif1(PS2Memory &memory)
++    {
++        auto &state = *memory.transferState();
++        if (!(memory.vif1_regs.stat & (1u << 9u)) || state.vifBlocked[1].empty())
++            return false;
++        Vif1Worker *worker = postingWorker(memory);
++        if (!worker)
++            return false;
++        memory.vif1_regs.stat &= ~0x3F00u;
++        worker->vif1Queued = false; // STAT as it is now, no longer stalled
++        claimVif1(*worker, memory);
++        worker->vif1Resumed = true;
++        if (std::exchange(state.vifDmaPending[1], false))
++            worker->vif1Pending = true;
++        {
++            std::lock_guard lock(worker->mutex);
++            worker->jobs.push_back(Vif1Worker::Job{false, true, {}});
++            worker->mxcsr = _mm_getcsr();
++            worker->busy.store(true, std::memory_order_relaxed);
++        }
++        worker->workCv.notify_one();
++        return true;
++    }
++
+     void completeDeferredDma(PS2Memory &memory, uint32_t channelBase, uint32_t cause)
+     {
+         if (cause == 1u && (memory.vif1_regs.stat & (1u << 9u)))
+@@ -596,15 +643,21 @@ namespace
+             return;
+         const bool gif = worker.gifPending, vif1 = worker.vif1Pending, mfifo = worker.mfifoPending;
+         worker.gifPending = worker.vif1Pending = worker.mfifoPending = worker.vif1Queued = false;
++        worker.vif1Resumed = false;
+         std::vector<std::function<void()>> calls;
+         calls.swap(worker.eeCalls);
+         for (auto &call : calls)
+             call();
++        if (!calls.empty() && g_lazyEeTimers.owner == &memory)
++            g_lazyEeTimers.dmacCompleted = true; // a VIF1 interrupt is due even when no guest store follows
+         if (gif)
+             completeDeferredDma(memory, 0x1000A000u, 2u);
+         if (vif1)
+             completeDeferredDma(memory, 0x10009000u, 1u);
+-        if (uint32_t &drain = memory.transferState()->mfifoCompletion; mfifo && drain)
++        if (uint32_t &drain = memory.transferState()->mfifoCompletion;
++            mfifo && drain == 0x10009000u && (memory.vif1_regs.stat & (1u << 9u)))
++            worker.mfifoPending = true; // the drain's last commands wait behind a VIF1 interrupt
++        else if (mfifo && drain)
+         {
+             memory.completeDmacChannel(drain, drain == 0x10009000u ? 1u : 2u);
+             drain = 0u;
+@@ -729,7 +782,7 @@ namespace ps2vif1worker
+         }
+         job.swap(bytes); // the caller keeps a cleared buffer with capacity
+         bytes.clear();
+-        worker->jobs.push_back(Vif1Worker::Job{gif, std::move(job)});
++        worker->jobs.push_back(Vif1Worker::Job{gif, false, std::move(job)});
+         worker->mxcsr = _mm_getcsr();
+         worker->busy.store(true, std::memory_order_relaxed);
+         lock.unlock();
+@@ -1856,7 +1909,10 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ {
+     if ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x1000B000u && address < 0x1000B100u))
+         wakeLazyCheckpoint(*this, true);
+-    if (g_vif1Worker &&
++    // A VIF1 interrupt handler starts a PATH3 upload, clears MARK and restarts VIF1. Neither write waits for
++    // the upload: the registers are the EE's until the stream it hands back runs.
++    const bool vif1Free = ((address == 0x10003C10u && value == 8u) || address == 0x10003C30u) && vif1RegistersFree(*this);
++    if (g_vif1Worker && !vif1Free &&
+         ((address >= 0x10003000u && address < 0x10003100u) || (address >= 0x10003C00u && address < 0x10003E00u) ||
+          (address == 0x10009000u && (value & 0x101u) == 0x100u) ||
+          ((address == 0x10009000u || address == 0x1000A000u || address == 0x1000D000u ||
+@@ -2000,17 +2056,19 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 }
+                 transferState()->vif[channel].clear();
+                 transferState()->vifBlocked[channel].clear();
++                transferState()->vifBlockedAt[channel] = 0u;
+                 transferState()->vifInterrupts &= ~(1u << channel);
+                 transferState()->vifDmaPending[channel] = false;
+                 if (channel) m_path3Masked = false;
+                 if (channel && wasPath3Masked)
+                     flushMaskedPath3Packets();
+             }
++            if (value == 0x8u && channel && resumeVif1(*this))
++                break;
+             if (value & 0x8u) // STC
+             {
+                 regs.stat &= ~((1u << 8) | (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13));
+-                auto blocked = std::move(transferState()->vifBlocked[channel]);
+-                processVifStream(channel, blocked.data(), static_cast<uint32_t>(blocked.size()));
++                ps2ResumeVif(*this, channel);
+                 if (transferState()->vifDmaPending[channel] && !(regs.stat & (1u << 9u)))
+                 {
+                     transferState()->vifDmaPending[channel] = false;
+@@ -3648,7 +3706,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
+             if (!ps2vif1worker::poll(*this) && worker->vif1Queued)
+                 return (worker->vif1Stat & ~0x1F000003u) | 0x10000003u;
+         }
+-        else if (address >= 0x10003C00u && address < 0x10003E00u)
++        else if (address >= 0x10003C00u && address < 0x10003E00u && !vif1RegistersFree(*this))
+             ps2vif1worker::sync(*this); // VIF1 registers belong to the worker while it runs
+         else if (address == 0x10009000u || address == 0x1000A000u || address == 0x1000E010u ||
+                  (address >= 0x10003000u && address < 0x10003100u))
+diff --git a/ps2xRuntime/src/lib/ps2_savestate.cpp b/ps2xRuntime/src/lib/ps2_savestate.cpp
+index 694d07b..104439d 100644
+--- a/ps2xRuntime/src/lib/ps2_savestate.cpp
++++ b/ps2xRuntime/src/lib/ps2_savestate.cpp
+@@ -261,7 +261,7 @@ void Ps2StateAccess::saveMemory(PS2Memory &memory, Writer &out)
+     for (int i = 0; i < 2; ++i)
+     {
+         saveBytes(out, state.vif[i]);
+-        saveBytes(out, state.vifBlocked[i]);
++        saveBytes(out, {state.vifBlocked[i].begin() + static_cast<ptrdiff_t>(state.vifBlockedAt[i]), state.vifBlocked[i].end()});
+         out.pod(state.vifDmaPending[i]);
+     }
+     out.pod(state.vifInterrupts);
+@@ -347,6 +347,7 @@ void Ps2StateAccess::loadMemory(PS2Memory &memory, Reader &in)
+     {
+         loadBytes(in, state.vif[i]);
+         loadBytes(in, state.vifBlocked[i]);
++        state.vifBlockedAt[i] = 0u;
+         in.pod(state.vifDmaPending[i]);
+     }
+     in.pod(state.vifInterrupts);
+diff --git a/ps2xRuntime/src/lib/ps2_transfer.cpp b/ps2xRuntime/src/lib/ps2_transfer.cpp
+index 04fd106..e9dc01f 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer.cpp
++++ b/ps2xRuntime/src/lib/ps2_transfer.cpp
+@@ -4,6 +4,7 @@
+ #include <cstring>
+ #include <stdexcept>
+ #include <memory>
++#include <utility>
+ 
+ namespace
+ {
+@@ -38,17 +39,48 @@ PS2Memory::TransferState *PS2Memory::transferState(bool remove)
+     return entry->second.get();
+ }
+ 
++void ps2ResumeVif(PS2Memory &memory, uint32_t channel)
++{
++    auto &state = *memory.transferState();
++    auto &blocked = state.vifBlocked[channel];
++    const size_t at = std::exchange(state.vifBlockedAt[channel], 0u);
++    if (at < blocked.size())
++    {
++        const uint8_t *const rest = blocked.data() + at;
++        const uint32_t bytes = static_cast<uint32_t>(blocked.size() - at);
++        try
++        {
++            if (channel) memory.processVIF1Data(rest, bytes);
++            else memory.processVIF0Data(rest, bytes);
++        }
++        catch (...)
++        {
++            blocked.clear();
++            state.vifBlockedAt[channel] = 0u;
++            throw;
++        }
++    }
++    // Zero when the stream ended, or stopped at its last command: nothing is held back.
++    if (!state.vifBlockedAt[channel]) blocked.clear();
++}
++
+ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t sizeBytes)
+ {
+     if (!data || !sizeBytes) return;
+     auto &state = *transferState();
+     auto &regs = channel ? vif1_regs : vif0_regs;
+     auto &pending = state.vif[channel];
++    auto &blocked = state.vifBlocked[channel];
++    size_t &blockedAt = state.vifBlockedAt[channel];
+     if (regs.stat & (1u << 9u)) // VIS: retain commands until FBRST.STC.
+     {
+-        state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
++        if (blockedAt > blocked.size() / 2u) // drop what already ran, at most once per byte kept
++            blocked.erase(blocked.begin(), blocked.begin() + static_cast<ptrdiff_t>(std::exchange(blockedAt, 0u)));
++        blocked.insert(blocked.end(), data, data + sizeBytes);
+         return;
+     }
++    // ps2ResumeVif runs the held stream from where it is: a list with an interrupt per batch stops many times.
++    const bool resuming = !blocked.empty() && data >= blocked.data() && data < blocked.data() + blocked.size();
+     // After a command: its interrupt; true when VIS now holds the rest of the stream.
+     const auto finished = [&](uint32_t command) {
+         regs.num = 0u;
+@@ -62,7 +94,8 @@ void PS2Memory::processVifStream(uint32_t channel, const uint8_t *data, uint32_t
+             });
+             if (regs.stat & (1u << 9u))
+             {
+-                state.vifBlocked[channel].insert(state.vifBlocked[channel].end(), data, data + sizeBytes);
++                if (!resuming) blocked.insert(blocked.end(), data, data + sizeBytes);
++                else if (sizeBytes) blockedAt = static_cast<size_t>(data - blocked.data());
+                 return true;
+             }
+         }
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index b40f371..4751609 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -11,7 +11,9 @@ class GS;
+ struct PS2Memory::TransferState
+ {
+     std::array<std::vector<uint8_t>, 2> vif;
++    // Stream held back by a VIF interrupt; the bytes before vifBlockedAt have already run.
+     std::array<std::vector<uint8_t>, 2> vifBlocked;
++    std::array<size_t, 2> vifBlockedAt{};
+     std::array<bool, 2> vifDmaPending{};
+     uint32_t vifInterrupts = 0u; // delivered to the scheduler on the EE thread
+     std::vector<uint8_t> gif;
+@@ -49,6 +51,9 @@ struct PS2Memory::TransferState
+     uint32_t mfifoCompletion = 0u; // drain whose END completes once the VIF1/VU1 thread is idle
+ };
+ 
++// Runs the stream a VIF interrupt held back, up to its next interrupt. STAT.VIS must be clear.
++void ps2ResumeVif(PS2Memory &memory, uint32_t channel);
++
+ inline constexpr uint32_t kCdvdRpcWaitType = 0x43445644u;
+ 
+ // Savestates: apply lazily accumulated EE timer/IPU cycles and report the pending checkpoint flags;

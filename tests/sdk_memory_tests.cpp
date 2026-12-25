@@ -247,6 +247,7 @@ void vif_interrupt_test() {
         memory.pollDmaRegisters();
         require(memory.readIORegister(vif + 0x30) == 0x1111u, "VIF poll replayed a stalled DMA");
         memory.writeIORegister(vif + 0x10, 8u);
+        ps2vif1worker::sync(memory); // VIF1 continues on its thread
         require(!(memory.readIORegister(base) & 0x100u) &&
                 (memory.readIORegister(0x1000E010u) & (1u << channel)) &&
                 memory.readIORegister(vif + 0x30) == 0x2222u,
@@ -793,7 +794,7 @@ void gif_native_continuation_test() {
             memory.writeIORegister(channel + 0x30, address);
             memory.writeIORegister(channel, 0x104);
             memory.processPendingTransfers();
-            memory.readIORegister(0x10003C30u); // Wait for the VIF/GIF worker before reading GS local memory.
+            ps2vif1worker::sync(memory); // Wait for the VIF/GIF worker before reading GS local memory.
             const auto* pixels = reinterpret_cast<const uint32_t*>(payload.data());
             for (uint32_t i = 0; i < payload.size() * 2; ++i)
                 require(gs.ReadVram(0, 0, 1, i, 0) == pixels[i], "GIF continuation did not preserve image bytes");
@@ -932,6 +933,23 @@ void mfifo_worker_test() {
                 (memory.readIORegister(0x1000E010u) & 2u) && !(memory.readIORegister(0x1000A000u) & 0x100u),
             "MFIFO drain data, END or the earlier GIF DMA did not complete");
     require(memory.readIORegister(vif + 0x30u) == base + 32u, "MFIFO drain did not stop at its END tag");
+    // An END behind a VIF1 interrupt completes the drain only after STC lets the last commands run.
+    memory.writeIORegister(0x1000E010u, 2u);
+    memory.consumeCompletedDmacCauses();
+    ring[4] = 0x80000000u;
+    ring[5] = 0x07001234u;
+    std::memcpy(memory.getRDRAM() + base, ring.data(), sizeof(ring));
+    memory.writeIORegister(vif + 0x30u, base);
+    memory.writeIORegister(vif, 0x105u);
+    ps2vif1worker::sync(memory);
+    const bool held = (memory.readIORegister(0x10003C00u) & 0x200u) && (memory.readIORegister(vif) & 0x100u) &&
+                      !(memory.readIORegister(0x1000E010u) & 2u) && memory.vif1_regs.mark == 0xABCDu;
+    memory.writeIORegister(0x10003C10u, 8u);
+    ps2vif1worker::sync(memory);
+    require(held, "MFIFO END completed behind a VIF1 interrupt");
+    require(memory.vif1_regs.mark == 0x1234u && !(memory.readIORegister(vif) & 0x100u) &&
+                memory.consumeCompletedDmacCauses() == std::vector<uint32_t>{1u},
+            "MFIFO END was lost after the VIF1 interrupt");
     ps2vif1worker::shutdown(memory);
 }
 
@@ -979,6 +997,57 @@ void busy_channel_test() {
         require(completed, "DMA channel did not complete exactly once after its transfer ran");
         require(!(vifStat & 0x1F000003u), "VIF1_STAT stayed busy after the transfer");
     }
+}
+
+// A display list with an interrupt per batch: each STC hands the rest back to the VIF1/VU1 thread and returns.
+void interrupted_list_test() {
+    std::atomic<bool> entered{false}, release{false}, onEe{false};
+    const auto ee = std::this_thread::get_id();
+    GifArbiter arbiter([&](const uint8_t *, uint32_t) {
+        onEe = std::this_thread::get_id() == ee;
+        entered = true;
+        while (!release) std::this_thread::yield();
+    });
+    PS2Memory memory;
+    require(memory.initialize(), "Interrupted list memory initialization");
+    if (!ps2vif1worker::takesMfifo(memory)) return; // transfers run inline
+    memory.setGifArbiter(&arbiter);
+    const uint32_t list[]{0x07001111u, 0x80000000u, 0x07002222u, 0x50000002u,
+                          0x00008001u, 0x10000000u, 0xEu, 0u, 0u, 0u, GS_REG_FINISH, 0u,
+                          0x80000000u, 0x07003333u, 0u, 0u};
+    std::memcpy(memory.getRDRAM() + 0x4000, list, sizeof list);
+    constexpr uint32_t channel = 0x10009000u, stat = 0x10003C00u, mark = 0x10003C30u, fbrst = 0x10003C10u;
+    memory.writeIORegister(channel + 0x10u, 0x4000u);
+    memory.writeIORegister(channel + 0x20u, 4u);
+    memory.writeIORegister(channel, 0x101u);
+    memory.processPendingTransfers();
+    const auto stalled = [&] { while (!(memory.readIORegister(stat) & 0x200u)) std::this_thread::yield(); };
+    stalled();
+    const bool first = memory.readIORegister(mark) == 0x1111u && (memory.readIORegister(channel) & 0x100u) &&
+                       (memory.readIORegister(0x1000F000u) & (1u << 5));
+    memory.writeIORegister(0x1000F000u, 1u << 5);
+    std::thread releaser([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        release = true;
+    });
+    memory.writeIORegister(mark, 0xFFFFu);
+    memory.writeIORegister(fbrst, 8u);
+    while (!entered && !release) std::this_thread::yield();
+    const bool running = (memory.readIORegister(channel) & 0x100u) && !(memory.readIORegister(stat) & 0xF00u) &&
+                         memory.consumeCompletedDmacCauses().empty();
+    const bool asked = !release;
+    releaser.join();
+    stalled();
+    const bool second = memory.readIORegister(mark) == 0x2222u && (memory.readIORegister(channel) & 0x100u) &&
+                        (memory.readIORegister(0x1000F000u) & (1u << 5)) && memory.consumeCompletedDmacCauses().empty();
+    memory.writeIORegister(fbrst, 8u);
+    while (memory.readIORegister(channel) & 0x100u) std::this_thread::yield();
+    const bool last = memory.readIORegister(mark) == 0x3333u &&
+                      memory.consumeCompletedDmacCauses() == std::vector<uint32_t>{1u};
+    ps2vif1worker::shutdown(memory);
+    require(first && second, "VIF1 list did not stop at each interrupt with its DMA active");
+    require(running && asked && !onEe, "STC ran the interrupted VIF1 list on the EE thread");
+    require(last, "Interrupted VIF1 list did not finish its DMA exactly once");
 }
 
 void dma_chain_test() {
@@ -1480,15 +1549,26 @@ static void vif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* run
     context->pc = 0;
 }
 
+// The second interrupt comes from the VIF1/VU1 thread: keep the game thread running until it is served.
+static void vif_wait_irqs(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    static const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    if (vifIrqCalls < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+        context->pc = 0x2000;
+        return;
+    }
+    sif_pause(ram, context, runtime);
+}
+
 static void vif_scheduler_interrupt_test() {
     auto runtime = std::make_unique<PS2Runtime>();
-    require(runtime->memory().initialize(), "VIF scheduler RAM initialization");
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "VIF scheduler RAM initialization");
     auto* ram = runtime->memory().getRDRAM();
     auto& context = runtime->cpu();
     auto& scheduler = runtime->eeScheduler();
     context.pc = 0x2000;
     scheduler.reset(ram, context);
-    scheduler.setFunctionOverride(0x2000, sif_pause);
+    scheduler.setFunctionOverride(0x2000, vif_wait_irqs);
     scheduler.setFunctionOverride(0x3000, vif_command_irq);
     require(scheduler.addIrqHandler(false, 5, 0x3000, false, 0, 0, 0) > 0 &&
             scheduler.setIrqCauseEnabled(false, 5, true) >= 0, "Cannot register VIF interrupt fixture");
@@ -1797,6 +1877,7 @@ int main(int argc, char** argv) {
         mfifo_test(2u, 2u);
         mfifo_worker_test();
         busy_channel_test();
+        interrupted_list_test();
         dma_chain_test();
         dma_resume_test();
         spr_destination_chain_test();

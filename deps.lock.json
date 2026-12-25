@@ -4008,6 +4008,23 @@
           "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "e895c038c6594df3ec7b121787fa9251acd5d5ba98cf13fbc52c0909cea2f254"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0277-vif1-interrupts-resume-on-vu1-thread.patch",
+        "sha256": "4333b6a845a8afdbd49633ee3f8eaf7321fc50b08172db6ec2ec45a7ee3667fd",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "4b088a1354e3a4fcafd0879fe1929e239e64daca0f667b4d64b62bb524331e47",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "8f6f83c151d1a3001fa190a4e369d6dce4a498412cc31152a521a3d7908f88b2",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "66409111b17733403d1541a91f066e04c3cc3d4121df03fb40da853d45d7c248",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "223dff1439b803dea032d0ac2d8beb6a58263a10fd5c6f3ec2d4ed10fbd3930e"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "b0494c0c14c44ae109c126f360ac3eda3962f972507a66bb9a545f3957a49200",
+          "ps2xRuntime/src/lib/ps2_transfer.cpp": "d06188de0dfd9a2c79922b7cb927253639eeb4d152e6792eedba31a6c106ed50",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "6fa8804da602ab8a4c819a4cb400a6d0e311342d06d22e609d86835ed4b1d182",
+          "ps2xRuntime/src/lib/ps2_savestate.cpp": "04d5303fa4b13d26b09cb03936d973cd1939b7669842865df02c926bde4db745"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
