@@ -30,6 +30,10 @@
 #include <sstream>
 #include <cfenv>
 #define PS2N_VU0_AOT_TRANSLATION
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned __stdcall timeBeginPeriod(unsigned);
+extern "C" __declspec(dllimport) unsigned __stdcall timeEndPeriod(unsigned);
+#endif
 #include "vu/ps2_vu1_upper.cpp"
 #include "vu/ps2_vu1_lower.cpp"
 #undef PS2N_VU0_AOT_TRANSLATION
@@ -1619,6 +1623,80 @@ static void sif_pause(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
     runtime->requestStop();
 }
 
+// A game thread that polls a VIF1 list for its end. The poll is far cheaper for the host than the guest time it is
+// charged, so without pacing the guest clock reached the next vblank first and slept there: the game saw a list that
+// takes a fraction of a field only at the end of it.
+static struct {
+    bool started = false;
+    uint32_t count = 0u;
+    double guestMs = -1.0;
+} listPoll;
+static void poll_vif1_list(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    if (!listPoll.started) {
+        if (scheduler.currentVSyncTick() < 3u) {
+            (void)runtime->eeCheckpointDue(100000u);
+            return;
+        }
+        listPoll.started = true;
+        listPoll.count = scheduler.readCop0Count();
+        runtime->Store32(ram, context, 0x10009010u, 0x4000u); // MADR
+        runtime->Store32(ram, context, 0x10009020u, 5u);      // QWC
+        runtime->Store32(ram, context, 0x10009000u, 0x101u);  // from memory, normal mode, start
+    }
+    if ((runtime->Load32(ram, context, 0x10009000u) & 0x100u) != 0u) {
+        (void)runtime->eeCheckpointDue(5000u);
+        return;
+    }
+    listPoll.guestMs = (scheduler.readCop0Count() - listPoll.count) * 1000.0 / EeScheduler::kEeClockHz;
+    sif_pause(ram, context, runtime);
+}
+
+static double vif1_list_guest_ms() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "VIF list pacing RAM initialization");
+    auto* ram = runtime->memory().getRDRAM();
+    auto& context = runtime->cpu();
+    auto& scheduler = runtime->eeScheduler();
+    // One microprogram that counts down from 8191, run once.
+    constexpr uint32_t nop = 0x8000033Cu, upper = 0x2FFu;
+    const uint32_t list[] = {
+        0u, 0x4A070000u,             // MPG of seven instructions
+        0x106107FFu, upper,          // IADDIU VI01, VI00, 0x1FFF
+        0x12010801u, upper,          // ISUBIU VI01, VI01, 1
+        nop, upper,
+        0x52000FFDu, upper,          // IBNE VI01, VI00, -3
+        nop, upper,
+        nop, upper | 0x40000000u,    // E bit
+        nop, upper,
+        0x14000000u, 0u, 0u, 0u,     // MSCAL 0
+    };
+    static_assert(sizeof list % 16u == 0u);
+    std::memcpy(ram + 0x4000u, list, sizeof list);
+    context.pc = 0x2000;
+    scheduler.reset(ram, context);
+    scheduler.setFunctionOverride(0x2000, poll_vif1_list);
+    listPoll = {};
+    scheduler.run();
+    require(listPoll.guestMs >= 0.0, "The VIF1 list never ended");
+    return listPoll.guestMs;
+}
+
+static void vif1_list_pacing_test() {
+#ifdef _WIN32
+    timeBeginPeriod(1); // as the game window does: field waits otherwise end up to 15 ms late
+#endif
+    // The list takes the host about 1 ms, and without pacing no attempt sees it before the end of the field. A loaded
+    // host delays some attempts that long: one that it does not is enough.
+    double seen = 100.0;
+    for (int attempt = 0; attempt < 60 && seen > 14.0; ++attempt) seen = std::min(seen, vif1_list_guest_ms());
+#ifdef _WIN32
+    timeEndPeriod(1);
+#endif
+    if (seen > 14.0) std::cerr << "list seen after " << seen << " guest ms\n";
+    require(seen <= 14.0, "The guest clock ran to the end of the field during a short VIF1 transfer");
+}
+
 static unsigned vifIrqCalls = 0;
 static void vif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
     require(getRegU32(context, 4) == 5 && vifIrqCalls < 2, "Wrong or repeated VIF interrupt callback");
@@ -1935,6 +2013,7 @@ int main(int argc, char** argv) {
         vif_interrupt_test();
         vif_reverse_dma_test();
         vif_scheduler_interrupt_test();
+        vif1_list_pacing_test();
         pad_test_input_test();
         iop_host_buffer_test();
         native_pad_override_test();

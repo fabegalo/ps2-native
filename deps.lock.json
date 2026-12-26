@@ -4062,6 +4062,23 @@
           "ps2xTest/src/code_generator_tests.cpp": "fcd0f623eaebc0404a21897349fe787462917985f7f8883dd495cada6eed04a2"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0279-guest-clock-paced-during-vif1-transfers.patch",
+        "sha256": "89a2932ee81d715ae92cdb78e3607fbfc451b8a738763bd88421c1195b5e805c",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "cc23a47998ae6b582a4a61abff83802e2b9959e8f344f7fd9a2b4f88e3f7757e",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "f8f7b4b19b141ccb03fbd7265e785b094325e78a9578520e60912460b92ee67d",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c997844652ac3e35afae709dfc0b8d5938e3e5aa9307a3c1433700985210849b",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "f0cd644b265d407f9db9ed00994d235f6c7d3515ddd5c4a5d518729d8036de41"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7cb1d61b87b86f492b4ce9a29fea08a00087d7f82417fdb7a29555f0f7c5fc46",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "247d520aa3aa661a7fe73ba731f83c7315da3b9bf9d9738cdb9e3357a82a9fb2",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "5956e84f5645ea94e48bcb1a316c494afc99c858c5748a9d62752edb8f96e7bc",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "c10a51173ceb44c8f826b4ac4ccbe41edf3d2f666c5cb31f9756a7e3063244dc"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

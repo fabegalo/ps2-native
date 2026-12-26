@@ -1,0 +1,113 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 18725e9..478c68d 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -239,6 +239,7 @@ enum class EeEventType : uint8_t
+     Dmac,
+     ExternalWake,
+     Alarm,
++    Pace, // keeps the guest clock from running ahead of a transfer (EeScheduler::processDueDeadlines)
+ };
+ 
+ struct EeEvent
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index b788511..6bb6b51 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -81,6 +81,7 @@ namespace
+         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
+     }
+ 
++    constexpr uint32_t kPaceSteps = 16u; // checks per field that the guest clock is not ahead of a running transfer
+     constexpr uint64_t kVBlankPeriodCycles = (EeScheduler::kEeClockHz * 1001ull + 30000ull) / 60000ull;
+     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
+     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
+@@ -366,7 +367,8 @@ void EeScheduler::resetKernelObjects(uint8_t *rdram, const R5900Context &mainCon
+     {
+         std::lock_guard lock(m_eventMutex);
+         const auto physicalEvent = [](const EeEvent& event) {
+-            return event.type == EeEventType::VBlankStart || event.type == EeEventType::VBlankEnd;
++            return event.type == EeEventType::VBlankStart || event.type == EeEventType::VBlankEnd ||
++                   event.type == EeEventType::Pace;
+         };
+         if (preserveTime)
+         {
+@@ -2311,8 +2313,14 @@ void EeScheduler::processDueDeadlines()
+         {
+             std::unique_lock lock(m_eventMutex);
+             const auto now = std::chrono::steady_clock::now();
+-            for (const ScheduledEvent &item : m_deadlines)
++            // A transfer on the VIF1/VU1 thread ends in host time. A game that polls for its end spends guest time
++            // far faster than real time: it reached the vblank and slept there with the transfer nearly done, and the
++            // rest of the field was lost to it. While one runs, the guest clock stays level with the host's.
++            const bool pace = ps2vif1worker::transferRunning(m_runtime.memory());
++            for (ScheduledEvent &item : m_deadlines)
+             {
++                if (item.event.type == EeEventType::Pace && !pace && item.deadlineCycle <= m_eeCycle)
++                    item.hostDeadline = now;
+                 if (item.deadlineCycle <= m_eeCycle &&
+                     (pacingDeadline == std::chrono::steady_clock::time_point{} ||
+                      item.hostDeadline < pacingDeadline))
+@@ -2389,6 +2397,9 @@ void EeScheduler::processDueDeadlines()
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+                               hostBase + kVBlankPeriod,
+                               EeEvent{EeEventType::VBlankStart, 0, 0});
++                for (uint32_t step = 1u; step < kPaceSteps; ++step)
++                    scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles * step / kPaceSteps,
++                                  hostBase + kVBlankPeriod * step / kPaceSteps, EeEvent{EeEventType::Pace, 0, 0});
+             }
+             processEvent(scheduled.event);
+         }
+@@ -2439,6 +2450,8 @@ void EeScheduler::processEvent(const EeEvent &event)
+         }
+         dispatchIrq(false, 2u);
+         break;
++    case EeEventType::Pace:
++        break;
+     case EeEventType::ExternalWake:
+         completeExternalWait(event.id, event.value, KE_OK);
+         break;
+@@ -2555,9 +2568,13 @@ void EeScheduler::waitForEvent()
+     auto hostDeadline = std::chrono::steady_clock::time_point::max();
+     if (!m_deadlines.empty())
+     {
++        // Pace steps bound a running thread's clock; with every thread asleep only real events matter.
+         const auto next = std::min_element(m_deadlines.begin(), m_deadlines.end(),
+                                            [](const ScheduledEvent &left, const ScheduledEvent &right)
+                                            {
++                                               const bool leftPace = left.event.type == EeEventType::Pace;
++                                               if (leftPace != (right.event.type == EeEventType::Pace))
++                                                   return !leftPace;
+                                                if (left.deadlineCycle != right.deadlineCycle)
+                                                {
+                                                    return left.deadlineCycle < right.deadlineCycle;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 911b28e..10b0dad 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -726,6 +726,12 @@ namespace ps2vif1worker
+         return true;
+     }
+ 
++    bool transferRunning(PS2Memory &memory)
++    {
++        const Vif1Worker *worker = vif1WorkerFor(memory);
++        return worker && worker->completionPending() && worker->busy.load(std::memory_order_acquire);
++    }
++
+     void runOnEe(std::function<void()> fn)
+     {
+         if (Vif1Worker *worker = t_vif1Worker)
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index c40a57f..7cf22c9 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -102,6 +102,8 @@ namespace ps2vif1worker
+     void shutdown(PS2Memory &memory);
+     // Same, only when the thread is already idle. True when it completed a transfer.
+     bool poll(PS2Memory &memory);
++    // True while the thread runs a transfer whose DMA the guest has not seen complete. EE thread only.
++    bool transferRunning(PS2Memory &memory);
+     // Runs fn on the EE thread, in order with the worker's GIF output (now when not on the worker).
+     void runOnEe(std::function<void()> fn);
+     // Called from the worker when it goes idle with a transfer to complete.
