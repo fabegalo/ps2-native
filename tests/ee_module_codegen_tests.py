@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     # Only the function entry is checked; the rest of the body runs without per-instruction RAM compares.
     assert sources.count(b'ps2CheckEeAotInstruction(') == 1
     assert b'#include <ps2_recompiled_functions.h>' not in sources
+    # Modules hold most code of the titles that use them: they get register locals like the main program.
+    assert b'uint64_t gpr2 = PS2_CG_LO(ctx, 2);' in sources and b'PS2_CG_PUT(2);' in sources
     assert run() == first, 'Repeated raw preparation rewrote unchanged outputs'
     run(base=-1, ok=False)
     run(base=0x1fffffc, entry=0x1fffffc, ok=False)
@@ -60,6 +62,19 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     original_function = next(name for name in initial if name.endswith('_0x200000.cpp'))
     assert initial[original_function] == learned[original_function], 'Entry learning rewrote unrelated code'
     assert any(name.endswith('_0x200010.cpp') for name in learned), 'Indirect entry was not prepared'
+    # Calls, a branch to another function, and a function that runs into the next one.
+    flow = struct.pack('<11I', 0x10800007, 0x24020001, 0x0c080008, 0x24060001, 0x24050002, 0x0c080008, 0,
+                       0x24050003, 0x24420001, 0x03e00008, 0)
+    (root / 'image.bin').write_bytes(flow)
+    code = next(value[0] for name, value in run(name=hashlib.sha256(flow).hexdigest()).items()
+                if name.endswith('_0x200000.cpp'))
+    calls = code.split(b'dispatchGuestBranch(rdram, ctx, 0x200020u, ')
+    assert len(calls) == 5, code.decode()
+    # A register changed since it was last stored is written before each call, and no other one.
+    assert b'PS2_CG_PUT(' not in calls[1] and b'PS2_CG_PUT(5);' in calls[2] and b'PS2_CG_PUT(2);' not in calls[2]
+    # The function the running call entered hands over to another: returning to the scheduler would unwind every caller.
+    for part, source in ((calls[1], b'0x200000u'), (calls[4], b'0x200020u - 4u')):
+        assert part.lower().startswith(source + b', 0u, ps2runtime::guestbranchkind::directjump'), part[:120]
     if len(sys.argv) > 4:
         # Exercise the SDK build interface: learning must not shift unity groups.
         cmake, sdk = sys.argv[3:5]
@@ -158,7 +173,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     assert all(any(name.endswith(f'_0x{pc:x}.cpp') for name in cases)
                for pc in (0x200080, 0x200090)), 'Independent guard load left switch cases untranslated'
     code = b'\n'.join(value[0] for name, value in cases.items() if name.endswith('_0x200000.cpp'))
-    assert b'SET_GPR_S32(ctx, 10, (int32_t)READ32(' in code, 'Switch discovery removed the guest guard load'
+    assert b'SET_GPR_S32(10, (int32_t)READ32(' in code, 'Switch discovery removed the guest guard load'
     for register in (2, 3, 4):
         bad = loaded.copy()
         bad[2] = 0x8cc00000 | (register << 16)

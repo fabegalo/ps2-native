@@ -122,8 +122,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     write_count = code.split(b'// 0x100004:', 1)[1].split(b'// 0x100008:', 1)[0]
     assert b'L_SET_GPR_S32(2, (int32_t)runtime->readCop0Count())' in read_count, \
         'Pure Count read needlessly spills the cached guest registers'
-    assert b'PS2_FLUSH();' not in read_count and b'PS2_RELOAD();' not in read_count
-    assert b'PS2_FLUSH();' in write_count and b'PS2_RELOAD();' in write_count, \
+    assert b'PS2_CG_PUT(' not in read_count and b'PS2_RELOAD();' not in read_count
+    assert b'PS2_CG_PUT(2);' in write_count and b'PS2_RELOAD();' in write_count, \
         'Count write lost its context synchronization'
     # Executable .data still contains callback tables on retail linker scripts.
     # Keep the same callable-shape and alignment checks used for ordinary data.
@@ -182,15 +182,15 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     # A single ordinary neighbour does not establish a function-pointer table.
     (root / 'fixture.elf').write_bytes(elf(words, 2, (0x100040, 0x100080)))
     assert b'0x100080' not in run('sceIpuInit')['register_functions.cpp'][0]
-    # Register locals: a counted loop keeps $v0 in a local; the back edge checkpoint and the call write it back.
+    # Register locals: a counted loop keeps $v0 in a local; the back edge checkpoint and the return write it back.
     (root / 'fixture.elf').write_bytes(elf((0x24020003, 0x2442ffff, 0x1440fffe, 0, 0x0c040000, 0,
                                             0x03e00008, 0)))
     code = next(value[0] for name, value in run('sceIpuInit').items() if name.endswith('_0x100000.cpp'))
     assert b'#include "ps2_cg.h"' in code and b'uint64_t gpr2 = PS2_CG_LO(ctx, 2);' in code
-    assert b'L_SET_GPR_S32(2, ' in code and b'SET_GPR_S32(ctx, 2' not in code.split(b'PS2_FLUSH();')[0]
-    assert b'if (PS2_CG_DUE()) { return; }' in code and b'eeCheckpointDue' not in code
-    flushed = code.split(b'PS2_FLUSH();')[1]
-    assert b'dispatchGuestBranch' in flushed.split(b'PS2_RELOAD();')[0], 'The call runs without its registers in ctx'
+    assert b'L_SET_GPR_S32(2, ' in code and b'SET_GPR_S32(ctx, 2' not in code
+    assert b'if (runtime->eeCheckpointDue()) { PS2_CG_PUT(2); PS2_CG_PUT(31); return; }' in code
+    assert b'PS2_CG_PUT(2);' in code.rsplit(b'goto label_100000;', 1)[1].split(b'jumpTarget')[0], \
+        'The function returns without its registers in ctx'
     # A stub's range runs to the next known start: a routine placed after its return and padding is a start of
     # its own, while a block the stub's own branch reaches stays part of the stub.
     for words, expected in (((0x03e00008, 0, 0, 0, 0x24420001, 0x03e00008, 0), True),

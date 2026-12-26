@@ -1,0 +1,1112 @@
+diff --git a/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h b/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
+index cb73234..3d7eee4 100644
+--- a/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
++++ b/ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h
+@@ -23,6 +23,7 @@ namespace ps2recomp
+                            const std::vector<Instruction> &instructions, std::string delaySlotOverride = {});
+ 
+         std::string emit();
++        void publishPc() { m_exactPc = true; }
+ 
+     private:
+         enum class StaticBranchKind
+@@ -44,6 +45,7 @@ namespace ps2recomp
+         const std::vector<Instruction> &m_instructions;
+         const CodeGenerator::AnalysisResult &m_analysisResult;
+         std::string m_delaySlotOverride;
++        bool m_exactPc;
+         std::stringstream m_ss;
+ 
+         uint32_t branchPc() const;
+@@ -56,6 +58,7 @@ namespace ps2recomp
+         std::vector<uint32_t> resolvedLocalIndirectTargets() const;
+ 
+         std::string delaySlotCode() const;
++        void emitPc(std::string_view indent, uint32_t address);
+         void emitDelaySlot(std::string_view indent, uint32_t continuationPc = 0u);
+         void emitResumeFromDelaySlotEntry();
+         void emitInternalTarget(uint32_t target, uint32_t sourcePc, std::string_view indent);
+@@ -79,6 +82,7 @@ namespace ps2recomp
+                                        std::string_view indent,
+                                        bool returnOnTransfer);
+         bool emitRelocationCallIfAvailable(StaticBranchKind kind, std::string_view indent);
++        void emitBranchOut(std::string_view indent, uint32_t target);
+         std::string conditionalBranchExpression() const;
+         uint32_t conditionalBranchTarget() const;
+     };
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index fd117ee..ef4ba54 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -84,6 +84,10 @@ namespace ps2recomp
+         std::vector<uint8_t> m_moduleImage;
+         bool m_elfModule = false;
+         bool m_relocatable = false;
++        // Set per function by the emitter. Exact: something inside the function reads ctx->pc, so every branch publishes
++        // it. Settled: a pending VU0 divide has certainly finished here, so its clock needs no further advance.
++        bool m_exactPc = true;
++        bool m_vu0QSettled = false;
+         // Words of the module image its loader rewrites (sorted): skipped when binding checks the image.
+         std::vector<uint32_t> m_relocatedWords;
+         // A guest code address as C++: a literal, or for relocatable modules literal + the module's load delta.
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index 9632a44..2170623 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -279,7 +279,7 @@ namespace ps2recomp
+         marked.simmediate = kSignedMarker;
+         marked.immediate = kUnsignedMarker;
+         std::string code = InstructionTranslator(*this).translate(marked, {});
+-        const std::string field = "((uint32_t)FAST_READ16(" + codeAddress(inst.address, true) + "))";
++        const std::string field = "PS2_CODE_FIELD(" + codeAddress(inst.address, true) + ")";
+         const std::pair<std::string, std::string> markers[] = {
+             {std::to_string(kSignedMarker), "((uint32_t)(int32_t)(int16_t)" + field + ")"},
+             {std::to_string(kUnsignedMarker), field}};
+diff --git a/ps2xRecomp/src/lib/control_flow_emitter.cpp b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+index b61f8ce..1d0e835 100644
+--- a/ps2xRecomp/src/lib/control_flow_emitter.cpp
++++ b/ps2xRecomp/src/lib/control_flow_emitter.cpp
+@@ -25,7 +25,8 @@ namespace ps2recomp
+           m_function(function),
+           m_instructions(instructions),
+           m_analysisResult(analysisResult),
+-          m_delaySlotOverride(std::move(delaySlotOverride))
++          m_delaySlotOverride(std::move(delaySlotOverride)),
++          m_exactPc(generator.m_exactPc)
+     {
+     }
+ 
+@@ -126,9 +127,17 @@ namespace ps2recomp
+         return code;
+     }
+ 
++    // Publishes ctx->pc where only a function that reads it back needs it (CodeGenerator::m_exactPc).
++    void ControlFlowEmitter::emitPc(std::string_view indent, uint32_t address)
++    {
++        if (m_exactPc)
++            m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(address));
++    }
++
+     void ControlFlowEmitter::emitDelaySlot(std::string_view indent, uint32_t continuationPc)
+     {
+-        m_ss << indent << "ctx->advanceVu0Q(1u);\n";
++        if (!m_gen.m_vu0QSettled)
++            m_ss << indent << "ctx->advanceVu0Q(1u);\n";
+         if (!hasRealDelaySlot())
+         {
+             return;
+@@ -147,17 +156,25 @@ namespace ps2recomp
+             }
+             m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
+             ControlFlowEmitter nested(m_gen, m_delaySlot, *next, m_function, m_analysisResult, m_instructions);
++            nested.publishPc(); // the return below resumes there
+             std::istringstream lines(nested.emit());
+             for (std::string line; std::getline(lines, line);) m_ss << indent << line << "\n";
+             m_ss << indent << "return;\n";
+             return;
+         }
+ 
+-        m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
+-        m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
+-        m_ss << fmt::format("{}ctx->branch_pc = {};\n", indent, m_gen.codeAddress(branchPc()));
+-
++        // Only the runtime reads where a delay slot is (exceptions, syscalls); a plain computation, load or store
++        // does not reach it.
+         const std::string code = delaySlotCode();
++        const bool observed = m_exactPc || code.find("runtime->") != std::string::npos || code.find("(rdram") != std::string::npos ||
++                              code.find("throw ") != std::string::npos;
++        if (observed)
++        {
++            m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(delayPc()));
++            m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
++            m_ss << fmt::format("{}ctx->branch_pc = {};\n", indent, m_gen.codeAddress(branchPc()));
++        }
++
+         std::istringstream lines(code);
+         std::string line;
+         while (std::getline(lines, line))
+@@ -168,7 +185,8 @@ namespace ps2recomp
+             }
+         }
+ 
+-        m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
++        if (observed)
++            m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
+     }
+ 
+     void ControlFlowEmitter::emitResumeFromDelaySlotEntry()
+@@ -196,8 +214,10 @@ namespace ps2recomp
+ 
+     void ControlFlowEmitter::emitInternalTarget(uint32_t target, uint32_t sourcePc, std::string_view indent)
+     {
+-        m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(target));
+-        if (target <= sourcePc && !isCallLikeEdge())
++        const bool checkpoint = target <= sourcePc && !isCallLikeEdge();
++        if (checkpoint || m_exactPc)
++            m_ss << fmt::format("{}ctx->pc = {};\n", indent, m_gen.codeAddress(target));
++        if (checkpoint)
+         {
+             m_ss << fmt::format("{}if (runtime->eeCheckpointDue()) {{\n", indent);
+             m_ss << fmt::format("{}    return;\n", indent);
+@@ -214,6 +234,12 @@ namespace ps2recomp
+                                                        std::string_view indent,
+                                                        bool returnOnTransfer)
+     {
++        if (returnPc)
++        {
++            m_ss << fmt::format("{}if (!runtime->dispatchGuestBranch(rdram, ctx, {}, {})) {{\n{}    return;\n{}}}\n", indent,
++                                targetExpression, m_gen.codeAddress(returnPc), indent, indent);
++            return;
++        }
+         m_ss << fmt::format(
+             "{}if (!runtime->dispatchGuestBranch(rdram, ctx, {}, {}, {}, PS2Runtime::GuestBranchKind::{}, \"{}\")) {{\n",
+             indent,
+@@ -501,6 +527,15 @@ namespace ps2recomp
+                                      static_cast<int64_t>(offsetBytes));
+     }
+ 
++    // A branch out of the function is a jump to another one, which returns to this function's caller.
++    void ControlFlowEmitter::emitBranchOut(std::string_view indent, uint32_t target)
++    {
++        m_ss << fmt::format("{}(void)runtime->dispatchGuestBranch(rdram, ctx, {}, {}, 0u, "
++                            "PS2Runtime::GuestBranchKind::DirectJump, \"B\");\n",
++                            indent, m_gen.codeAddress(target), m_gen.codeAddress(branchPc()));
++        m_ss << indent << "return;\n";
++    }
++
+     void ControlFlowEmitter::emitConditionalBranch()
+     {
+         const uint32_t target = conditionalBranchTarget();
+@@ -536,8 +571,7 @@ namespace ps2recomp
+             }
+             else
+             {
+-                m_ss << fmt::format("            ctx->pc = {};\n", m_gen.codeAddress(target));
+-                m_ss << "            return;\n";
++                emitBranchOut("            ", target);
+             }
+             m_ss << "        }\n";
+         }
+@@ -565,8 +599,7 @@ namespace ps2recomp
+             }
+             else
+             {
+-                m_ss << fmt::format("            ctx->pc = {};\n", m_gen.codeAddress(target));
+-                m_ss << "            return;\n";
++                emitBranchOut("            ", target);
+             }
+             m_ss << "        }\n";
+         }
+@@ -590,14 +623,14 @@ namespace ps2recomp
+ 
+     void ControlFlowEmitter::emitFinalFallthrough()
+     {
+-        m_ss << fmt::format("    ctx->pc = {};\n", m_gen.codeAddress(fallthroughPc()));
++        emitPc("    ", fallthroughPc());
+     }
+ 
+     std::string ControlFlowEmitter::emit()
+     {
+         (void)m_function;
+         emitResumeFromDelaySlotEntry();
+-        m_ss << fmt::format("    ctx->pc = {};\n", m_gen.codeAddress(branchPc()));
++        emitPc("    ", branchPc());
+ 
+         if (m_branchInst.opcode == OPCODE_J || m_branchInst.opcode == OPCODE_JAL)
+         {
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index d92787d..2c6d74c 100644
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -14,6 +14,7 @@
+ #include <sstream>
+ #include <string>
+ #include <stdexcept>
++#include <unordered_map>
+ #include <unordered_set>
+ 
+ namespace ps2recomp
+@@ -24,8 +25,8 @@ namespace ps2recomp
+         // from KillzoneRecomp's patch 0017 (Copyright (c) 2026 drakolordx7, MIT). The function body is generated with
+         // the classic macros, in chunks (one instruction, one branch with its delay slot, one label); every chunk that
+         // only computes is rewritten to keep the guest GPRs in C++ locals, and every chunk that hands ctx to other code
+-        // (calls, returns, syscalls, stubs, exceptions, helpers taking ctx) stays classic between PS2_FLUSH() and
+-        // PS2_RELOAD(). A function the rewrite cannot place is emitted classic as a whole. Runtime side: ps2_cg.h.
++        // (calls, returns, syscalls, stubs, exceptions, helpers taking ctx) stays classic, after the changed registers
++        // are stored and before PS2_RELOAD(). A function the rewrite cannot place is emitted classic as a whole. Runtime side: ps2_cg.h.
+         enum class ChunkKind
+         {
+             Label,       // a label definition or a comment
+@@ -198,32 +199,123 @@ namespace ps2recomp
+             return true;
+         }
+ 
++        // Code that runs off the end of a function continues in the next one: a jump there, so it returns to this
++        // function's caller like any other tail jump instead of unwinding the host stack to the EE dispatcher.
++        std::string fallThroughJump(const std::string &functionEnd)
++        {
++            return "    ctx->pc = " + functionEnd + ";\n" +
++                   "    (void)runtime->dispatchGuestBranch(rdram, ctx, " + functionEnd + ", " + functionEnd +
++                   " - 4u, 0u, PS2Runtime::GuestBranchKind::DirectJump, \"fall-through\");\n";
++        }
++
++        // The registers (bit n: low half of register n, bit 32 + n: its upper half) whose local may differ from ctx.
++        using RegisterSet = uint64_t;
++
++        RegisterSet writtenSet(const LocalsUsage &use)
++        {
++            RegisterSet set = 0u;
++            for (int r : use.written)
++                set |= RegisterSet{1} << r;
++            for (int r : use.hiWritten)
++                set |= RegisterSet{1} << (32 + r);
++            return set;
++        }
++
++        std::string storeRegisters(RegisterSet set)
++        {
++            std::string text;
++            for (int r = 1; r < 32; ++r)
++            {
++                if (set >> r & 1u)
++                    text += "PS2_CG_PUT(" + std::to_string(r) + "); ";
++                if (set >> (32 + r) & 1u)
++                    text += "PS2_CG_PUTH(" + std::to_string(r) + "); ";
++            }
++            return text;
++        }
++
++        // One stretch of the body: text with its registers in locals, or classic text that needs them in ctx.
++        struct Piece
++        {
++            std::string text;
++            bool classic = false;
++            RegisterSet written = 0u;
++            RegisterSet dirty = 0u; // on entry, over every path
++            std::vector<std::string> labels;
++            std::vector<std::string> jumps;
++        };
++
++        std::vector<std::string> labelNames(const std::string &text, const std::regex &pattern, int group)
++        {
++            std::vector<std::string> names;
++            for (auto it = std::sregex_iterator(text.begin(), text.end(), pattern); it != std::sregex_iterator(); ++it)
++                names.push_back((*it)[group].str());
++            return names;
++        }
++
++        // Finds what each piece may have to write back: the registers written since ctx was last up to date, over every
++        // path that reaches it. A call then stores only those instead of every register the function writes.
++        void findDirtyRegisters(std::vector<Piece> &pieces)
++        {
++            std::unordered_map<std::string, RegisterSet> atLabel;
++            for (bool changed = true; changed;)
++            {
++                changed = false;
++                RegisterSet dirty = 0u;
++                for (Piece &piece : pieces)
++                {
++                    for (const std::string &label : piece.labels)
++                        dirty |= atLabel[label];
++                    piece.dirty |= dirty;
++                    // Classic text leaves the locals reread from ctx, on its jumps as well.
++                    dirty = piece.classic ? 0u : piece.dirty | piece.written;
++                    for (const std::string &label : piece.jumps)
++                    {
++                        RegisterSet &target = atLabel[label];
++                        changed = changed || (dirty & ~target) != 0u;
++                        target |= dirty;
++                    }
++                }
++            }
++        }
++
+         // The locals body of a function (prologue, resume switch, body), or an empty string when the function has to
+         // stay classic.
+         std::string buildLocalsBody(const std::vector<Chunk> &chunks, const std::string &switchText, const std::string &functionEnd,
+                                     bool fallsThrough)
+         {
+-            static const std::regex labelDef(R"((^|\n)\s*label_\w+\s*:)");
++            static const std::regex labelDef(R"((^|\n)\s*(label_\w+)\s*:)");
+             static const std::regex gotoStmt(R"(goto\s+(label_\w+)\s*;)");
+             static const std::regex checkpointBlock(R"(if \(runtime->eeCheckpointDue\(\)\) \{\s*return;\s*\})");
++            // A due checkpoint returns to the dispatcher: the registers are stored first (the marker below).
++            static const std::string checkpoint = "if (runtime->eeCheckpointDue()) { @return; }";
+             LocalsUsage use;
+-            std::string body;
++            std::vector<Piece> pieces;
+             std::string rewritten;
+             for (const Chunk &chunk : chunks)
+             {
++                Piece piece;
+                 if (chunk.kind == ChunkKind::Label)
+                 {
+-                    body += chunk.text;
++                    piece.text = chunk.text;
++                    piece.labels = labelNames(chunk.text, labelDef, 2);
++                    pieces.push_back(std::move(piece));
+                     continue;
+                 }
+                 if (!chunkNeedsSync(chunk.text))
+                 {
+                     // the only return allowed outside a synced chunk is the loop checkpoint's
+-                    const std::string text = std::regex_replace(chunk.text, checkpointBlock, "if (PS2_CG_DUE()) { return; }");
+-                    if (countOf(text, "return") == countOf(text, "PS2_CG_DUE()") &&
+-                        text.find("eeCheckpointDue") == std::string::npos && rewriteForLocals(text, rewritten, use))
++                    const std::string text = std::regex_replace(chunk.text, checkpointBlock, checkpoint);
++                    LocalsUsage own;
++                    if (countOf(text, "return") == countOf(text, "@return") &&
++                        countOf(text, "eeCheckpointDue") == countOf(text, "@return") && rewriteForLocals(text, rewritten, own))
+                     {
+-                        body += rewritten;
++                        piece.text = rewritten;
++                        piece.written = writtenSet(own);
++                        piece.jumps = labelNames(text, gotoStmt, 1);
++                        use.used.insert(own.used.begin(), own.used.end());
++                        use.hiUsed.insert(own.hiUsed.begin(), own.hiUsed.end());
++                        pieces.push_back(std::move(piece));
+                         continue;
+                     }
+                 }
+@@ -232,15 +324,30 @@ namespace ps2recomp
+                 // function stays classic.
+                 if (std::regex_search(chunk.text, labelDef))
+                     return {};
+-                body += "    PS2_FLUSH();\n";
+-                body += std::regex_replace(chunk.text, gotoStmt, "{ PS2_RELOAD(); goto $1; }");
+-                body += "    PS2_RELOAD();\n";
++                piece.classic = true;
++                piece.text = std::regex_replace(chunk.text, gotoStmt, "{ PS2_RELOAD(); goto $1; }") + "    PS2_RELOAD();\n";
++                piece.jumps = labelNames(chunk.text, gotoStmt, 1);
++                pieces.push_back(std::move(piece));
++            }
++            pieces.push_back({.classic = true}); // the end of the function
++            findDirtyRegisters(pieces);
++            std::string body;
++            for (const Piece &piece : pieces)
++            {
++                if (piece.classic)
++                {
++                    if (piece.dirty != 0u)
++                        body += "    " + storeRegisters(piece.dirty) + "\n";
++                    body += piece.text;
++                    continue;
++                }
++                size_t from = 0;
++                for (size_t at; (at = piece.text.find("@return", from)) != std::string::npos; from = at + 1)
++                    body += piece.text.substr(from, at - from) + storeRegisters(piece.dirty | piece.written);
++                body += piece.text.substr(from);
+             }
+-            std::ostringstream end;
+-            end << "    PS2_FLUSH();\n";
+             if (fallsThrough)
+-                end << "    ctx->pc = " << functionEnd << ";\n";
+-            body += end.str();
++                body += fallThroughJump(functionEnd);
+ 
+             std::string p;
+             for (int r : use.used)
+@@ -250,25 +357,15 @@ namespace ps2recomp
+                     p += "    uint64_t gprh" + std::to_string(r) + " = PS2_CG_HI(ctx, " + std::to_string(r) + ");\n";
+             }
+             p += "    constexpr uint64_t gpr0 = 0; constexpr uint64_t gprh0 = 0; (void)gpr0; (void)gprh0;\n";
+-            std::string flush, reload;
+-            for (int r : use.written)
+-            {
+-                flush += "PS2_CG_LO(ctx, " + std::to_string(r) + ") = gpr" + std::to_string(r) + ", ";
+-                if (use.hiWritten.contains(r))
+-                    flush += "PS2_CG_HI(ctx, " + std::to_string(r) + ") = gprh" + std::to_string(r) + ", ";
+-            }
++            std::string reload;
+             for (int r : use.used)
+             {
+                 reload += "gpr" + std::to_string(r) + " = PS2_CG_LO(ctx, " + std::to_string(r) + "), ";
+                 if (use.hiUsed.contains(r))
+                     reload += "gprh" + std::to_string(r) + " = PS2_CG_HI(ctx, " + std::to_string(r) + "), ";
+             }
+-            p += "#define PS2_FLUSH_E() (" + flush + "0)\n";
+-            p += "#define PS2_RELOAD_E() (" + reload + "0)\n";
+-            p += "#define PS2_FLUSH() ((void)PS2_FLUSH_E())\n";
+-            p += "#define PS2_RELOAD() ((void)PS2_RELOAD_E())\n";
+-            return p + "\n" + switchText + body +
+-                   "#undef PS2_FLUSH\n#undef PS2_RELOAD\n#undef PS2_FLUSH_E\n#undef PS2_RELOAD_E\n";
++            p += "#define PS2_RELOAD() ((void)(" + reload + "0))\n";
++            return p + "\n" + switchText + body + "#undef PS2_RELOAD\n";
+         }
+ 
+         thread_local bool t_forceClassic = false; // locals rewrite failed: emit this function classic
+@@ -296,8 +393,7 @@ namespace ps2recomp
+     {
+         CodeGenerator &cg = m_codeGenerator;
+         std::stringstream ss;
+-        // EE AOT modules check each instruction against the original image first; they keep the classic form.
+-        const bool locals = !t_forceClassic && (cg.m_moduleIdentity.empty() || cg.m_elfModule);
++        const bool locals = !t_forceClassic;
+         cg.m_currentFunctionName = function.name;
+ 
+         if (useHeaders)
+@@ -413,14 +509,28 @@ namespace ps2recomp
+         // Module code is checked against its image once, at the function entry: code replaced between calls
+         // (overlays, unloaded modules) stops there without paying a RAM compare per instruction.
+         bool entryGuarded = false;
+-        // Count guest issue slots in straight-line runs. Flush before a COP2
+-        // operation or branch, and on the fall-through edge of an internal label.
++        // Count guest issue slots in straight-line runs. Flush before a branch or a COP2 operation that can see Q, and
++        // on the fall-through edge of an internal label. Past the longest divide since the last point one may have
++        // started (a label, a call, a COP2 operation that can see Q), none is pending and the clock can stop.
++        constexpr unsigned kLongestDivide = 13;
+         unsigned qElapsed = 0;
++        unsigned qSettled = 0;
+         auto advanceQ = [&]() {
+-            if (qElapsed)
++            if (qElapsed && qSettled < kLongestDivide)
+                 out(ChunkKind::Instruction, "    ctx->advanceVu0Q(" + std::to_string(qElapsed) + "u);\n");
++            qSettled = std::min(qSettled + qElapsed, kLongestDivide);
+             qElapsed = 0;
+         };
++        auto seesQ = [](const std::string &code) {
++            for (const char *use : {"vu0_q", "Vu0Q", "runtime->", "(ctx", "ctx,"})
++                if (code.find(use) != std::string::npos)
++                    return true;
++            return false;
++        };
++        // A resume in a delay slot compares ctx->pc at the branch, so such a function publishes it everywhere.
++        cg.m_exactPc = !locals;
++        for (size_t i = 0; i + 1 < instructions.size() && !cg.m_exactPc; ++i)
++            cg.m_exactPc = instructions[i].hasDelaySlot && internalTargets.contains(instructions[i].address + 4u);
+ 
+         for (size_t i = 0; i < instructions.size(); ++i)
+         {
+@@ -430,6 +540,7 @@ namespace ps2recomp
+             if (internalTargets.contains(inst.address))
+             {
+                 advanceQ();
++                qSettled = 0;
+                 constantRegisters.clear();
+                 out(ChunkKind::Label, "label_" + hex(inst.address) + labelEnd);
+             }
+@@ -450,12 +561,24 @@ namespace ps2recomp
+                 if (!cg.m_moduleIdentity.empty() && !entryGuarded)
+                     if (const std::string guard = cg.instructionGuard(inst); !guard.empty())
+                     {
+-                        ss << "    " << guard;
++                        // An ELF module's functions kept in locals never carried the check: binding compared its image.
++                        if (!locals || !cg.m_elfModule)
++                            out(ChunkKind::Other, "    " + guard);
+                         entryGuarded = true;
+                     }
+                 ++qElapsed;
+-                if (inst.hasDelaySlot || inst.opcode == OPCODE_COP2 || i + 1 == instructions.size())
++                const bool vu0SeesQ = inst.opcode == OPCODE_COP2 && !inst.hasDelaySlot && seesQ(cg.translateInstruction(inst));
++                // A delay slot that always runs and cannot see Q counts with the instructions before the branch.
++                const bool always = inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL || inst.opcode == OPCODE_SPECIAL ||
++                                    inst.opcode == OPCODE_BEQ || inst.opcode == OPCODE_BNE || inst.opcode == OPCODE_BLEZ ||
++                                    inst.opcode == OPCODE_BGTZ;
++                const bool countSlot = inst.hasDelaySlot && always && !cg.m_exactPc && i + 1 < instructions.size() &&
++                                       instructions[i + 1].opcode != OPCODE_COP2 && !instructions[i + 1].hasDelaySlot;
++                qElapsed += countSlot ? 1u : 0u;
++                if (inst.hasDelaySlot || vu0SeesQ || i + 1 == instructions.size())
+                     advanceQ();
++                if (vu0SeesQ)
++                    qSettled = 0;
+                 if (inst.hasDelaySlot)
+                 {
+                     const bool hasDecodedDelaySlot =
+@@ -476,9 +599,14 @@ namespace ps2recomp
+ 
+                     if (hasDecodedDelaySlot && internalTargets.contains(delaySlot->address))
+                     {
++                        qSettled = 0;
+                         out(ChunkKind::Label, "label_" + hex(delaySlot->address) + labelEnd);
+                     }
+ 
++                    cg.m_vu0QSettled = countSlot || qSettled >= kLongestDivide;
++                    if (inst.opcode == OPCODE_JAL || (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_JALR) ||
++                        delaySlot->hasDelaySlot || (delaySlot->opcode == OPCODE_COP2 && seesQ(cg.translateInstruction(*delaySlot))))
++                        qSettled = 0;
+                     if (gifDmaKickPlan.valid &&
+                         gifDmaKickPlan.completesInDelaySlot &&
+                         gifDmaKickPlan.branchIndex == i &&
+@@ -533,7 +661,7 @@ namespace ps2recomp
+                     const std::string code = cg.translateInstruction(inst, memoryHint);
+                     // Locals mode stores ctx->pc only where it can be read: statements that call out of the function,
+                     // and the instruction before a branch (the branch's resume-in-delay-slot check compares ctx->pc).
+-                    const bool beforeBranch = i + 1 < instructions.size() && instructions[i + 1].hasDelaySlot;
++                    const bool beforeBranch = cg.m_exactPc && i + 1 < instructions.size() && instructions[i + 1].hasDelaySlot;
+                     std::string text;
+                     if (!locals || beforeBranch || code.find("runtime->") != std::string::npos || chunkNeedsSync(code))
+                     {
+@@ -563,11 +691,21 @@ namespace ps2recomp
+             }
+         }
+ 
++        // The last instruction may leave the function at its end: anything but a jump, a branch when it is not taken.
++        uint32_t endPc = function.end;
++        bool fallsThrough = !instructions.empty();
++        if (lastInstructionWasControlFlow)
++        {
++            const Instruction &branch = instructions.size() > 1u && instructions[instructions.size() - 2u].hasDelaySlot
++                                            ? instructions[instructions.size() - 2u] : instructions.back();
++            endPc = branch.address + 8u;
++            fallsThrough = branch.opcode != OPCODE_J && !(branch.opcode == OPCODE_SPECIAL && branch.function == SPECIAL_JR);
++        }
++
+         if (locals)
+         {
+             const std::string body = buildLocalsBody(chunks, switchText.str() + "    ctx->pc = " + cg.codeAddress(function.start, true) + ";\n\n",
+-                                                     cg.codeAddress(function.end, true),
+-                                                     !instructions.empty() && !lastInstructionWasControlFlow);
++                                                     cg.codeAddress(endPc, true), fallsThrough);
+             if (!body.empty() && !denseClassic.empty())
+             {
+                 return headerText.substr(0, functionTextStart) + "#if defined(_MSC_VER) && !defined(__clang__)\n" +
+@@ -583,10 +721,9 @@ namespace ps2recomp
+             return classic;
+         }
+ 
+-        // Fallthrough with no terminating branch: publish the next PC so the EE dispatcher does not re-enter this function.
+-        if (!instructions.empty() && !lastInstructionWasControlFlow)
++        if (fallsThrough)
+         {
+-            ss << "    ctx->pc = " << cg.codeAddress(function.end, true) << ";\n";
++            ss << fallThroughJump(cg.codeAddress(endPc, true));
+         }
+ 
+         ss << "}\n";
+diff --git a/ps2xRuntime/include/ps2_cg.h b/ps2xRuntime/include/ps2_cg.h
+index 76f2403..22ebf0b 100644
+--- a/ps2xRuntime/include/ps2_cg.h
++++ b/ps2xRuntime/include/ps2_cg.h
+@@ -6,10 +6,11 @@
+ // Such a function keeps the low 64 bits of every guest GPR it touches in a C++ local (gprN; gprhN holds the upper 64
+ // bits of registers used by 128-bit operations), so the compiler can keep them in host registers. Its prologue loads
+ // them from ctx->r[] and defines, for that function:
+-//   PS2_FLUSH()  / PS2_FLUSH_E()   locals that the function writes -> ctx (statement / expression form)
+-//   PS2_RELOAD() / PS2_RELOAD_E()  ctx -> every local (after code that may change ctx)
+-// Statements that hand ctx to other code (calls, returns, syscalls, stubs, exceptions) keep the classic macros between
+-// PS2_FLUSH() and PS2_RELOAD(); ctx->pc is stored only where it can be read.
++//   PS2_RELOAD()  ctx -> every local (after code that may change ctx)
++// Statements that hand ctx to other code (calls, returns, syscalls, stubs, exceptions) keep the classic macros. Before
++// them PS2_CG_PUT(n) / PS2_CG_PUTH(n) store the halves that may have changed since ctx was last up to date, and
++// PS2_RELOAD() follows. A due loop checkpoint returns to the dispatcher, so it stores them too. ctx->pc is stored only
++// where it can be read.
+ 
+ #include "ps2_runtime_macros.h"
+ #include "ps2_runtime.h"
+@@ -41,8 +42,7 @@
+ #define PS2_CG_LO(ctx_ptr, n) (reinterpret_cast<uint64_t *>(&(ctx_ptr)->r[n])[0])
+ #define PS2_CG_HI(ctx_ptr, n) (reinterpret_cast<uint64_t *>(&(ctx_ptr)->r[n])[1])
+ 
+-// Loop back edge checkpoint (classic: if (runtime->eeCheckpointDue()) return;). The check reads no guest register;
+-// when it is due the function returns to the dispatcher, so the registers are written back first.
+-#define PS2_CG_DUE() (runtime->eeCheckpointDue() ? (PS2_FLUSH_E(), true) : false)
++#define PS2_CG_PUT(n) (PS2_CG_LO(ctx, n) = gpr##n)
++#define PS2_CG_PUTH(n) (PS2_CG_HI(ctx, n) = gprh##n)
+ 
+ #endif // PS2_CG_H
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index 1277491..ff634f9 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -151,7 +151,18 @@ struct alignas(16) R5900Context
+ 
+     void advanceVu0Q(uint32_t elapsed)
+     {
+-        if (!vu0_q_remaining) return;
++        if (vu0_q_remaining) [[unlikely]]
++            advancePendingVu0Q(elapsed);
++    }
++
++    // Out of line: nearly every guest branch advances the clock, and a divide is rarely pending.
++#if defined(_MSC_VER) && !defined(__clang__)
++    __declspec(noinline)
++#else
++    __attribute__((noinline))
++#endif
++    void advancePendingVu0Q(uint32_t elapsed)
++    {
+         if (elapsed < vu0_q_remaining) vu0_q_remaining -= elapsed;
+         else
+         {
+@@ -374,6 +385,8 @@ public:
+                              uint32_t fallthroughPc,
+                              GuestBranchKind kind,
+                              const char *debugName);
++    // A guest call as generated code makes it: true when it returned to fallthroughPc.
++    bool dispatchGuestBranch(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc);
+     void reportMissingFunction(uint8_t *rdram,
+                                R5900Context *ctx,
+                                uint32_t targetPc,
+@@ -528,6 +541,8 @@ private:
+     friend class EeScheduler;
+ 
+ private:
++    bool callGuest(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc, uint32_t fallthroughPc,
++                   GuestBranchKind kind, const char *debugName);
+     PS2Memory m_memory;
+     GifArbiter m_gifArbiter;
+     GS m_gs;
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 3f0ba99..65c3015 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -479,9 +479,19 @@ inline uint32_t ps2_vclip(__m128 fs, __m128 w)
+     return (above & 1u) | ((below & 1u) << 1) | ((above & 2u) << 1) | ((below & 2u) << 2) | ((above & 4u) << 2) | ((below & 4u) << 3);
+ }
+ 
+-#define PS2_VADD(a, b) ps2_vadd((__m128)(a), (__m128)(b))
+-#define PS2_VSUB(a, b) ps2_vsub((__m128)(a), (__m128)(b))
+-#define PS2_VMUL(a, b) ps2_vmul((__m128)(a), (__m128)(b))
++// Out of line for generated code: each takes about fifty host instructions, and a copy at every VU0 macro instruction
++// made such functions too large for the instruction cache (and slow to compile).
++#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
++#define PS2_VECTORCALL __vectorcall
++#else
++#define PS2_VECTORCALL
++#endif
++PS2_FLOAT_NOINLINE inline __m128 PS2_VECTORCALL ps2_vadd_call(__m128 a, __m128 b) { return ps2_vadd(a, b); }
++PS2_FLOAT_NOINLINE inline __m128 PS2_VECTORCALL ps2_vsub_call(__m128 a, __m128 b) { return ps2_vsub(a, b); }
++PS2_FLOAT_NOINLINE inline __m128 PS2_VECTORCALL ps2_vmul_call(__m128 a, __m128 b) { return ps2_vmul(a, b); }
++#define PS2_VADD(a, b) ps2_vadd_call((__m128)(a), (__m128)(b))
++#define PS2_VSUB(a, b) ps2_vsub_call((__m128)(a), (__m128)(b))
++#define PS2_VMUL(a, b) ps2_vmul_call((__m128)(a), (__m128)(b))
+ #define PS2_VDIV(a, b) _mm_div_ps((__m128)(a), (__m128)(b))
+ #define PS2_VMULQ(a, q) _mm_mul_ps((__m128)(a), _mm_set1_ps(q))
+ #define PS2_VBLEND(a, b, mask) PS2_BLENDV_PS((__m128)(a), (__m128)(b), (__m128)(mask))
+@@ -653,6 +663,15 @@ static PS2_FORCEINLINE void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m12
+     std::memcpy(rdram + offset, &value, sizeof(value));
+ }
+ 
++// The immediate field of an instruction in RAM, for the words a module's loader rewrites. Code is word aligned.
++static PS2_FORCEINLINE uint32_t Ps2CodeField(const uint8_t *rdram, uint32_t addr)
++{
++    uint16_t field;
++    std::memcpy(&field, rdram + (addr & PS2_RAM_MASK & ~3u), sizeof(field));
++    return field;
++}
++#define PS2_CODE_FIELD(addr) Ps2CodeField(rdram, (uint32_t)(addr))
++
+ #define FAST_READ8(addr) Ps2FastRead8(rdram, (uint32_t)(addr))
+ #define FAST_READ16(addr) Ps2FastRead16(rdram, (uint32_t)(addr))
+ #define FAST_READ32(addr) Ps2FastRead32(rdram, (uint32_t)(addr))
+@@ -665,10 +684,20 @@ static PS2_FORCEINLINE void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m12
+ #define FAST_WRITE64(addr, val) Ps2FastWrite64(rdram, (uint32_t)(addr), (uint64_t)(val))
+ #define FAST_WRITE128(addr, val) Ps2FastWrite128(rdram, (uint32_t)(addr), (val))
+ 
+-// Guest loads/stores: RAM and its uncached mirrors go straight to rdram, everything else through the runtime.
+-static PS2_FORCEINLINE bool Ps2IsInlineRamAddress(uint32_t addr)
++// Guest loads/stores: one test sends an aligned access to RAM or its uncached mirror straight to rdram, everything else
++// (devices, scratchpad, the accelerated mirror, an unaligned address) out of line. Generated code has an access in one
++// instruction of three, so its size decides how much of a game fits in the instruction cache.
++static_assert(PS2_IO_BASE == 0x10000000u && PS2_EE_UNCACHED_RAM_MIRROR_BASE == 0x20000000u);
++static PS2_FORCEINLINE bool Ps2IsInlineRamAddress(uint32_t addr, uint32_t bytes)
+ {
+-    return addr < PS2_IO_BASE || (addr - PS2_EE_UNCACHED_RAM_MIRROR_BASE) < PS2_EE_UNCACHED_RAM_MIRROR_SIZE;
++    // LQ and SQ drop the low four bits instead of requiring alignment.
++    return (addr & (0xD0000000u | (bytes < 16u ? bytes - 1u : 0u))) == 0u;
++}
++
++template <typename T>
++static PS2_FORCEINLINE uint32_t Ps2InlineRamOffset(uint32_t addr)
++{
++    return addr & (sizeof(T) < 16u ? PS2_RAM_MASK : PS2_RAM_MASK & ~0xFu);
+ }
+ 
+ #define PS2_GUEST_ACCESS(bits, type)                                                                           \
+@@ -681,9 +710,11 @@ static PS2_FORCEINLINE bool Ps2IsInlineRamAddress(uint32_t addr)
+     static PS2_FORCEINLINE type Ps2GuestRead##bits(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime,     \
+                                                    uint32_t addr)                                              \
+     {                                                                                                          \
+-        if (Ps2IsInlineRamAddress(addr)) [[likely]]                                                            \
+-            return Ps2FastRead##bits(rdram, addr);                                                             \
+-        return Ps2GuestRead##bits##Slow(rdram, ctx, runtime, addr);                                            \
++        if (!Ps2IsInlineRamAddress(addr, sizeof(type))) [[unlikely]]                                           \
++            return Ps2GuestRead##bits##Slow(rdram, ctx, runtime, addr);                                        \
++        type value;                                                                                            \
++        std::memcpy(&value, rdram + Ps2InlineRamOffset<type>(addr), sizeof(value));                            \
++        return value;                                                                                          \
+     }                                                                                                          \
+     PS2_NOINLINE inline void Ps2GuestWrite##bits##Slow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, \
+                                                        uint32_t addr, type value)                              \
+@@ -696,10 +727,10 @@ static PS2_FORCEINLINE bool Ps2IsInlineRamAddress(uint32_t addr)
+     static PS2_FORCEINLINE void Ps2GuestWrite##bits(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime,    \
+                                                     uint32_t addr, type value)                                 \
+     {                                                                                                          \
+-        if (Ps2IsInlineRamAddress(addr)) [[likely]]                                                            \
+-            Ps2FastWrite##bits(rdram, addr, value);                                                            \
+-        else                                                                                                   \
++        if (!Ps2IsInlineRamAddress(addr, sizeof(type))) [[unlikely]]                                           \
+             Ps2GuestWrite##bits##Slow(rdram, ctx, runtime, addr, value);                                       \
++        else                                                                                                   \
++            std::memcpy(rdram + Ps2InlineRamOffset<type>(addr), &value, sizeof(value));                        \
+     }
+ PS2_GUEST_ACCESS(8, uint8_t)
+ PS2_GUEST_ACCESS(16, uint16_t)
+diff --git a/ps2xRuntime/include/runtime/ee_aot.h b/ps2xRuntime/include/runtime/ee_aot.h
+index cab337b..43e1736 100644
+--- a/ps2xRuntime/include/runtime/ee_aot.h
++++ b/ps2xRuntime/include/runtime/ee_aot.h
+@@ -2,6 +2,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ #include <stdexcept>
+ #include <string>
+ 
+@@ -33,13 +34,17 @@ struct EeAotModule
+     size_t relocatedCount = 0;
+ };
+ 
++[[noreturn]] inline void ps2EeAotCodeChanged(uint32_t address)
++{
++    throw std::runtime_error("EE AOT code changed at " + std::to_string(address));
++}
++
++// Every module function checks its first instruction on entry, so the test is inline and only the failure is a call.
++// address is inside RAM: the module was compared with its image there when it was bound.
+ inline void ps2CheckEeAotInstruction(const uint8_t* ram, uint32_t address, uint32_t expected)
+ {
+-    if (!ram || address > 0x02000000u - 4u || (address & 3u))
+-        throw std::runtime_error("Invalid EE AOT instruction address");
+-    const auto* p = ram + address;
+-    const uint32_t actual = uint32_t(p[0]) | uint32_t(p[1]) << 8 |
+-                            uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+-    if (actual != expected)
+-        throw std::runtime_error("EE AOT code changed at " + std::to_string(address));
++    uint32_t actual;
++    std::memcpy(&actual, ram + (address & 0x01FFFFFCu), sizeof(actual));
++    if (actual != expected) [[unlikely]]
++        ps2EeAotCodeChanged(address);
+ }
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 2584a5f..b788511 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -757,6 +757,20 @@ void EeScheduler::postEvent(EeEvent event)
+     m_eventCv.notify_one();
+ }
+ 
++// Every guest call and loop turn passes here: this clock step, the check below and the runtime's entry to them stay in
++// one unit so that they compile into one function.
++void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
++{
++    const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
++    m_eeCycle += elapsed;
++    m_pendingEeTimerInterrupts |= ps2AdvanceEeTimers(m_runtime.memory(), elapsed);
++    m_iopPendingEeCycles += elapsed;
++    if (m_pendingEeTimerInterrupts != 0u)
++    {
++        m_checkpointPending.store(true, std::memory_order_release);
++    }
++}
++
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+     advanceGuestCycles(cycles);
+@@ -800,6 +814,13 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+     return false;
+ }
+ 
++bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
++{
++    const bool due = m_eeScheduler->checkpointDue(cycles);
++    if (due) m_eeScheduler->noteControlTransfer();
++    return due;
++}
++
+ uint32_t EeScheduler::readCop0Count() const noexcept
+ {
+     return m_cop0CountOffset + static_cast<uint32_t>(m_eeCycle);
+@@ -816,18 +837,6 @@ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+     flushIopCycles();
+ }
+ 
+-void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
+-{
+-    const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
+-    m_eeCycle += elapsed;
+-    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
+-    m_iopPendingEeCycles += elapsed;
+-    if (m_pendingEeTimerInterrupts != 0u)
+-    {
+-        m_checkpointPending.store(true, std::memory_order_release);
+-    }
+-}
+-
+ void EeScheduler::flushIopCycles() noexcept
+ {
+     if (m_iopPendingEeCycles == 0u)
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index ef36d3b..911b28e 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -24,6 +24,8 @@
+ #include <string>
+ #include <vector>
+ 
++LazyEeTimers g_lazyEeTimers;
++
+ namespace
+ {
+     constexpr uint32_t kDmacInterruptMask = 0x63FFu; // channels, stall and MFIFO empty
+@@ -212,28 +214,11 @@ namespace
+         return distance == 0u ? 0x10000ull : static_cast<uint64_t>(distance);
+     }
+ 
+-    // advanceEeTimers runs at every guest block checkpoint; hashing its MMIO slots there cost more than the
+-    // timers. unordered_map nodes stay put until clear/erase, which only initialize() and the destructor do.
+-    // Timers advance lazily: cycles accumulate until the next enabled compare/overflow event (an exact
+-    // bound from cyclesUntilNextEeTimerInterrupt) or until a timer register is read or written. Tick
+-    // arithmetic carries its remainder exactly, so one step over N cycles equals N single-cycle steps.
+-    // The IPU's output release clock is lazy the same way: it accumulates while nothing observes the IPU
+-    // and is applied before any IPU access. With its output unchanged in between, one advance over N
+-    // cycles equals N small ones.
+-    struct LazyEeTimers
+-    {
+-        const PS2Memory *owner = nullptr;
+-        uint64_t pending = 0u;
+-        uint64_t budget = 0u;
+-        uint64_t ipuPending = 0u;
+-        bool slowPath = true;  // fromIPU active or GIF FQC to clear: run the full checkpoint
+-        bool gifFqcSet = true;
+-        bool dmacCompleted = false; // a channel finished outside a guest store; its handlers are due
+-    };
+-    LazyEeTimers g_lazyEeTimers; // EE executor thread
+     void flushLazyIpu(PS2Memory &memory) noexcept;
+ 
+     std::atomic<uint64_t> g_ioMapGeneration{1u};
++    // advanceEeTimers runs often; hashing its MMIO slots there cost more than the timers. unordered_map nodes stay put
++    // until clear/erase, which only initialize() and the destructor do.
+     struct HotIoSlots
+     {
+         const void *owner = nullptr;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 908c6a6..563d392 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1295,7 +1295,8 @@ namespace
+         };
+         const EeScheduler *owner = nullptr;
+         uint64_t generation = 0u;
+-        std::array<Entry, 1024> entries{};
++        // Large modules call thousands of functions, mostly on 8-byte boundaries, in one frame.
++        std::array<Entry, 4096> entries{};
+     };
+     thread_local OverrideCache t_overrideCache;
+     // Cached marker for "no override bound here" (overrides themselves may be null: AOT holes).
+@@ -1328,7 +1329,7 @@ namespace
+             cache.owner = &scheduler;
+             cache.generation = generation;
+         }
+-        OverrideCache::Entry &entry = cache.entries[(address >> 2u) & 1023u];
++        OverrideCache::Entry &entry = cache.entries[(address >> 3u) & 4095u];
+         if (entry.address != address) [[unlikely]]
+         {
+             const auto found = scheduler.functionOverride(address);
+@@ -1338,6 +1339,18 @@ namespace
+             return std::nullopt;
+         return entry.function;
+     }
++
++    // The native function bound at an address, or null.
++    PS2Runtime::RecompiledFunction boundFunction(const EeScheduler &scheduler, uint32_t address)
++    {
++        if (const auto override = cachedFunctionOverride(scheduler, address))
++            return *override;
++        uint32_t slot = 0u;
++        return generatedFunctionTableSlot(address, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr;
++    }
++
++    // Set when the generated function that just returned ended in a jump to ctx->pc: the function there.
++    thread_local PS2Runtime::RecompiledFunction t_jumpTarget = nullptr;
+ }
+ 
+ std::atomic<uint64_t> g_ps2FunctionBindingGeneration{1u};
+@@ -1642,9 +1655,15 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+ 
+     if (!isCall)
+     {
+-        m_eeScheduler->noteControlTransfer();
+-        if (!hasFunction(targetPc) && !ps2RunEeMissingCodeHook(*this, targetPc))
++        // The jumping function returns to the call that started it, which runs the target from there (below): the host
++        // stack does not grow, and the callers' frames stay. With no such call the dispatcher continues at ctx->pc.
++        RecompiledFunction target = boundFunction(*m_eeScheduler, targetPc);
++        if (target == nullptr && ps2RunEeMissingCodeHook(*this, targetPc))
++            target = boundFunction(*m_eeScheduler, targetPc);
++        t_jumpTarget = target;
++        if (target == nullptr)
+         {
++            m_eeScheduler->noteControlTransfer();
+             reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
+         }
+ 
+@@ -1652,18 +1671,29 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         return false;
+     }
+ 
++    return callGuest(rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
++}
++
++bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc)
++{
++    ctx->pc = targetPc;
++    if (eeCheckpointDue(EeScheduler::kGuestDispatchCycles))
++        return false;
++    return callGuest(rdram, ctx, targetPc, fallthroughPc - 8u, fallthroughPc, GuestBranchKind::DirectCall, "call");
++}
++
++bool PS2Runtime::callGuest(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t sourcePc, uint32_t fallthroughPc,
++                           GuestBranchKind kind, const char *debugName)
++{
+     // One override-cache and table probe per call (hasFunction + lookupFunction made two).
+-    uint32_t slot = 0u;
+-    const auto override = cachedFunctionOverride(*m_eeScheduler, targetPc);
+-    RecompiledFunction targetFn = override ? *override :
+-        (generatedFunctionTableSlot(targetPc, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr);
++    RecompiledFunction targetFn = boundFunction(*m_eeScheduler, targetPc);
+     if (targetFn == nullptr && !ps2RunEeMissingCodeHook(*this, targetPc))
+     {
+         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
+ 
+         const MissingFunctionPolicy policy = missingFunctionPolicy();
+ 
+-        if (policy == MissingFunctionPolicy::SkipCallDebug && isCall)
++        if (policy == MissingFunctionPolicy::SkipCallDebug)
+         {
+             ctx->pc = fallthroughPc;
+             return true;
+@@ -1683,13 +1713,26 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+         targetFn = lookupFunction(targetPc);
+     else
+         pushDispatchPc(targetPc);
+-    const uint32_t entryPc = ctx->pc;
++    uint32_t entryPc = ctx->pc;
+     const uint64_t controlSerial = m_eeScheduler->controlTransferSerial();
+-    targetFn(rdram, ctx, this);
++    for (;;)
++    {
++        t_jumpTarget = nullptr;
++        targetFn(rdram, ctx, this);
++        targetFn = std::exchange(t_jumpTarget, nullptr);
+ 
+-    // A deeper recursive frame may yield at the caller's numeric return PC.
+-    if (controlSerial != m_eeScheduler->controlTransferSerial())
+-        return false;
++        // A deeper recursive frame may yield at the caller's numeric return PC.
++        if (controlSerial != m_eeScheduler->controlTransferSerial())
++            return false;
++        if (targetFn == nullptr || ctx->pc == fallthroughPc)
++            break;
++
++        // The callee ended in a jump to another function: that one returns to this caller.
++        if (isStopRequested())
++            return false;
++        entryPc = ctx->pc;
++        pushDispatchPc(entryPc);
++    }
+ 
+     if (isStopRequested() || ctx->pc == 0u)
+     {
+@@ -2645,13 +2688,6 @@ void PS2Runtime::writeCop0Count(uint32_t value) noexcept
+     m_eeScheduler->writeCop0Count(value);
+ }
+ 
+-bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
+-{
+-    const bool due = m_eeScheduler->checkpointDue(cycles);
+-    if (due) m_eeScheduler->noteControlTransfer();
+-    return due;
+-}
+-
+ [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
+ {
+     const uint64_t currentTick = m_eeScheduler->currentVSyncTick();
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 4751609..c40a57f 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -112,3 +112,34 @@ namespace ps2vif1worker
+     // TransferState::mfifoCompletion; both complete through sync/poll like a VIF1 DMA.
+     void postMfifo(PS2Memory &memory, std::vector<uint8_t> &bytes, bool gif);
+ }
++
++// The EE clock steps at every guest call and loop turn. Timers advance lazily: cycles accumulate until the next enabled compare/overflow event (an exact
++// bound from cyclesUntilNextEeTimerInterrupt) or until a timer register is read or written. Tick
++// arithmetic carries its remainder exactly, so one step over N cycles equals N single-cycle steps.
++// The IPU's output release clock is lazy the same way: it accumulates while nothing observes the IPU
++// and is applied before any IPU access. With its output unchanged in between, one advance over N
++// cycles equals N small ones.
++struct LazyEeTimers
++{
++    const PS2Memory *owner = nullptr;
++    uint64_t pending = 0u;
++    uint64_t budget = 0u;
++    uint64_t ipuPending = 0u;
++    bool slowPath = true;  // fromIPU active or GIF FQC to clear: run the full checkpoint
++    bool gifFqcSet = true;
++    bool dmacCompleted = false; // a channel finished outside a guest store; its handlers are due
++};
++extern LazyEeTimers g_lazyEeTimers; // EE executor thread
++
++// PS2Memory::advanceEeTimers for the usual step, where nothing is due.
++inline uint32_t ps2AdvanceEeTimers(PS2Memory &memory, uint64_t eeCycles) noexcept
++{
++    LazyEeTimers &lazy = g_lazyEeTimers;
++    if (lazy.owner == &memory && !lazy.slowPath && !lazy.dmacCompleted && lazy.pending + eeCycles < lazy.budget) [[likely]]
++    {
++        lazy.pending += eeCycles;
++        lazy.ipuPending += eeCycles;
++        return 0u;
++    }
++    return memory.advanceEeTimers(eeCycles);
++}
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index ed73292..7061e86 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -1680,15 +1680,13 @@ void register_code_generator_tests()
+             // SET_GPR_U32(ctx, 31, 0xA008u);
+             // ctx->pc = 0xA004u;
+             // ... delay slot ...
+-            // runtime->dispatchGuestBranch(..., DirectCall, "JAL")
++            // runtime->dispatchGuestBranch(rdram, ctx, target, fallthrough)
+ 
+             t.IsTrue(generated.find("SET_GPR_U32(ctx, 31, 0xA008u);") != std::string::npos, "JAL should set RA");
+             t.IsTrue(generated.find("runtime->dispatchGuestBranch(rdram, ctx, 0xB000u") != std::string::npos,
+                      "JAL should dispatch through the runtime branch helper");
+-            t.IsTrue(generated.find("PS2Runtime::GuestBranchKind::DirectCall") != std::string::npos,
+-                     "JAL should identify itself as a direct call");
+-            t.IsTrue(generated.find("0xA000u, 0xA008u") != std::string::npos,
+-                     "JAL should pass call-site and fallthrough PCs to the runtime helper");
++            t.IsTrue(generated.find("0xB000u, 0xA008u)") != std::string::npos,
++                     "JAL should pass its fallthrough PC to the runtime helper");
+         });
+ 
+         tc.Run("JAL to a resolved syscall publishes fallthrough before the handler", [](TestCase &t) {
+@@ -1817,10 +1815,8 @@ void register_code_generator_tests()
+             t.IsTrue(generated.find("const uint32_t jumpTarget = GPR_U32(ctx, 4);") != std::string::npos, "JALR should read target from RS");
+             t.IsTrue(generated.find("SET_GPR_U32(ctx, 31, 0xD008u);") != std::string::npos, "JALR should set link register");
+             t.IsTrue(generated.find("runtime->dispatchGuestBranch(rdram, ctx, jumpTarget") != std::string::npos, "JALR should dispatch through runtime branch helper");
+-            t.IsTrue(generated.find("PS2Runtime::GuestBranchKind::IndirectCall") != std::string::npos,
+-                     "JALR should identify itself as an indirect call");
+-            t.IsTrue(generated.find("0xD000u, 0xD008u") != std::string::npos,
+-                     "JALR should pass call-site and fallthrough PCs to the runtime helper");
++            t.IsTrue(generated.find("jumpTarget, 0xD008u)") != std::string::npos,
++                     "JALR should pass its fallthrough PC to the runtime helper");
+             t.IsFalse(generated.find("jumpTarget == 0u") != std::string::npos,
+                       "JALR must not silently turn target 0 into a successful call return");
+         }); 
+@@ -2554,10 +2550,8 @@ void register_code_generator_tests()
+                       "unresolved JALR should not emit a broad local switch over every internal label");
+             t.IsTrue(generated.find("runtime->dispatchGuestBranch(rdram, ctx, jumpTarget") != std::string::npos,
+                      "unresolved JALR should dispatch through the runtime branch helper");
+-            t.IsTrue(generated.find("PS2Runtime::GuestBranchKind::IndirectCall") != std::string::npos,
+-                     "JALR should retain indirect-call dispatch kind");
+-            t.IsTrue(generated.find("0x1514u, 0x151Cu") != std::string::npos,
+-                     "JALR should pass call-site and fallthrough PCs to runtime dispatch");
++            t.IsTrue(generated.find("jumpTarget, 0x151Cu)") != std::string::npos,
++                     "JALR should pass its fallthrough PC to runtime dispatch");
+         });
+ 
+         tc.Run("JALR fallback should not expose epilogue tail-jump labels", [](TestCase &t) {

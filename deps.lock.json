@@ -4025,6 +4025,43 @@
           "ps2xRuntime/src/lib/ps2_savestate.cpp": "04d5303fa4b13d26b09cb03936d973cd1939b7669842865df02c926bde4db745"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0278-compact-ee-code-and-tail-jumps.patch",
+        "sha256": "a3c227b5cac45857f75d6ecbcadb888a00f000ea6269cd6b057ea0550a44cf4b",
+        "base_files": {
+          "ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h": "d7b82269838dd995d66be4edf92eb44a25e79ce04a987d80f398dade010f5565",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "e77b84dc12331b991bef3e3c5ea617811a8373189cf95963bdbd4b66cc6ac6c6",
+          "ps2xRecomp/src/lib/code_generator.cpp": "090b514cf9264416daa5a63e90b9104d33536f639cfa8a37077c4279770b2f26",
+          "ps2xRecomp/src/lib/control_flow_emitter.cpp": "49527f5ddabc8fa8c2271e18d2df3855ba32040091e6827f201521b97a6f97b4",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "3ab35900d8f62efcfefefffb32451cde97421716b1c44514aebb2c693ac1ef26",
+          "ps2xRuntime/include/ps2_cg.h": "3f72e33c9b41dd73e28003ca4ffb36c3b9de998551a792e0bbc3df6c0fd18e44",
+          "ps2xRuntime/include/ps2_runtime.h": "1b670d87bf4ac4bd92f11462c6762017331587397d4b075c6497cfcdd41744b3",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "989fe62ea1d2aa42f6c17d2cdcc807e90c66f67c07976a8a21fd83bf4a683093",
+          "ps2xRuntime/include/runtime/ee_aot.h": "dee251071c4bb0f6a415a106f34d970b93070bca4066c8705bd071bfe63c04c3",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "9725d0c674341f09a027fdf6b114cd9267a3cb430c801cf91dd1cc6b21bcf91d",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "b0494c0c14c44ae109c126f360ac3eda3962f972507a66bb9a545f3957a49200",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "d097acacfe2a5c0d0880f8ce9caaee076bae561290d06e829478448b485fc200",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "6fa8804da602ab8a4c819a4cb400a6d0e311342d06d22e609d86835ed4b1d182",
+          "ps2xTest/src/code_generator_tests.cpp": "52c880432c34a58d2ff4f76d0b4d71c429c764a26c14179beae2135104b935bf"
+        },
+        "files": {
+          "ps2xRecomp/include/ps2recomp/Emitters/control_flow_emitter.h": "31829ad2cdaa50c994971ad5e57a08da642fd09e6b588891bbebd106cf7ba8f5",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "f68411a895efe4d4fa567c18513f1e06aa59ec05e0a9ecb33ffae16abf508405",
+          "ps2xRecomp/src/lib/code_generator.cpp": "f3bb5f36f5479fb38012be8f2b3acbea9e617d6e0d391422f2b97fc432436be1",
+          "ps2xRecomp/src/lib/control_flow_emitter.cpp": "14844af16a91911d7831e463206a57b971241d144360fbbc26c84c12626fcb5e",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "2b0299dbfbb6db1e017211defc24017e760c8de3b9852e103a972285720baabf",
+          "ps2xRuntime/include/ps2_cg.h": "2bc44dc3893cf0568c03df51eb47361bcc75d1b2ae15b4da07969e85b156e79e",
+          "ps2xRuntime/include/ps2_runtime.h": "ae25417e8373462df3ef67633617f01c6ed747f67f5997856586263987936986",
+          "ps2xRuntime/include/ps2_runtime_macros.h": "68fa8aacc9cf7d652fb3e245090c750e248eda1fffb412c0e176feffa22af450",
+          "ps2xRuntime/include/runtime/ee_aot.h": "a59719cb97a8f282019a74b50528401e5ac3533390b2dc2a7190dd3aa40e4855",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "f8f7b4b19b141ccb03fbd7265e785b094325e78a9578520e60912460b92ee67d",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c997844652ac3e35afae709dfc0b8d5938e3e5aa9307a3c1433700985210849b",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "ee2859024d073d2eb3f3feae0db8eb33ac12b420f475f21c7e2a5b51bef0dd4e",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "f0cd644b265d407f9db9ed00994d235f6c7d3515ddd5c4a5d518729d8036de41",
+          "ps2xTest/src/code_generator_tests.cpp": "fcd0f623eaebc0404a21897349fe787462917985f7f8883dd495cada6eed04a2"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

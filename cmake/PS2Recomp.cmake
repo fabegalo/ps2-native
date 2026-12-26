@@ -138,6 +138,13 @@ set(PS2X_ENABLE_SCCACHE OFF CACHE BOOL "" FORCE)
 set(PS2X_ENABLE_AGRESSIVE_LOGS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${_ps2recomp}/ps2xIOP" ps2recomp/iop EXCLUDE_FROM_ALL)
 add_subdirectory("${_ps2recomp}/ps2xRuntime" ps2recomp/runtime EXCLUDE_FROM_ALL)
+# MSVC 14.52's <atomic> marks every operation as needing cmpxchg16b. Clang inlines a function only into code with the same
+# target features, so without -mcx16 each atomic load or store became a call. Every x64 CPU Windows 10 runs on has it.
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(PS2N_ATOMIC_OPTIONS -mcx16)
+endif()
+target_compile_options(ps2_iop PRIVATE ${PS2N_ATOMIC_OPTIONS})
+target_compile_options(ps2_runtime PRIVATE ${PS2N_ATOMIC_OPTIONS})
 # The offline VU recompiler, for ps2n and the tests.
 add_subdirectory("${_ps2recomp}/ps2xVu" ps2recomp/vu EXCLUDE_FROM_ALL)
 

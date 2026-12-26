@@ -1402,6 +1402,29 @@ void jump_to_entry(uint8_t *ram, R5900Context *context, PS2Runtime *runtime) {
 
 void legacy_entry(uint8_t *, R5900Context *, PS2Runtime *) {}
 
+// A chain of functions that each end in a jump to the next; the last one returns to $ra.
+uint32_t tail_chain_calls = 0u;
+uintptr_t tail_chain_low = 0u, tail_chain_high = 0u;
+void tail_chain(uint8_t *ram, R5900Context *context, PS2Runtime *runtime) {
+    const uintptr_t frame = reinterpret_cast<uintptr_t>(&ram);
+    tail_chain_low = tail_chain_calls ? std::min(tail_chain_low, frame) : frame;
+    tail_chain_high = tail_chain_calls ? std::max(tail_chain_high, frame) : frame;
+    if (++tail_chain_calls == 1000u) {
+        context->pc = 0x2008u;
+        return;
+    }
+    const uint32_t target = context->pc == 0x1000u ? 0x1010u : 0x1000u;
+    require(!runtime->dispatchGuestBranch(ram, context, target, 0x1008u, 0u,
+                                          PS2Runtime::GuestBranchKind::DirectJump, "Synthetic tail chain"),
+            "A jump out of a function ran on inside it");
+}
+
+void tail_chain_yield(uint8_t *ram, R5900Context *context, PS2Runtime *runtime) {
+    runtime->postEeEvent(EeEvent{EeEventType::ExternalWake, 0u, 0u});
+    (void)runtime->dispatchGuestBranch(ram, context, 0x1010u, 0x1008u, 0u,
+                                     PS2Runtime::GuestBranchKind::DirectJump, "Synthetic interrupted jump");
+}
+
 void yield_at_recursive_return(uint8_t *, R5900Context *context, PS2Runtime *runtime) {
     runtime->postEeEvent(EeEvent{EeEventType::ExternalWake, 0u, 0u});
     require(runtime->eeCheckpointDue(), "Synthetic recursive frame did not yield");
@@ -1427,7 +1450,63 @@ void dispatcher_resume_test() {
             "Yield in a deeper frame was mistaken for its caller's return");
     require(invoke(legacy_entry) && context.pc == 0x2008u,
             "Legacy handler without a transfer lost its return convention");
-    g_ps2RecompiledFunctionTable[0x1000u >> 2u] = nullptr;
+
+    // The caller's native frame survives its callee's tail jumps, on a stack that does not grow with them.
+    g_ps2RecompiledFunctionTable[0x1010u >> 2u] = tail_chain;
+    tail_chain_calls = 0u;
+    require(invoke(tail_chain) && context.pc == 0x2008u && tail_chain_calls == 1000u,
+            "A callee that ended in a tail jump did not return to its caller");
+    require(tail_chain_low == tail_chain_high, "Tail jumps grew the native stack");
+    tail_chain_calls = 0u;
+    require(!invoke(tail_chain_yield) && context.pc == 0x1010u && tail_chain_calls == 0u,
+            "A due event did not stop at a tail jump");
+    // The generated code's call form.
+    runtime->eeScheduler().reset(runtime->memory().getRDRAM(), context);
+    g_ps2RecompiledFunctionTable[0x1000u >> 2u] = tail_chain;
+    require(runtime->dispatchGuestBranch(runtime->memory().getRDRAM(), &context, 0x1000u, 0x2008u) &&
+            context.pc == 0x2008u && tail_chain_calls == 1000u, "The short call form lost its callee's return");
+    g_ps2RecompiledFunctionTable[0x1000u >> 2u] = g_ps2RecompiledFunctionTable[0x1010u >> 2u] = nullptr;
+}
+
+// Generated code reaches RAM inline and everything else out of line; both must see the same bytes.
+void guest_access_test() {
+    auto console = std::make_unique<PS2Runtime>();
+    PS2Runtime *runtime = console.get();
+    require(runtime->memory().initialize(), "Guest access memory initialization");
+    uint8_t *rdram = runtime->memory().getRDRAM();
+    R5900Context context;
+    R5900Context *ctx = &context;
+    const auto word = [&](uint32_t address) {
+        uint32_t value = 0u;
+        std::memcpy(&value, rdram + address, sizeof(value));
+        return value;
+    };
+    // Cached, uncached, and uncached accelerated addresses name the same RAM.
+    for (const uint32_t mirror : {0x00000000u, 0x20000000u, 0x30000000u}) {
+        const uint32_t at = 0x4000u | mirror;
+        WRITE32(at, 0x11223344u + mirror);
+        WRITE64(at + 8u, 0x0102030405060708ull + mirror);
+        WRITE128(at + 16u, _mm_set_epi32(4, 3, 2, static_cast<int>(mirror)));
+        WRITE16(at + 4u, 0xBEEFu);
+        WRITE8(at + 7u, 0x5Au);
+        require(word(0x4000u) == 0x11223344u + mirror && READ32(at) == word(0x4000u) && READ32(0x4000u) == word(0x4000u) &&
+                READ64(at + 8u) == 0x0102030405060708ull + mirror && READ16(at + 4u) == 0xBEEFu && READ8(at + 7u) == 0x5Au &&
+                word(0x4010u) == mirror && word(0x401Cu) == 4u &&
+                static_cast<uint32_t>(_mm_extract_epi32(READ128(at + 16u), 2)) == 3u, "A RAM mirror lost a guest access");
+    }
+    // LQ and SQ ignore the low address bits.
+    WRITE128(0x402Bu, _mm_set1_epi32(77));
+    require(word(0x4020u) == 77u && word(0x402Cu) == 77u && word(0x4030u) == 0u &&
+            _mm_cvtsi128_si32(READ128(0x4027u)) == 77, "A quadword access kept its low address bits");
+    // Scratchpad is another memory at every size.
+    WRITE32(0x70000010u, 0xCAFEF00Du);
+    WRITE128(0x70000020u, _mm_set1_epi32(9));
+    require(READ32(0x70000010u) == 0xCAFEF00Du && READ8(0x70000013u) == 0xCAu &&
+            _mm_cvtsi128_si32(READ128(0x70000020u)) == 9 && word(0x10u) != 0xCAFEF00Du, "Scratchpad access reached RAM");
+    // Constants the loader rewrites are read from the code in RAM.
+    const uint32_t instruction = 0x3C04A5B6u;
+    std::memcpy(rdram + 0x5000u, &instruction, sizeof(instruction));
+    require(static_cast<uint16_t>(PS2_CODE_FIELD(0x5000u)) == 0xA5B6u, "A relocated constant was not read from RAM");
 }
 
 // A thread entry the recompiler missed is reported for learning, not silently refused.
@@ -1849,6 +1928,7 @@ int main(int argc, char** argv) {
         }
         io_register_table_test();
         missing_thread_entry_test();
+        guest_access_test();
         require(device_boundary_test() == 0, "SPU2 DMA/register boundary regression");
         require(csr_test() == 0, "CSR regression");
         vif_stream_test();

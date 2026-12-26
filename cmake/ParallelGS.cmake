@@ -4,6 +4,7 @@ add_library(ps2n_parallel_gs STATIC "${PROJECT_SOURCE_DIR}/src/host/parallel_gs.
 target_include_directories(ps2n_parallel_gs PRIVATE "${PS2N_PS2RECOMP_DIR}/ps2xRuntime/src/lib/gs")
 target_include_directories(ps2n_parallel_gs PUBLIC "${PROJECT_SOURCE_DIR}/src/host")
 target_link_libraries(ps2n_parallel_gs PRIVATE ps2_runtime)
+target_compile_options(ps2n_parallel_gs PRIVATE ${PS2N_ATOMIC_OPTIONS})
 # LINK_ONLY belongs in the interface (also supported by CMake 3.21).
 add_library(ps2n_gs_host_link INTERFACE)
 target_link_libraries(ps2n_gs_host_link INTERFACE "$<LINK_ONLY:ps2n_parallel_gs>")
@@ -24,7 +25,11 @@ function(ps2n_add_parallel_gs)
             RENDERDOC_CAPTURE VULKAN_DXGI_INTEROP INSTALL_TARGETS INSTALL_EXE_TARGETS)
         set(GRANITE_${_feature} OFF CACHE BOOL "" FORCE)
     endforeach()
+    # Granite is full of atomics (see PS2Recomp.cmake); the option must not reach this directory's other targets.
+    get_directory_property(_options COMPILE_OPTIONS)
+    add_compile_options(${PS2N_ATOMIC_OPTIONS})
     add_subdirectory("${PROJECT_SOURCE_DIR}/external/parallel-gs" parallel-gs EXCLUDE_FROM_ALL)
+    set_directory_properties(PROPERTIES COMPILE_OPTIONS "${_options}")
     add_granite_offline_tool(ps2n-gs-replay
         "${PROJECT_SOURCE_DIR}/external/parallel-gs/tools/gs_dump_replayer.cpp")
     target_link_libraries(ps2n-gs-replay PRIVATE parallel-gs parallel-gs-dump)
