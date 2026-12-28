@@ -31,7 +31,7 @@ class PortablePreparation(unittest.TestCase):
             root = Path(directory)
             output = root / 'clean package'
             for target in ('linux-x64', 'macos-arm64'):
-                payload = output / target
+                payload = output / target / 'Contents/MacOS' if target.startswith('macos') else output / target
                 prefix = 'CMake.app/Contents/' if target.startswith('macos') else ''
                 for tool, paths in {
                         'python': ['bin/python3.15', 'lib/python3.15/LICENSE.txt',
@@ -53,7 +53,10 @@ class PortablePreparation(unittest.TestCase):
                     package.portable_tools(payload, output, target, fetch)
                     link.assert_called_once_with('python3.15')
                     self.assertEqual(run.call_count, 3)
-                tools = payload / 'tools'
+                tools = payload.parent / 'Resources/tools' if prefix else payload / 'tools'
+                if prefix:
+                    self.assertFalse((payload / 'tools').exists())
+                    self.assertEqual(package.tool_directory(payload, True), tools)
                 self.assertTrue((tools / 'python/lib/python3.15/json/__init__.py').exists())
                 self.assertFalse((tools / 'python/lib/python3.15/test').exists())
                 self.assertTrue((tools / 'cmake/share/cmake-3.31/Modules/CMake.cmake').exists())

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launched only on a preparation request, preserving the original ps2n arguments.
 set -eu
-root=$(cd -- "$(dirname -- "$1")" && pwd -P)
+root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 export PATH="$root/tools/python/bin:$root/tools/cmake/bin:$root/tools:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONHOME PYTHONPATH
