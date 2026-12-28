@@ -68,12 +68,15 @@ int main(int argc, char** argv) {
             "  \"InitThread@0x2000\",\r\n]\r\n"
             "entry_points = [\"entry@0x3000\"]\r\n[mmio]\r\n\"0x4000\" = \"reg\"\r\n";
         auto legacyConfig = currentConfig;
+        // A config of before the option also gains it: a symbol's name alone replaces no routine.
+        auto restoredConfig = currentConfig;
+        restoredConfig.insert(restoredConfig.find("stubs = ["), "symbol_stubs = false\r\n");
         legacyConfig.insert(legacyConfig.find("\r\n]\r\n") + 2,
             "  \"sceSdRemoteInit@0x5000\",\r\n  \"sceSdRemote@0x6000\",\r\n"
             "  \"memcpy@0x7000\",\r\n  \"scePad2Init@0x8000\",\r\n");
         write_text(owned / "config.toml", legacyConfig);
         require(restore_runtime_stubs(game), "Legacy library stubs were not restored");
-        require(read_text(owned / "config.toml") == currentConfig,
+        require(read_text(owned / "config.toml") == restoredConfig,
                 "Stub migration changed runtime services, learned entries or settings");
         const auto configTime = fs::last_write_time(owned / "config.toml");
         require(!restore_runtime_stubs(game), "Current stub policy was not idempotent");

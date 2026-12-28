@@ -861,6 +861,25 @@ std::vector<ExecModule> xff_modules(const Game& game) {
     return modules;
 }
 
+// The disc's other EE executables, which its boot program may start with LoadExecPS2 (a movie player, a launcher).
+std::vector<fs::path> disc_programs(const Game& game) {
+    std::vector<fs::path> files;
+    const auto root = game.dir / "cd";
+    if (game.browser() || !fs::exists(root)) return files;
+    for (const auto& item : fs::recursive_directory_iterator(root)) {
+        if (!item.is_regular_file() || item.file_size() > 0x02000000u ||
+            fs::equivalent(item.path(), root / from_utf8(game.elf))) continue;
+        std::ifstream input(item.path(), std::ios::binary);
+        char magic[4]{};
+        if (!input.read(magic, 4) || std::string_view(magic, 4) != "\177ELF") continue;
+        try { (void)parse_ee_elf(read_file(item.path())); }
+        catch (const std::exception&) { continue; }  // an IOP module, or data no loader would accept
+        files.push_back(item.path());
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
 // VU programs are compiled by the offline VU recompiler into vu/programs_<n>.cpp: the microcode found in the
 // game executable and its xff2 modules (ps2n_vu_discover.h), so the first run already has it. Preparation reads
 // only the original files; what a session ran without a translation (vu/programs.txt) is a diagnostic, never an
@@ -870,23 +889,27 @@ void generate_vu_programs(const Game& game, const std::vector<uint8_t>& unpacked
     // The content's own executable; for the Browser also every disc prepared for its session, so a game started
     // from the Browser runs the same compiled programs as when launched directly.
     std::vector<fs::path> sources{game.dir / "cd" / from_utf8(game.elf)};
+    for (auto& program : disc_programs(game)) sources.push_back(std::move(program));
     if (game.browser() && fs::exists(game.dir / "session"))
         for (const auto& disc : fs::directory_iterator(game.dir / "session")) {
             if (disc.path().extension() != ".txt") continue;
             const auto fields = read_receipt(disc.path(), "ps2n-console-disc-v1",
                 {"id", "sha256", "elf_sha256", "game_directory", "elf", "cd_image", "guest", "disc_type", "image_size"});
-            const fs::path content = from_utf8(fields.at("game_directory"));
             sources.push_back(from_utf8(fields.at("elf")));
+            for (auto& program : disc_programs(load_game(fields.at("game_directory")))) sources.push_back(std::move(program));
         }
     std::vector<ps2n_vu::Program> programs;
     std::map<std::pair<uint32_t, std::vector<uint32_t>>, size_t> index;
+    std::set<fs::path> scanned;
     for (const auto& elf_path : sources) {
         std::vector<uint8_t> elf;
         if (fs::is_regular_file(elf_path)) elf = read_file(elf_path);
         // Packed OSDSYS keeps VU uploads in the payload extracted from ROM0. Never mix it into a disc.
         if (elf_path == sources.front()) ps2n_vu::append_image(elf, unpacked);
-        for (const auto& module : xff_files(elf_path.parent_path()))
-            ps2n_vu::append_image(elf, read_file(module));
+        // Its modules belong to a boot program; another executable of the disc only brings its own microcode.
+        if (scanned.insert(elf_path.parent_path()).second)
+            for (const auto& module : xff_files(elf_path.parent_path()))
+                ps2n_vu::append_image(elf, read_file(module));
         auto discovery = ps2n_vu::discover(elf);
         if (discovery.images)
             std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images ("
@@ -956,6 +979,8 @@ void generate_vu_programs(const Game& game, const std::vector<uint8_t>& unpacked
 
 bool add_entry_points(const Game& game, const std::set<std::string>& targets);
 
+void prepare_disc_programs(const Game& game);
+
 void prepare_module(const ExecModule& module) {
     ps2native::create_directories(module.game.dir / module.game.native_output);
     // A recapture can list more starts (code pointers); keep the entry points learned since.
@@ -963,7 +988,14 @@ void prepare_module(const ExecModule& module) {
     else (void)add_entry_points(module.game, module.entries);
     run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
         module.game.dir, module.game.dir / "recomp.log");
-    if (!generation_current(module.game)) recompile(module.game);
+    if (generation_current(module.game)) return;
+    try { recompile(module.game); }
+    catch (...) {
+        // CMake configures every module folder: one without sources would stop the build of the other games.
+        const auto output = module.game.dir / module.game.native_output;
+        if (!fs::exists(output / "register_functions.cpp")) fs::remove_all(output);
+        throw;
+    }
 }
 
 bool restore_runtime_stubs(const Game& game);
@@ -991,10 +1023,12 @@ void ensure_prepared(Game& game, bool configure = false) {
                 const auto content = load_game(fields.at("game_directory"));
                 for (const auto& module : loaded_modules(content)) prepare_module(module);
                 for (const auto& module : xff_modules(content)) prepare_module(module);
+                prepare_disc_programs(content);
             }
         }
         for (const auto& module : loaded_modules(game)) prepare_module(module);
         for (const auto& module : xff_modules(game)) prepare_module(module);
+        prepare_disc_programs(game);
     };
     apply_build_environment();
     // Configuring requires every captured module translated, and building the tools configures.
@@ -1080,22 +1114,29 @@ bool restore_runtime_stubs(const Game& game) {
     const auto path = game.dir / "config.toml";
     std::istringstream original(read_text(path));
     std::string config;
-    bool in_stubs = false;
+    bool in_stubs = false, declared = false, general = false;
     int removed = 0;
     for (std::string line; std::getline(original, line);) {
+        const bool cr = line.ends_with('\r');
+        if (cr) line.pop_back();
+        const std::string end = cr ? "\r\n" : "\n";
+        // An executable that kept its symbols follows the same list: a name alone replaces nothing.
+        if (line == "symbol_stubs = false") { declared = true; continue; }
         if (line.starts_with("stubs = [")) in_stubs = line.find(']') == line.npos;
         else if (line.starts_with("]")) in_stubs = false;
         else if (in_stubs && !runtime_owned_stub(line)) { ++removed; continue; }
-        config += line + "\n";
+        config += line + end;
+        if (line != "[general]") continue;
+        general = true;
+        config += "symbol_stubs = false" + end;
     }
-    if (!removed) return false;
+    if (!removed && (declared || !general)) return false;
     write_text(path, config);
-    std::cout << "Restored " << removed << " guest library functions to the current preparation policy\n";
+    if (removed) std::cout << "Restored " << removed << " guest library functions to the current preparation policy\n";
     return true;
 }
 
-void analyze(const Game& game) {
-    const auto elf = game.dir / "cd" / from_utf8(game.elf);
+void analyze(const Game& game, const fs::path& elf) {
     run_tool(analyzer(), {path_utf8(elf), "config.toml"}, game.dir, game.dir / "analyzer.log");
     std::istringstream original(read_text(game.dir / "config.toml"));
     std::string config;
@@ -1110,6 +1151,8 @@ void analyze(const Game& game) {
     write_text(game.dir / "config.toml", config);
     restore_runtime_stubs(game);
 }
+
+void analyze(const Game& game) { analyze(game, game.dir / "cd" / from_utf8(game.elf)); }
 
 Game prepare_browser(const fs::path& rom0, const std::string& profile, const fs::path& nvm, bool build_content = true) {
     const auto firmware = load_browser_firmware_files(rom0, profile, nvm);
@@ -1222,6 +1265,7 @@ Game prepare(const fs::path& input) {
     // Re-analysis rewrites config.toml from the original files alone: no entry point of an earlier preparation or
     // session carries over (the imports of modules prepared from the disc are declared again when they build).
     analyze(game);
+    fs::remove_all(game.dir / "programs");  // generated; the disc's other executables are analyzed again too
     write_text(game.dir / "game.txt", disc_metadata(game));
 
     std::cout << "Recompiling with PS2Recomp...\n";
@@ -1230,8 +1274,8 @@ Game prepare(const fs::path& input) {
     return game;
 }
 
-std::string prepare_console_elf(const Game& game) {
-    const auto executable = fs::absolute(game.dir / "cd" / from_utf8(game.elf));
+// `game.dir` holds the analysis of `executable`.
+std::string prepare_console_elf(const Game& game, const fs::path& executable) {
     const auto elf = parse_ee_elf(read_file(executable));
     uint32_t base = 0x02000000u, end = 0;
     for (const auto& segment : elf.segments) {
@@ -1264,6 +1308,49 @@ std::string prepare_console_elf(const Game& game) {
     return identity;
 }
 
+std::string prepare_console_elf(const Game& game) {
+    return prepare_console_elf(game, fs::absolute(game.dir / "cd" / from_utf8(game.elf)));
+}
+
+// programs/<name>.txt names each for the build and the running game; programs/<name>/ holds its analysis.
+void prepare_disc_programs(const Game& game) {
+    const auto root = game.dir / "cd", receipts = game.dir / "programs";
+    std::set<fs::path> current;
+    for (const auto& file : disc_programs(game)) {
+        const auto guest = path_utf8(fs::relative(file, root));
+        const auto executable = fs::absolute(file);
+        const auto hash = sha256_file(executable);
+        Game program;
+        program.id = hash.substr(0, 16);
+        program.dir = receipts / program.id;
+        const auto receipt = receipts / (program.id + ".txt");
+        ps2native::create_directories(program.dir);
+        if (!fs::exists(program.dir / "config.toml")) {
+            std::cout << "Analyzing " << guest << "...\n";
+            analyze(program, executable);
+            restore_heuristic_stores(program);
+        }
+        restore_runtime_stubs(program);
+        std::string identity;
+        try { identity = prepare_console_elf(program, executable); }
+        catch (const fs::filesystem_error&) { throw; }
+        catch (const std::runtime_error& error) {
+            // The game itself is complete. A switch to this program stops with a message, as for any unprepared one.
+            std::cout << "Skipping " << guest << ", which cannot be translated: " << error.what() << "\n";
+            continue;
+        }
+        const auto text = "ps2n-disc-program-v1\nsha256=" + identity + "\nelf_sha256=" + hash +
+            "\nelf=" + path_utf8(executable) + "\nguest=" + guest + "\n";
+        if (!fs::exists(receipt) || read_text(receipt) != text) write_text(receipt, text);
+        current.insert(receipt.filename());
+    }
+    if (!fs::exists(receipts)) return;
+    std::vector<fs::path> stale;
+    for (const auto& item : fs::directory_iterator(receipts))
+        if (item.path().extension() == ".txt" && !current.contains(item.path().filename())) stale.push_back(item.path());
+    for (const auto& receipt : stale) fs::remove(receipt);
+}
+
 void prepare_console_disc(const Game& browser, const Game& game, uint8_t media_type) {
     restore_runtime_stubs(game);
     const auto identity = prepare_console_elf(game);
@@ -1293,6 +1380,7 @@ void prepare_console_firmware(const Game& browser) {
     const auto executable = program.dir / "cd" / program.elf;
     if (!fs::exists(executable) || sha256_file(executable) != sha256_hex(bytes)) write_file_atomically(executable, bytes);
     if (!fs::exists(program.dir / "config.toml")) analyze(program);
+    restore_runtime_stubs(program);
     const auto identity = prepare_console_elf(program);
     const auto receipt = "ps2n-console-rom-v1\nname=PS2LOGO\nsha256=" + identity +
         "\nelf_sha256=" + sha256_hex(bytes) + "\nelf=" + path_utf8(fs::absolute(executable)) + "\n";

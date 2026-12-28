@@ -1,0 +1,46 @@
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index 6c37031..ba1b391 100644
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -194,6 +194,8 @@ namespace ps2recomp
+         bool patchSyscalls = false;
+         bool patchCop0 = true;
+         bool patchCache = true;
++        // A symbol whose name has a runtime handler becomes a stub even when `stubs` does not list it.
++        bool symbolStubs = true;
+         std::vector<std::string> skipFunctions;
+         std::unordered_map<uint32_t, std::string> patches;
+         std::vector<std::string> stubImplementations;
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index 8aa251e..cf8daf7 100644
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -83,6 +83,7 @@ namespace ps2recomp
+             config.patchSyscalls = toml::find_or<bool>(general, "patch_syscalls", config.patchSyscalls);
+             config.patchCop0 = toml::find_or<bool>(general, "patch_cop0", config.patchCop0);
+             config.patchCache = toml::find_or<bool>(general, "patch_cache", config.patchCache);
++            config.symbolStubs = toml::find_or<bool>(general, "symbol_stubs", config.symbolStubs);
+             // Raw images captured after the game linked them list the import sites it may relink later.
+             // Kind 1 marks a word the game's loader relocates but whose linked value stays valid relative to
+             // the module (calls inside a relocatable module): translated statically, never compared.
+@@ -333,6 +334,7 @@ namespace ps2recomp
+         general["patch_syscalls"] = config.patchSyscalls;
+         general["patch_cop0"] = config.patchCop0;
+         general["patch_cache"] = config.patchCache;
++        general["symbol_stubs"] = config.symbolStubs;
+         general["skip"] = config.skipFunctions;
+         general["stubs"] = config.stubImplementations;
+         general["entry_points"] = config.entryPointHints;
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index 15a5831..b3fcfa1 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -2545,7 +2545,7 @@ namespace ps2recomp
+         {
+             return true;
+         }
+-        return ps2_runtime_calls::isStubName(function.name);
++        return m_config.symbolStubs && ps2_runtime_calls::isStubName(function.name);
+     }
+ 
+     bool PS2Recompiler::IsCorrectnessCriticalFunctionName(const std::string &name)

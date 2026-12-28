@@ -7,8 +7,8 @@ import tempfile
 
 
 def elf(words=(0x03e00008, 0), table_flags=None,
-        table_words=(0x100020, 0x100040, 0x100061, 0x200000, 0x100064)):
-    strings = b'\0_start\0'
+        table_words=(0x100020, 0x100040, 0x100061, 0x200000, 0x100064), symbol=b'_start'):
+    strings = b'\0' + symbol + b'\0'
     names = b'\0.text\0.symtab\0.strtab\0.shstrtab\0.data\0'
     data = bytearray(0x100)
     code_size = len(words) * 4
@@ -56,6 +56,16 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
         assert result.returncode == 0, result.stdout + result.stderr
         return {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
                 for p in (root / 'generated').iterdir() if p.suffix in ('.h', '.cpp')}
+
+    # An executable that kept its symbols: a known name replaces the routine only when the list says so.
+    (root / 'named.elf').write_bytes(elf(symbol=b'sceGsResetGraph'))
+    for option, replaced in (('', True), ('symbol_stubs = false\n', False)):
+        (root / 'named.toml').write_text(
+            f'[general]\n{option}input = "named.elf"\noutput = "named/"\nstubs = []\n')
+        result = subprocess.run([recompiler, 'named.toml'], cwd=root, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        text = ''.join(p.read_text() for p in (root / 'named').glob('*.cpp'))
+        assert ('ps2_stubs::sceGsResetGraph(' in text) == replaced, (option, replaced)
 
     before = run('sceIpuSync')
     def describe():

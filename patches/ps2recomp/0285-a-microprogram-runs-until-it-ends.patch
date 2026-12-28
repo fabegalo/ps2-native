@@ -1,0 +1,59 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 563d392..69a1535 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -112,6 +112,18 @@ struct ProgramHeader
+ namespace
+ {
+     constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
++
++    // A microprogram runs until it ends, however long it is: one VU1 start can draw a whole screen. Only one that
++    // has run for a second of console time without ending is given up, so that it cannot hang the host.
++    constexpr uint32_t kVuRunawayCycles = 294912000u;
++
++    void reportRunawayVu(const char *unit, const VU1State &state, uint64_t cycles)
++    {
++        static std::atomic<uint32_t> reports{0};
++        if (cycles >= kVuRunawayCycles && reports.fetch_add(1u, std::memory_order_relaxed) < 8u)
++            std::cerr << '[' << unit << "] a microprogram did not end within a second of console time, pc=0x"
++                      << std::hex << state.pc << std::dec << std::endl;
++    }
+     constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
+     constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
+     constexpr uint32_t kGuestHeapHardLimit = 0x01F00000u;
+@@ -863,9 +875,11 @@ bool PS2Runtime::syncCoreSubsystems()
+                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+                                      m_vu1.state().tBitEnabled =
+                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
++                                     const uint64_t startedAt = m_vu1.state().cycles;
+                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
++                                                   m_gs, &m_memory, startPC, top, itop, kVuRunawayCycles);
++                                     reportRunawayVu("vu1", m_vu1.state(), m_vu1.state().cycles - startedAt);
+                                      const uint32_t stopBits =
+                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+                                          (m_vu1.state().stoppedByT ? 0x0400u : 0u);
+@@ -883,9 +897,11 @@ bool PS2Runtime::syncCoreSubsystems()
+                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+                                      m_vu1.state().tBitEnabled =
+                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
++                                     const uint64_t resumedAt = m_vu1.state().cycles;
+                                      m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
+                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+-                                                  m_gs, &m_memory, top, itop, 65536);
++                                                  m_gs, &m_memory, top, itop, kVuRunawayCycles);
++                                     reportRunawayVu("vu1", m_vu1.state(), m_vu1.state().cycles - resumedAt);
+                                      const uint32_t stopBits =
+                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+                                          (m_vu1.state().stoppedByT ? 0x0400u : 0u);
+@@ -1780,7 +1796,8 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
+     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+                       vu0Data, PS2_VU0_DATA_SIZE,
+                       m_gs, &m_memory,
+-                      startPC, 0u, ctx->vu0_itop, 65536);
++                      startPC, 0u, ctx->vu0_itop, kVuRunawayCycles);
++    reportRunawayVu("vu0", m_vu0.state(), m_vu0.state().cycles);
+     copyVu0StateToContext(m_vu0.state(), ctx);
+ }
+ 

@@ -1,0 +1,24 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index b21cc2e..1a0d55e 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -3937,6 +3937,10 @@ void PS2Memory::registerCodeRegion(uint32_t start, uint32_t end)
+         }
+     }
+ 
++    // Code loaded over an earlier image replaces it whole: what is left of that image is data to its successor.
++    std::erase_if(m_codeRegions, [&](const CodeRegion &existing)
++                  { return existing.start < end && start < existing.end; });
++
+     CodeRegion region;
+     region.start = start;
+     region.end = end;
+@@ -3988,7 +3992,7 @@ void PS2Memory::markModified(uint32_t address, uint32_t size)
+         for (uint32_t addr = overlapStart; addr < overlapEnd; addr += 4)
+         {
+             size_t bitIndex = (addr - region.start) / 4;
+-            if (bitIndex < region.modified.size())
++            if (bitIndex < region.modified.size() && !region.modified[bitIndex])
+             {
+                 region.modified[bitIndex] = true;
+                 RUNTIME_LOG("Marked code at " << std::hex << addr << std::dec << " as modified");

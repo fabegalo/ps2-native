@@ -1,0 +1,101 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 10b0dad..b21cc2e 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -317,6 +317,15 @@ namespace
+                    : address;
+     }
+ 
++    // MADR once a channel has moved `quadwords` from `address`: just past them, wrapping inside the scratchpad.
++    inline uint32_t dmaRegisterPast(uint32_t address, uint32_t quadwords)
++    {
++        const uint32_t end = address + quadwords * 16u;
++        return (address >= PS2_SCRATCHPAD_BASE && address < PS2_SCRATCHPAD_BASE + PS2_SCRATCHPAD_SIZE)
++                   ? 0x80000000u | ((end - PS2_SCRATCHPAD_BASE) & (PS2_SCRATCHPAD_SIZE - 1u))
++                   : end;
++    }
++
+     inline DmaTagView decodeDmaTag(uint64_t tag)
+     {
+         DmaTagView out{};
+@@ -2204,6 +2213,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 if (mode == 0 && qwc > 0)
+                 {
+                     enqueueTransfer(madr, qwc);
++                    m_ioRegisters[channelBase + 0x10u] = dmaRegisterPast(madr, qwc & 0xFFFFu);
+                 }
+                 else if (mode == 1)
+                 {
+@@ -2274,6 +2284,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ 
+                     int tagsProcessed = 0;
+                     uint32_t lastTagUpper = (chcr >> 16) & 0xFFFFu;
++                    uint32_t finalMadr = m_ioRegisters[channelBase + 0x10u];
+                     bool stalled = false;
+                     if (m_stalledDrainChannel == channelBase)
+                         m_stalledDrainChannel = 0u;
+@@ -2399,6 +2410,9 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+ 
+                         if (hasPayload)
+                             appendData(dataAddr, tagQwc);
++                        // Every tag loads MADR, also one without data: a completion handler may look there for
++                        // the list that ended.
++                        finalMadr = dmaRegisterPast(dataAddr, tagQwc);
+                         if (irq && tieEnabled)
+                             endChain = true;
+                         if (endChain)
+@@ -2410,6 +2424,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                                   << " exceeded " << kMaxChainTags << " tags; treating it as cyclic" << std::endl;
+                     if (stalled)
+                         m_stalledDrainChannel = channelBase;
++                    m_ioRegisters[channelBase + 0x10] = finalMadr;
+                     m_ioRegisters[channelBase + 0x30] = dmaRegisterAddress(tagAddr);
+                     m_ioRegisters[channelBase + 0x40] = dmaRegisterAddress(asr0);
+                     m_ioRegisters[channelBase + 0x50] = dmaRegisterAddress(asr1);
+@@ -2445,6 +2460,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                 else if (qwc > 0)
+                 {
+                     enqueueTransfer(madr, qwc);
++                    m_ioRegisters[channelBase + 0x10u] = dmaRegisterPast(madr, qwc & 0xFFFFu);
+                 }
+ 
+                 const bool autoProcessTransfers =
+@@ -3507,6 +3523,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+ 
+     uint32_t imageDataAddr = 0u;
+     uint32_t finalTadr = payloadTagAddr;
++    uint32_t finalMadr = 0u;
+     uint32_t lastTagUpper = payloadTag.upper;
+     if (payloadTag.id == 4u && dmaStallBlocks(GIF_CHANNEL, ps2DmacAddressToEe(payloadTag.addr), payloadTag.qwc))
+         return false; // let the general chain walker park on the stall
+@@ -3523,12 +3540,14 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+             return false;
+         }
+         finalTadr = (terminalTag.id == 0u) ? (terminalTagAddr + 16u) : terminalTagAddr;
++        finalMadr = (terminalTag.id == 0u) ? terminalTag.addr : terminalTagAddr + 16u;
+         lastTagUpper = terminalTag.upper;
+     }
+     else if (payloadTag.id == 7u)
+     {
+         imageDataAddr = payloadTagAddr + 16u;
+         finalTadr = payloadTagAddr;
++        finalMadr = dmaRegisterPast(imageDataAddr, imageQwc);
+     }
+     else
+     {
+@@ -3544,6 +3563,7 @@ bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint3
+     m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
+     gs.uploadImageNative(setupRegs[0], setupRegs[1], setupRegs[2], setupRegs[3], imageData, imageBytes);
+ 
++    m_ioRegisters[GIF_CHANNEL + 0x10u] = finalMadr;
+     m_ioRegisters[GIF_CHANNEL + 0x30u] = finalTadr;
+     m_ioRegisters[GIF_CHANNEL + 0x40u] = 0u;
+     m_ioRegisters[GIF_CHANNEL + 0x50u] = 0u;
+@@ -3628,6 +3648,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+     m_seenGifCopy = true;
+     m_gifCopyCount.fetch_add(1, std::memory_order_relaxed);
+ 
++    m_ioRegisters[GIF_CHANNEL + 0x10u] = dmaRegisterPast(tadr + 16u, tag.qwc);
+     m_ioRegisters[GIF_CHANNEL + 0x30u] = tadr;
+     m_ioRegisters[GIF_CHANNEL + 0x40u] = 0u;
+     m_ioRegisters[GIF_CHANNEL + 0x50u] = 0u;

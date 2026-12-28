@@ -153,6 +153,32 @@ int main() {
         require(reset && devices.disc->type == 0x12, "RESET changed the inserted medium");
         std::memcpy(ram + 0x1e0000, "host:unprepared", 16);
         rejects([&] { session.loadExecutable(*runtime, request); });
+        // A game started directly: the other executables of its disc, and back to its own.
+        const auto programReceipt = "ps2n-disc-program-v1\nsha256=" + identity + "\nelf_sha256=" + sha256_hex(elf) +
+            "\nelf=" + path_utf8(executable) + "\nguest=FAKE.ELF\n";
+        ps2native::create_directories(directory / "programs");
+        write(directory / "programs" / "fake.txt", programReceipt);
+        auto boot = elf;
+        boot[0x104] = 0x21;  // another image: only the build's own table can run it
+        write_file_atomically(directory / "cd" / "BOOT.ELF", boot);
+        const host::DiscPrograms programs(directory, directory / "cd" / "BOOT.ELF");
+        const auto start = [&](const char* name) {
+            std::memcpy(ram + 0x1e0000, name, std::strlen(name) + 1);
+            std::memcpy(ram + 0x1e0100, "argument", 9);
+            std::memcpy(ram + 0x1e0200, &pointer, 4);
+            programs.loadExecutable(*runtime, request);
+        };
+        start("cdrom0:\\FAKE.ELF;1");
+        require(runtime->cpu().pc == 0x100000 && runtime->lookupFunction(0x100000) == target && ram[0x100004] == 0,
+            "A disc program did not run its prepared module");
+        start("cdrom0:\\boot.elf;1");
+        require(runtime->cpu().pc == 0x100000 && !runtime->eeScheduler().executableModule(0x100000, ram) &&
+            ram[0x100004] == 0x21, "The boot executable was not loaded again");
+        require(!runtime->hasFunction(0x100000) || runtime->lookupFunction(0x100000) != target,
+            "The boot executable kept the disc program's functions");
+        require(runtime->memory().isCodeAddress(0x100000) && !runtime->memory().isCodeAddress(0x10000c),
+            "Code areas of the replaced executable outlived it");
+        rejects([&] { start("cdrom0:\\OTHER.ELF;1"); });
         std::cout << "PASS console media, request bounds, argv, prepared handoff and retained IOP/time\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n'; return 1;

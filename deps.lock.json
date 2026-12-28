@@ -4109,6 +4109,54 @@
           "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "ab468ea5b4cd470861e7cbe25f0e42665aa8d297167dade5bf7516131cbef957"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0282-finished-dma-leaves-madr-past-its-data.patch",
+        "sha256": "a0fc578d4ddfb7496e67e230b5f576e80d25e2b43b5a8daa9363bd8c7622add7",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "5956e84f5645ea94e48bcb1a316c494afc99c858c5748a9d62752edb8f96e7bc"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "a954f16c4bd00682878840df3a591c464b673bc5e68d93cad9ca79b30293f673"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0283-a-symbol-name-alone-replaces-no-routine.patch",
+        "sha256": "dfd53835917507939d060c434c9e927b514c747012ef14e156fcd634996a9220",
+        "base_files": {
+          "ps2xRecomp/include/ps2recomp/types.h": "d54b40b1b6f3b7fe2d8914ee57c769b5e7daae98dbd05c13314a35b461a852e1",
+          "ps2xRecomp/src/lib/config_manager.cpp": "88671281cc29ee92b805aa8d61a97f83d533cd73c8f0cf533e6859f3db237af1",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "596f98d36f36a9ea8fc4fc847809cbb6d9f3e98d54072e4e4ab44451184701f1"
+        },
+        "files": {
+          "ps2xRecomp/include/ps2recomp/types.h": "8f11159828d3daf2b9a23a14fb99ff8673ad7623b9fb7d3c15b56ff468214668",
+          "ps2xRecomp/src/lib/config_manager.cpp": "78fe06c51247d72c14d78bf51f51e534c23ace60cf0b31a2835f17696542ec4f",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "3894e352ddc644f8e5cb03d1a68d2c1d1849bdff5dec770aa8f5e34896ef7478"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0284-a-loaded-program-replaces-the-code-under-it.patch",
+        "sha256": "c011cfcd27e9722c50e0bfb57771c8f805340bba906c76ec2f08ed1327a4410e",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "a954f16c4bd00682878840df3a591c464b673bc5e68d93cad9ca79b30293f673"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c3400abb59d195f78263f6ef580f51c6480053476f987e1f3dfd7d0f2a45d9c7"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0285-a-microprogram-runs-until-it-ends.patch",
+        "sha256": "0cbdec2ded47975210eb7e55ce9d4ee332220c98d8039ef6d7b2507d47c7c632",
+        "base_files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "ee2859024d073d2eb3f3feae0db8eb33ac12b420f475f21c7e2a5b51bef0dd4e"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "22c19e6a888e467a7257843efc923151440d659c2ec7681a1ce00c4948095551"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
