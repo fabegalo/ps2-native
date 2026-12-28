@@ -311,6 +311,35 @@ std::string firmware_metadata(const Game& game) {
         "\nnvm_sha256=" + game.nvm_sha256 + "\n";
 }
 
+// The IOP module at the start of `data`, as long as its own ELF tables say (the extent the IOP's loader reads).
+std::span<const uint8_t> iop_module_at(std::span<const uint8_t> data) {
+    const auto read = [&](uint64_t at, unsigned size) {
+        uint32_t value = 0;
+        for (unsigned i = 0; i < size; ++i) value |= uint32_t{data[at + i]} << (8u * i);
+        return value;
+    };
+    constexpr uint8_t magic[] = {0x7F, 'E', 'L', 'F', 1, 1, 1};
+    if (data.size() < 52 || !std::equal(std::begin(magic), std::end(magic), data.begin())) return {};
+    const auto type = read(16, 2);
+    if ((type != 1u && type != 0xFF80u && type != 0xFF81u) || read(18, 2) != 8u || read(20, 4) != 1u) return {};
+    const uint64_t programs = read(28, 4), sections = read(32, 4);
+    const uint32_t program_size = read(42, 2), program_count = read(44, 2);
+    const uint32_t section_size = read(46, 2), section_count = read(48, 2);
+    if ((program_count && program_size < 32u) || (section_count && section_size < 40u)) return {};
+    uint64_t end = std::max({uint64_t{52}, programs + uint64_t{program_size} * program_count,
+                             sections + uint64_t{section_size} * section_count});
+    if (end > data.size()) return {};
+    for (uint32_t i = 0; i < section_count; ++i) {
+        const auto at = sections + uint64_t{section_size} * i;
+        if (read(at + 4, 4) != 8u) end = std::max(end, uint64_t{read(at + 16, 4)} + read(at + 20, 4)); // not SHT_NOBITS
+    }
+    for (uint32_t i = 0; i < program_count; ++i) {
+        const auto at = programs + uint64_t{program_size} * i;
+        end = std::max(end, uint64_t{read(at + 4, 4)} + read(at + 16, 4));
+    }
+    return end <= data.size() ? data.first(static_cast<size_t>(end)) : std::span<const uint8_t>{};
+}
+
 void append_resident_iop_modules(std::string& metadata, const BiosImage& bios, const fs::path& cd) {
     // Direct game startup still depends on these original ROM services when its EE libraries bind them.
     for (const auto* name : {"FILEIO", "LOADFILE", "CDVDFSV", "SIFMAN", "SIFCMD"}) {
@@ -326,17 +355,31 @@ void append_resident_iop_modules(std::string& metadata, const BiosImage& bios, c
         if (file.is_symlink() || !file.is_regular_file()) continue;
         auto extension = file.path().extension().wstring();
         std::transform(extension.begin(), extension.end(), extension.begin(), std::towupper);
-        if (extension != L".IMG" || file.file_size() > 64u * 1024u * 1024u) continue;
+        const bool image = extension == L".IMG";
+        // A package of modules is small: the IOP has 2 MiB for all of them.
+        if (extension == L".IRX" || file.file_size() > (image ? 64u : 4u) * 1024u * 1024u) continue;
         const auto data = read_text(file.path());
         const auto* begin = reinterpret_cast<const uint8_t*>(data.data());
-        const auto modules = ps2x::iop::sifReplacements({begin, data.size()});
-        if (!modules) continue;
-        for (const auto module : {modules->manager, modules->command}) {
-            if (module.empty()) continue;
-            metadata += "iop_disc_module=" + std::to_string(module.data() - begin) + ":" +
+        const auto record = [&](std::span<const uint8_t> module) {
+            const auto view = "iop_disc_module=" + std::to_string(module.data() - begin) + ":" +
                 std::to_string(module.size()) + ":" + sha256_hex(module) + ":" +
                 path_utf8(file.path().lexically_relative(cd)) + "\n";
+            if (metadata.find(view) == std::string::npos) metadata += view;
+        };
+        if (!image) {
+            // Modules a game packs in a file of its own and loads from EE RAM. An executable's are found when it builds.
+            if (data.starts_with("\177ELF")) continue;
+            for (size_t at = 0; (at = data.find("\177ELF", at)) != data.npos;) {
+                const auto module = iop_module_at({begin + at, data.size() - at});
+                if (!module.empty()) record(module);
+                at += std::max<size_t>(module.size(), 4);
+            }
+            continue;
         }
+        const auto modules = ps2x::iop::sifReplacements({begin, data.size()});
+        if (!modules) continue;
+        for (const auto module : {modules->manager, modules->command})
+            if (!module.empty()) record(module);
     }
 }
 

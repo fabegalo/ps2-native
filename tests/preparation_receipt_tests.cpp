@@ -63,6 +63,24 @@ int main(int argc, char** argv) {
         residentMetadata = "id=fixture\n";
         append_resident_iop_modules(residentMetadata, residentRom, owned / "cd");
         require(residentMetadata == "id=fixture\n", "Missing ROM modules were invented");
+        // Two IOP modules in a file of the game's own, with other data around them.
+        std::string packed(52 + 40 + 9, '\0');
+        const auto put = [&](size_t at, uint32_t value, unsigned size) {
+            for (unsigned i = 0; i < size; ++i) packed[at + i] = static_cast<char>(value >> (8 * i));
+        };
+        packed.replace(0, 7, std::string("\177ELF\1\1\1", 7));
+        put(16, 0xFF80u, 2); put(18, 8, 2); put(20, 1, 4); put(32, 52, 4); put(46, 40, 2); put(48, 1, 2);
+        put(52 + 4, 1, 4); put(52 + 16, 92, 4); put(52 + 20, 9, 4); // one section, nine bytes at the end
+        auto second = packed; second.back() = 'x';
+        write_text(owned / "cd/MODULES.PAK", "PAK header\177ELF?" + packed + "between" + second + "after");
+        append_resident_iop_modules(residentMetadata, residentRom, owned / "cd");
+        const auto packedView = [&](size_t at, const std::string& module) {
+            return "iop_disc_module=" + std::to_string(at) + ":101:" + sha256_hex(std::span(
+                reinterpret_cast<const uint8_t*>(module.data()), module.size())) + ":MODULES.PAK\n";
+        };
+        require(residentMetadata == "id=fixture\n" + packedView(15, packed) + packedView(15 + 101 + 7, second),
+                "Modules packed in a disc file were not found");
+        fs::remove(owned / "cd/MODULES.PAK");
         const std::string currentConfig = "[general]\r\nstubs = [\r\n"
             "  # Keep runtime services\r\n  \"sceSifCallRpc@0x1000\",\r\n"
             "  \"InitThread@0x2000\",\r\n]\r\n"
