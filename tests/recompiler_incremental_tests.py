@@ -150,6 +150,13 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
         assert b'0x100060' not in registration, 'Unaligned data became a callback'
         assert b'0x100064' not in registration, 'A callback split a call from its delay slot'
         assert b'0x200000' not in registration, 'Table data became callable code'
+    # Words of an executable .data that look like a routine, with a pointer to them, are still data.
+    (root / 'fixture.elf').write_bytes(elf(words, 7,
+        (0x100020, 0x200010, 0, 0, 0x27bdfff0, 0xffbf0000, 0x03e00008, 0x27bd0010)))
+    registration = run('sceIpuInit')['register_functions.cpp'][0]
+    end = int(registration.split(b'g_ps2RecompiledFunctionTableEnd = 0x', 1)[1].split(b'u', 1)[0], 16)
+    assert b'{8u, ' in registration, 'A callback in an executable .data was lost'  # 0x100020
+    assert end < 0x200000, 'Initialized data was translated as code'
     # GCC 2.x nonvirtual member pointers contain a signed this adjustment, index -1,
     # and a code pointer. An isolated descriptor needs no neighbouring callback.
     words = [0x03e00008, 0] + [0] * 126

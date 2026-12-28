@@ -2028,6 +2028,16 @@ static void pending_iop_rpc_completion_test() {
     scheduler.setFunctionOverride(0x4004,api_rpc_worker_exit);
     EeThreadCreateParams worker{}; worker.entry=0x4000; worker.stack=0x90000;
     worker.stackSize=0x1000; worker.priority=64; worker.gp=0x7777;
+    {
+        // The console's kernel takes any priority from 0 to 127; God Hand's sound library starts its threads at 0.
+        EeThreadCreateParams highest=worker; highest.priority=0;
+        const int id=scheduler.createThread(highest);
+        int previous=-1; uint32_t stack=0;
+        require(id>0 && scheduler.changePriority(id,5,false,previous)==0 && previous==0 &&
+                scheduler.changePriority(id,0,false,previous)==0 && previous==5,"Thread priority zero was refused");
+        require(scheduler.changePriority(id,128,false,previous)<0,"Thread priority 128 was accepted");
+        require(scheduler.deleteThread(id,stack)==0,"Thread at priority zero could not be deleted");
+    }
     const int thread=scheduler.createThread(worker);
     require(thread>0 && scheduler.startThread(thread,0,context,false)==0,"RPC worker creation failed");
     scheduler.run();
@@ -2135,6 +2145,18 @@ static void native_sif_command_test() {
         std::memcpy(ram + 0xa000, dma, sizeof(dma));
         require(call(ps2_stubs::sceSifSetDma, 0xa000, 1) != 0, "SIF packet DMA failed");
     };
+    // Two transfers in a row: the second waits for the first, and each ends after its time on the bus.
+    const auto block = runtime->allocateIopMemory(4096);
+    const uint32_t blocks[] = {0x9000, block, 4096, 0};
+    std::memcpy(ram + 0xa000, blocks, sizeof blocks);
+    scheduler.accountCycles(4096); // the commands sent above leave the bus
+    const auto first = call(ps2_stubs::sceSifSetDma, 0xa000, 1), second = call(ps2_stubs::sceSifSetDma, 0xa000, 1);
+    const auto status = [&](uint32_t id) { return static_cast<int32_t>(call(ps2_stubs::sceSifDmaStat, id)); };
+    require(status(first) == 0 && status(second) > 0, "A SIF transfer was over as it started");
+    scheduler.accountCycles(4096 * 2);
+    require(status(first) < 0 && status(second) == 0, "A queued SIF transfer did not start after the one before it");
+    scheduler.accountCycles(4096 * 2);
+    require(status(second) < 0, "A SIF transfer never ended");
     const uint32_t init[] = {20, 0, 0x80000002, 0, sifReceive};
     send(init, mailbox);
     scheduler.run();

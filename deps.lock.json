@@ -4230,6 +4230,43 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "5e06196adab9c3cd878545e8fa4a88352c55086b4ff57c114bc20cfdd827f643"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0291-an-executable-data-section-is-still-data.patch",
+        "sha256": "348e63ab84d24f506eab809bf97c8ce84a19c7c9e92077265ff1f9a88c7ff765",
+        "base_files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "b15ef64b0faaa544dccaa9ce70d630c3a566255ea5619ebd0fd5349ba6a6806c"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/elf_parser.cpp": "f4b8ec907d1c3be8311951cc1d460c2dcc6c7d5db3defe72642841bd1c8d51e3"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0292-sif-transfers-take-their-time-on-the-bus.patch",
+        "sha256": "980e754aea50ba80351cf85225114f8c6106915063876b84100ddf91c8117916",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "d6dba7aa03b93ad9addce79ab39300055934c111f8d87ada0642443b1e1f8748",
+          "ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp": "16e71b24abd7830e98cb8a69317ec93dac056a71d6f11cafb2f5d6d117808c28",
+          "ps2xTest/src/ps2_sif_dma_tests.cpp": "da6b39673e9f5a48a161c103e570c199ad096007d724a7ccb83b95b124ebd22d"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7621ace99ba44ffa16b953902d39d063fe622a2f9eccce571aa615e79519e52d",
+          "ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp": "64adc86aa4c7ee9623daf32c4a66ca58f84d8e5930c36ade663b149afc504e74",
+          "ps2xTest/src/ps2_sif_dma_tests.cpp": "ebfb660851d45b94414ca09154c5a9442b195ea3b5cbb1b7d87ce17dd2ea1b56"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0293-zero-is-a-thread-priority.patch",
+        "sha256": "d8523d589f2118f6ec68c5e8cb5b533ca66af8c7254f222768a9a7a6b876c0cb",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "7af1475fa7e477ef1bcfb2a7a96b7d70eaad916de9e87ca936d714e6f517111e"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "08fbf27e1af18429094d8905a86e5c7f33319d740fd39d8120a1dc9c7b72d87f"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

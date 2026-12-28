@@ -1,0 +1,38 @@
+diff --git a/ps2xRecomp/src/lib/elf_parser.cpp b/ps2xRecomp/src/lib/elf_parser.cpp
+index 219229c..e08c4fe 100644
+--- a/ps2xRecomp/src/lib/elf_parser.cpp
++++ b/ps2xRecomp/src/lib/elf_parser.cpp
+@@ -2106,6 +2106,17 @@ namespace ps2recomp
+     {
+     }
+ 
++    namespace
++    {
++        // Linker scripts that keep VU microcode in .data mark all of it executable. It is still initialized data:
++        // read as code, a table of 240 KiB became one function that took the compiler minutes.
++        bool IsWritableDataSection(const ELFIO::section *section)
++        {
++            const std::string name = section->get_name();
++            return (section->get_flags() & ELFIO::SHF_WRITE) != 0 && (name == ".data" || name.rfind(".data.", 0) == 0);
++        }
++    }
++
+     bool ElfParser::isExecutableSection(const ELFIO::section *section) const
+     {
+         if ((section->get_flags() & ELFIO::SHF_EXECINSTR) == 0)
+@@ -2118,13 +2129,13 @@ namespace ps2recomp
+         const std::string name = section->get_name();
+         const bool vuText = name == ".vutext" || name.rfind(".vutext.", 0) == 0;
+         const bool dvpOverlay = name == ".DVP.overlay" || name.rfind(".DVP.overlay.", 0) == 0;
+-        return !vuText && !dvpOverlay;
++        return !vuText && !dvpOverlay && !IsWritableDataSection(section);
+     }
+ 
+     bool ElfParser::isDataSection(const ELFIO::section *section) const
+     {
+         return (section->get_flags() & ELFIO::SHF_ALLOC) != 0 &&
+-               !(section->get_flags() & ELFIO::SHF_EXECINSTR);
++               (!(section->get_flags() & ELFIO::SHF_EXECINSTR) || IsWritableDataSection(section));
+     }
+ 
+     std::vector<Function> ElfParser::extractFunctions() const

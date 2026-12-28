@@ -1,0 +1,165 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 6c88033..b5b9d42 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -321,6 +321,7 @@ public:
+     uint64_t controlTransferSerial() const noexcept { return m_controlTransferSerial; }
+     void noteControlTransfer() noexcept { ++m_controlTransferSerial; }
+     uint32_t readCop0Count() const noexcept;
++    uint64_t guestCycle() const noexcept { return m_eeCycle; } // EE thread only
+     void writeCop0Count(uint32_t value) noexcept;
+     [[nodiscard]] bool isExecutingGuest() const noexcept;
+ 
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+index 9d58a47..8c85c87 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/SIF.cpp
+@@ -12,6 +12,7 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <cstdio>
++#include <deque>
+ #include <limits>
+ #include <vector>
+ 
+@@ -40,6 +41,15 @@ namespace ps2_stubs
+ 
+         std::mutex g_sifDmaTransferMutex;
+         uint32_t g_nextSifDmaTransferId = 1u;
++        // The data is copied at once, but the guest sees each transfer take its time on the bus, one after another:
++        // God Hand waits for its transfer to be under way before it goes on, and never saw that happen.
++        struct SifDmaTiming
++        {
++            uint32_t id;
++            uint64_t start, end; // EE cycles
++        };
++        std::deque<SifDmaTiming> g_sifDmaRunning;
++        constexpr uint64_t kSifCyclesPerByte = 2u; // 32 bits per IOP cycle, an eighth of the EE's clock
+         std::mutex g_sifCmdStateMutex;
+         std::unordered_map<uint32_t, uint32_t> g_sifSregs;
+         struct SifCmdHandler
+@@ -102,7 +112,14 @@ namespace ps2_stubs
+             }
+         } g_sifStateInitializer;
+ 
+-        uint32_t allocateSifDmaTransferId()
++        // Call with g_sifDmaTransferMutex held.
++        void dropFinishedSifDma(uint64_t now)
++        {
++            while (!g_sifDmaRunning.empty() && g_sifDmaRunning.front().end <= now)
++                g_sifDmaRunning.pop_front();
++        }
++
++        uint32_t startSifDmaTransfer(PS2Runtime &runtime, uint64_t bytes)
+         {
+             std::lock_guard<std::mutex> lock(g_sifDmaTransferMutex);
+             uint32_t id = g_nextSifDmaTransferId++;
+@@ -110,6 +127,10 @@ namespace ps2_stubs
+             {
+                 id = g_nextSifDmaTransferId++;
+             }
++            const uint64_t now = runtime.eeScheduler().guestCycle();
++            dropFinishedSifDma(now);
++            const uint64_t start = g_sifDmaRunning.empty() ? now : g_sifDmaRunning.back().end;
++            g_sifDmaRunning.push_back({id, start, start + bytes * kSifCyclesPerByte});
+             return id;
+         }
+ 
+@@ -232,7 +253,7 @@ namespace ps2_stubs
+         if (!transfer(packet, mailbox, words.data(), size)) return;
+         if (traceCommand()) std::fprintf(stderr, "[SIF1] id=%x bytes=%u mailbox=%x\n", cid, size, mailbox);
+         ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 6u);
+-        setReturnS32(ctx, static_cast<int32_t>(allocateSifDmaTransferId()));
++        setReturnS32(ctx, static_cast<int32_t>(startSifDmaTransfer(*runtime, uint64_t{extra} + size)));
+     }
+ 
+     // Savestate: the EE SIF command layer the game registered (handlers, buffers, SREGs).
+@@ -273,12 +294,15 @@ namespace ps2_stubs
+         in.pod(g_sifCmdBuffer); in.pod(g_sifSysCmdBuffer); in.pod(g_sifCmdInitialized);
+         std::lock_guard<std::mutex> dmaLock(g_sifDmaTransferMutex);
+         in.pod(g_nextSifDmaTransferId);
++        g_sifDmaRunning.clear();
+     }
+ 
+     void resetSifState()
+     {
+         std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
+         seedDefaultSifRegsLocked();
++        std::lock_guard<std::mutex> dmaLock(g_sifDmaTransferMutex);
++        g_sifDmaRunning.clear();
+     }
+ 
+     bool dispatchSifCommand(uint8_t *rdram,
+@@ -400,11 +424,19 @@ namespace ps2_stubs
+     void sceSifDmaStat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         (void)rdram;
+-        (void)runtime;
+-        (void)getRegU32(ctx, 4); // trid
+-
+-        // Transfers are applied immediately by sceSifSetDma in this runtime.
+-        setReturnS32(ctx, -1);
++        const uint32_t id = getRegU32(ctx, 4);
++        // Above zero while the transfer waits behind others, zero while it runs, negative once it is done.
++        int32_t status = -1;
++        if (runtime)
++        {
++            std::lock_guard<std::mutex> lock(g_sifDmaTransferMutex);
++            const uint64_t now = runtime->eeScheduler().guestCycle();
++            dropFinishedSifDma(now);
++            for (const SifDmaTiming &transfer : g_sifDmaRunning)
++                if (transfer.id == id)
++                    status = transfer.start <= now ? 0 : 1;
++        }
++        setReturnS32(ctx, status);
+     }
+ 
+     void sceSifExecRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+@@ -764,6 +796,7 @@ namespace ps2_stubs
+ 
+         std::array<Ps2SifDmaTransfer, 32u> pending{};
+         uint32_t pendingCount = 0u;
++        uint64_t totalBytes = 0u;
+         bool ok = true;
+         for (uint32_t i = 0; i < count; ++i)
+         {
+@@ -795,6 +828,7 @@ namespace ps2_stubs
+             }
+ 
+             pending[pendingCount++] = xfer;
++            totalBytes += sizeBytes;
+         }
+ 
+         if (ok)
+@@ -850,7 +884,7 @@ namespace ps2_stubs
+ 
+         ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 6u);
+ 
+-        setReturnS32(ctx, static_cast<int32_t>(allocateSifDmaTransferId()));
++        setReturnS32(ctx, runtime ? static_cast<int32_t>(startSifDmaTransfer(*runtime, totalBytes)) : 0);
+     }
+ 
+     void sceSifSetIopAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+diff --git a/ps2xTest/src/ps2_sif_dma_tests.cpp b/ps2xTest/src/ps2_sif_dma_tests.cpp
+index 233368d..7f250cc 100644
+--- a/ps2xTest/src/ps2_sif_dma_tests.cpp
++++ b/ps2xTest/src/ps2_sif_dma_tests.cpp
+@@ -136,7 +136,7 @@ void register_ps2_sif_dma_tests()
+ {
+     MiniTest::Case("PS2SifDma", [](TestCase &tc)
+     {
+-        tc.Run("sceSifSetDma copies payload and sceSifDmaStat reports complete", [](TestCase &t)
++        tc.Run("sceSifSetDma copies payload and sceSifDmaStat follows the transfer", [](TestCase &t)
+         {
+             TestEnv env;
+ 
+@@ -177,6 +177,9 @@ void register_ps2_sif_dma_tests()
+ 
+             setRegU32(env.ctx, 4, static_cast<uint32_t>(dmaId));
+             ps2_stubs::sceSifDmaStat(env.rdram.data(), &env.ctx, &env.runtime);
++            t.Equals(getRegS32(env.ctx, 2), 0, "sceSifDmaStat should be zero while the transfer runs");
++            env.runtime.eeScheduler().accountCycles(static_cast<uint32_t>(payload.size() * 2u));
++            ps2_stubs::sceSifDmaStat(env.rdram.data(), &env.ctx, &env.runtime);
+             t.IsTrue(getRegS32(env.ctx, 2) < 0, "sceSifDmaStat should be negative when transfer is complete");
+         });
+ 
