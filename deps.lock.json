@@ -4157,6 +4157,79 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "22c19e6a888e467a7257843efc923151440d659c2ec7681a1ce00c4948095551"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0286-gs-commands-without-a-cast-per-register.patch",
+        "sha256": "43288d08bbac785139a2922c9ed701388c38d8c7bc86a826b79e3b3c3c883bed",
+        "base_files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "dff0c4a5150fc202a104e3c0ddb25fbb0311a398c3b09ca711b189c6d3c727ca",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "0929bb64977deb02cbb00a10071ccbd0005ba35599473507c94933ae788d44b4"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/gs/gs_frontend.h": "f1a3a6889d0d48012db003207c96e35cc18e2beb7df575191e05e1c1ded3e1d2",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "adbead5f0d983cb6db62073c1808e467ba08f4f184efa0ba2b9a39d5993bc914"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0287-make-up-fields-lost-to-a-long-wait.patch",
+        "sha256": "ce09ff1ef8dc05a689ee81913240fa7498dd061bd939b56eda3481b081c839df",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "247d520aa3aa661a7fe73ba731f83c7315da3b9bf9d9738cdb9e3357a82a9fb2"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "c669c00763962e9459e5e981ce1d9c91262f44ae1107a26543e5d9c1f522c54e"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0288-give-the-wait-for-a-screen-readback-to-the-guest-clock.patch",
+        "sha256": "9f5e132545c145c46447ae98dc246c4c9f960592d187e2a5982cf68dbbcb967b",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7cb1d61b87b86f492b4ce9a29fea08a00087d7f82417fdb7a29555f0f7c5fc46",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "c669c00763962e9459e5e981ce1d9c91262f44ae1107a26543e5d9c1f522c54e",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "e895c038c6594df3ec7b121787fa9251acd5d5ba98cf13fbc52c0909cea2f254",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "c3400abb59d195f78263f6ef580f51c6480053476f987e1f3dfd7d0f2a45d9c7",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "c10a51173ceb44c8f826b4ac4ccbe41edf3d2f666c5cb31f9756a7e3063244dc"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "79b4d28456bb097d3467f599d1484297ed084f1a9e91d280941f8615c277b952",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "1414aa10252c0f47ab0873db5ff22bcba97e558a24095184023bd1189cbb54f4",
+          "ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp": "cfe3b6b31cbacd1a806bd77e738d2fe26ed31a700d5e6dc78e8be70446fa96ee",
+          "ps2xRuntime/src/lib/ps2_memory.cpp": "b04e1fb3293d080e82e3829bb98d4d8aa8f5e5acea76def1712c32f06c223816",
+          "ps2xRuntime/src/lib/ps2_transfer_state.h": "91eb7486e2490c9169a74ef74a785f2f6ac2e81530a0d7f5eaac4f71a8742f9f"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0289-the-gs-thread-goes-on-once-a-frame-is-captured.patch",
+        "sha256": "b7573936f021e6be4c95fe218dc5c7b80cbadb3146ea41e47f160827fa494dba",
+        "base_files": {
+          "ps2xRuntime/include/runtime/gs/gs_types.h": "a1fb959202ff282e1e689104d64a2863bc5516e8e44ee18f55ec27755c499630",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "c4ce1e5b910140b097388796e1a0693438ad1bf9fd9262328eedfa330bca9590"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/gs/gs_types.h": "1f79c8d59571d6c314ce4cdaab55e87a47a803078406bdc68ee7ada52e75381f",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "2933662c966fa8d6954dd146ff4c7ebd30f96f21413a6a2699cbbf6c7601a3e1"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0290-a-register-poll-reaches-its-event-in-fewer-turns.patch",
+        "sha256": "db47975416c353c3f55633624e940368235fe949aee2586899e8464c92bdcdb7",
+        "base_files": {
+          "ps2xRuntime/include/ps2_runtime.h": "ae25417e8373462df3ef67633617f01c6ed747f67f5997856586263987936986",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "79b4d28456bb097d3467f599d1484297ed084f1a9e91d280941f8615c277b952",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "1414aa10252c0f47ab0873db5ff22bcba97e558a24095184023bd1189cbb54f4",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "22c19e6a888e467a7257843efc923151440d659c2ec7681a1ce00c4948095551"
+        },
+        "files": {
+          "ps2xRuntime/include/ps2_runtime.h": "626895dbd79aa0854ccf65492e729a46129a18cbf517a08c06a329af578471e3",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "d6dba7aa03b93ad9addce79ab39300055934c111f8d87ada0642443b1e1f8748",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "7af1475fa7e477ef1bcfb2a7a96b7d70eaad916de9e87ca936d714e6f517111e",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "5e06196adab9c3cd878545e8fa4a88352c55086b4ff57c114bc20cfdd827f643"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

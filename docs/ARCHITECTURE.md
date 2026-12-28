@@ -61,7 +61,7 @@
 **Estado implementado — patches 0010–0047 (13/11/2026).**
 
 - IOP AOT (0024–0030): registro por conteúdo, emissor offline R3000A, verificação de relocação e do código em RAM, despacho paginado, IRX embutidos em ELF EE e API `ps2x_add_iop_aot_module`. Os IRX do Super inicializam sem instruções decodificadas; os do God passam pela preparação, sem execução certificada.
-- EE (0031–0041): tabela de funções compacta e preparação incremental por hash de entradas; módulos EE planos por console (`ps2x_add_ee_aot_module`); ExecPS2 para imagem preparada e verificada; recusa explícita de LoadExecPS2/ExecPS2 não preparados; handshake SIF nativo; grupos unity estáveis.
+- EE (0031–0041): tabela de funções compacta e preparação incremental por hash de entradas; módulos EE planos por console (`ps2x_add_ee_aot_module`); ExecPS2 para imagem preparada e verificada; LoadExecPS2 para os outros programas do disco, preparados com o jogo; recusa explícita de LoadExecPS2/ExecPS2 não preparados; handshake SIF nativo; grupos unity estáveis.
 - BIOS: `ps2n prepare-bios|bios <ROM0> <perfil> <NVM>` valida revisão/perfil/NVM, captura e verifica o OSDSYS descompactado e o executa. Chega a `SifIopSync` (RESET `rom0:UDNL rom0:OSDCNF`) aguardando BOOTEND, sem comandos GS: **não há tela do Browser**.
 - GS CPU (0042–0044): conversão única para circuitos idênticos e pipeline de pixel inline no MSVC Release; ganho modesto.
 - paraLLEl-GS (0046–0047): testes Vulkan sintéticos passam na RTX 4070; no Super a VRAM ainda diverge do GS de CPU (11–12 de 16 blocos de 256 KiB iguais em vsync 127/239). Experimental.

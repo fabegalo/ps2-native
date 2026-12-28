@@ -22,6 +22,7 @@ public:
     std::shared_future<void> released = release.get_future().share();
     std::atomic<int> writes{0};
     bool failWrites = false, failPresent = false;
+    int writesAwaited = 0; // nonzero: the frame is captured at once, and Present waits for this many writes
     void Initialize(uint8_t*, uint32_t) override {}
     void Reset() override {}
     void Submit(const GSPrimitiveBatch&) override {}
@@ -31,7 +32,13 @@ public:
     void Flush() override {}
     void TextureFlush() override {}
     void Sync(GSSyncReason) override {}
-    PresentationFrame Present(const GSPresentationRequest&) override {
+    PresentationFrame Present(const GSPresentationRequest& request) override {
+        if (writesAwaited) {
+            request.captured();
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (writes < writesAwaited && std::chrono::steady_clock::now() < limit) std::this_thread::yield();
+            return {};
+        }
         entered.set_value();
         released.wait();
         if (failPresent) throw std::runtime_error("present");
@@ -225,6 +232,19 @@ int main() try {
             async.WriteVram(0, 0, 1, 0, 0, 1);
             async.Sync(GSSyncReason::DebugReadback);
             check(held->writes == 1, "The GS thread stopped after a failed presentation");
+        }
+    }
+    // Once the backend has the frame, the GS thread runs the next commands while the presenter still waits for pixels.
+    {
+        auto backend = std::make_unique<HeldPresentation>();
+        auto* held = backend.get();
+        GSAsyncBackend async(std::move(backend));
+        for (int frame = 1; frame <= 3; ++frame) {
+            held->writesAwaited = frame;
+            async.MarkPresentation();
+            async.WriteVram(0, 0, 1, 0, 0, 1);
+            (void)async.PresentAtMark({});
+            check(held->writes == frame, "A captured frame still held the GS thread");
         }
     }
     // Session startup may configure the default CPU renderer, but must keep an attached backend across resets.

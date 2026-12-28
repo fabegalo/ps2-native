@@ -28,13 +28,15 @@
 
 namespace {
 class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
-    struct DeviceLock : std::lock_guard<std::recursive_mutex> {
-        explicit DeviceLock(std::recursive_mutex& mutex) : std::lock_guard<std::recursive_mutex>(mutex) {
+    struct DeviceLock : std::unique_lock<std::recursive_mutex> {
+        explicit DeviceLock(std::recursive_mutex& mutex) : std::unique_lock<std::recursive_mutex>(mutex) {
             // EE and presentation use one serialized Granite command-pool index.
             Util::register_thread_index(0);
         }
     };
     static constexpr uint32_t vramSize = 4 * 1024 * 1024;
+    // Each submission takes one, and a scene has several: with two the GS thread stood waiting for the GPU.
+    static constexpr unsigned frameContexts = 4;
     const GSRegisters& registers_;
     bool enhanced_;
     std::filesystem::path pipelineCache_;
@@ -344,7 +346,7 @@ public:
             Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
             throw std::runtime_error("paraLLEl-GS Vulkan device initialization failed");
         device_.set_context(context_);
-        device_.init_frame_contexts(2);
+        device_.init_frame_contexts(frameContexts);
         if (direct) {
             direct_ = std::make_unique<GsDirect>(context_, device_);
             std::cerr << "[ps2n-gpu] direct presentation via " << instanceExtensions[1] << '\n';
@@ -623,9 +625,14 @@ public:
             Vulkan::Fence completion;
             device_.submit(cmd, &completion);
             if (!completion) throw std::runtime_error("GS scanout submission fence missing");
+            // The copy is queued: later packets cannot reach it, so they need not wait for the pixels.
+            scanout.image.reset();
+            device_.next_frame_context();
+            lock.unlock();
+            if (request.captured) request.captured();
             const auto submitted = now();
             completion->wait();
-            if (profile_) waits_ += now() - submitted;
+            const auto waited = now();
             const void* pixels = device_.map_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
             if (!pixels) throw std::runtime_error("GS scanout mapping failed");
             std::memcpy(frame.pixels.data(), pixels, frame.pixels.size());
@@ -633,9 +640,12 @@ public:
             // CRT output is opaque; GS framebuffer alpha must not become window transparency.
             for (size_t i = 3; i < frame.pixels.size(); i += 4)
                 frame.pixels[i] = 255;
+            lock.lock();
+            if (profile_) waits_ += waited - submitted;
+        } else {
+            scanout.image.reset();
+            device_.next_frame_context();
         }
-        scanout.image.reset();
-        device_.next_frame_context();
         if (profile_) {
             const auto end = now();
             const auto interval = end - (previous_ == Clock::time_point{} ? begin : previous_);

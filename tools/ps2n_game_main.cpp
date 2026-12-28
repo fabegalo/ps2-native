@@ -62,8 +62,8 @@ void ps2n_hw_watch(uint8_t* rdram, uint32_t guest, std::vector<std::pair<uintptr
 
 namespace {
 // Whether EE RAM holds this executable's code: its executable sections (section headers of an ELF32 MIPS file)
-// compared word by word, allowing one word in a thousand the game patched itself. Empty when it does; also
-// empty for an executable without section headers, which nothing here can compare.
+// compared word by word, allowing one word in fifty the game wrote itself (SWAT keeps display lists and a texture
+// there). Empty when it does; also empty for an executable without section headers, which nothing here can compare.
 std::string ps2n_state_holds_elf(const std::vector<uint8_t>& elf, const uint8_t* rdram) {
     const auto read = [&](size_t at, size_t size) {
         uint32_t value = 0;
@@ -87,7 +87,7 @@ std::string ps2n_state_holds_elf(const std::vector<uint8_t>& elf, const uint8_t*
             differing += std::memcmp(elf.data() + offset + at, rdram + base + at, 4) != 0;
         }
     }
-    if (compared != 0 && differing * 1000 > compared)
+    if (compared != 0 && differing * 50 > compared)
         return "RAM does not hold this executable's code (" + std::to_string(differing) + " of " +
                std::to_string(compared) + " words differ)";
     return {};
@@ -654,7 +654,11 @@ int run_game(int argc, char** argv) {
             console->attach(runtime, devices, initialDisc);
             runtime.setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::Stop);
         }
-        if (!browser && elf.parent_path().filename() == "cd") install_loaded_code_capture(elf.parent_path().parent_path());
+        std::optional<ps2native::host::DiscPrograms> discPrograms;
+        if (!browser && elf.parent_path().filename() == "cd") {
+            install_loaded_code_capture(elf.parent_path().parent_path());
+            discPrograms.emplace(elf.parent_path().parent_path(), elf);
+        }
         std::jthread diagnostics;
         const char* gsBackend = std::getenv("PS2N_GS_BACKEND");
         const char* gsMode = std::getenv("PS2N_GS_MODE");
@@ -772,6 +776,11 @@ int run_game(int argc, char** argv) {
 #endif
                 if (console->activeContent().empty()) ps2SetEeMissingCodeHook({});
                 else install_loaded_code_capture(console->activeContent());
+                initializeSystem = false;
+                continue;
+            }
+            if (discPrograms && request.syscall == 6) {
+                discPrograms->loadExecutable(runtime, request);
                 initializeSystem = false;
                 continue;
             }

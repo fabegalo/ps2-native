@@ -1132,6 +1132,37 @@ void dma_resume_test() {
     require(memory.readIORegister(vif + 0x30u) == base + 32u, "CNT did not advance TADR with its payload");
 }
 
+// A finished VIF0, VIF1 or GIF transfer leaves MADR just past the last data moved. A completion handler can take the
+// list that ended from it, as the display list ring of SWAT: Global Strike Team does.
+void finished_transfer_madr_test() {
+    constexpr uint32_t base = 0x40000u, data = 0x50000u;
+    for (const uint32_t channel : {0x10008000u, 0x10009000u, 0x1000A000u}) {
+        const auto run = [&](std::array<uint32_t, 8> list, uint32_t chcr, uint32_t madr, uint32_t qwc) {
+            PS2Memory memory;
+            require(memory.initialize(), "Finished DMA initialization");
+            memory.setGifPacketCallback([](const uint8_t *, uint32_t) {});
+            std::memcpy(memory.getRDRAM() + base, list.data(), sizeof(list));
+            memory.writeIORegister(channel + 0x10u, madr);
+            memory.writeIORegister(channel + 0x20u, qwc);
+            memory.writeIORegister(channel + 0x30u, base);
+            memory.writeIORegister(channel, chcr);
+            ps2vif1worker::sync(memory);
+            memory.processPendingTransfers();
+            require(!(memory.readIORegister(channel) & 0x100u), "Finished DMA left STR set");
+            return memory.readIORegister(channel + 0x10u);
+        };
+        require(run({0x10000000u, 0u, 0u, 0u, 0x70000000u, 0u, 0u, 0u}, 0x105u, 0u, 0u) == base + 32u,
+                "END without data did not leave MADR after its tag");
+        require(run({0x70000001u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}, 0x105u, 0u, 0u) == base + 32u,
+                "END did not leave MADR after its data");
+        require(run({0x00000002u, data, 0u, 0u, 0u, 0u, 0u, 0u}, 0x105u, 0u, 0u) == data + 32u,
+                "REFE did not leave MADR after the data it refers to");
+        require(run({0x00000001u, 0x80003FF0u, 0u, 0u, 0u, 0u, 0u, 0u}, 0x105u, 0u, 0u) == 0x80000000u,
+                "MADR did not wrap inside the scratchpad");
+        require(run({}, 0x101u, data, 3u) == data + 48u, "Normal DMA did not advance MADR");
+    }
+}
+
 void spr_destination_chain_test() {
     constexpr uint32_t spr = 0x1000D000u;
     for (const bool tie : {false, true}) {
@@ -1232,6 +1263,36 @@ void cop0_count_test() {
             "Independent consoles share Count state");
     scheduler.reset(runtime.memory().getRDRAM(), context);
     require(runtime.readCop0Count() == 7u, "Scheduler reset retained Count offset");
+}
+
+// A microprogram runs until its E bit, however long it takes.
+void long_microprogram_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    auto& memory = runtime->memory();
+    require(memory.initialize() && runtime->syncCoreSubsystems(), "Long microprogram fixture initialization");
+    constexpr uint32_t nop = 0x8000033c;
+    const uint32_t program[]{
+        0x11e107ff, // IADDIU vi1, vi0, 0x7fff
+        0x12010801, // ISUBIU vi1, vi1, 1
+        nop,
+        0x520107fd, // IBNE vi1, vi0, back to the ISUBIU: 131,068 cycles in all
+        nop,
+        0x10020055, // IADDIU vi2, vi0, 0x55
+        0x0b020000, // ISW.x vi2, 0(vi0)
+        nop,        // E bit
+        nop};
+    for (const uint32_t base : {uint32_t(PS2_VU0_CODE_BASE), uint32_t(PS2_VU1_CODE_BASE)})
+        for (uint32_t index = 0; index < std::size(program); ++index)
+            memory.write64(base + index * 8u, (uint64_t(index == 7u ? 0x400002ffu : 0x000002ffu) << 32) | program[index]);
+    R5900Context context{};
+    runtime->vu0StartMicroProgram(memory.getRDRAM(), &context, 0u);
+    memory.startVu1(0u);
+    ps2vif1worker::sync(memory);
+    uint32_t vu0 = 0, vu1 = 0;
+    std::memcpy(&vu0, memory.getVU0Data(), 4u);
+    std::memcpy(&vu1, memory.getVU1Data(), 4u);
+    require(vu0 == 0x55u, "A long VU0 microprogram was cut before its end");
+    require(vu1 == 0x55u, "A long VU1 microprogram was cut before its end");
 }
 
 void vu0_call_state_test() {
@@ -1628,7 +1689,7 @@ static void sif_pause(uint8_t*, R5900Context* context, PS2Runtime* runtime) {
 // takes a fraction of a field only at the end of it.
 static struct {
     bool started = false;
-    uint32_t count = 0u;
+    uint32_t count = 0u, turns = 0u, turnCycles = 5000u, cycles = 0u;
     double guestMs = -1.0;
 } listPoll;
 static void poll_vif1_list(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
@@ -1644,15 +1705,16 @@ static void poll_vif1_list(uint8_t* ram, R5900Context* context, PS2Runtime* runt
         runtime->Store32(ram, context, 0x10009020u, 5u);      // QWC
         runtime->Store32(ram, context, 0x10009000u, 0x101u);  // from memory, normal mode, start
     }
-    if ((runtime->Load32(ram, context, 0x10009000u) & 0x100u) != 0u) {
-        (void)runtime->eeCheckpointDue(5000u);
-        return;
+    while ((runtime->Load32(ram, context, 0x10009000u) & 0x100u) != 0u) {
+        ++listPoll.turns;
+        if (runtime->eeCheckpointDue(listPoll.turnCycles)) return;
     }
-    listPoll.guestMs = (scheduler.readCop0Count() - listPoll.count) * 1000.0 / EeScheduler::kEeClockHz;
+    listPoll.cycles = scheduler.readCop0Count() - listPoll.count;
+    listPoll.guestMs = listPoll.cycles * 1000.0 / EeScheduler::kEeClockHz;
     sif_pause(ram, context, runtime);
 }
 
-static double vif1_list_guest_ms() {
+static double vif1_list_guest_ms(uint32_t turnCycles = 5000u) {
     auto runtime = std::make_unique<PS2Runtime>();
     require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "VIF list pacing RAM initialization");
     auto* ram = runtime->memory().getRDRAM();
@@ -1677,6 +1739,7 @@ static double vif1_list_guest_ms() {
     scheduler.reset(ram, context);
     scheduler.setFunctionOverride(0x2000, poll_vif1_list);
     listPoll = {};
+    listPoll.turnCycles = turnCycles;
     scheduler.run();
     require(listPoll.guestMs >= 0.0, "The VIF1 list never ended");
     return listPoll.guestMs;
@@ -1695,6 +1758,120 @@ static void vif1_list_pacing_test() {
 #endif
     if (seen > 14.0) std::cerr << "list seen after " << seen << " guest ms\n";
     require(seen <= 14.0, "The guest clock ran to the end of the field during a short VIF1 transfer");
+    // A loop that only reads the register is charged its turns: the longer ones a wait for a guest event gets
+    // (register_poll_test) would spend the field on the host's work.
+    (void)vif1_list_guest_ms(PS2Runtime::kLoopTurnCycles);
+    const uint64_t charged = uint64_t{listPoll.turns} * PS2Runtime::kLoopTurnCycles;
+    if (listPoll.cycles > charged + 20000u) std::cerr << listPoll.cycles << " cycles for " << listPoll.turns << " turns\n";
+    const char* thread = std::getenv("PS2N_VU1_THREAD"); // without it the list ends as it starts, with no turn to count
+    const bool ownThread = !thread || *thread != '0';
+    require((listPoll.turns > 100u || !ownThread) && listPoll.cycles <= charged + 20000u,
+            "Polling a VIF1 transfer was charged more guest time than its turns");
+}
+
+// The GS takes a while to finish what is queued before a screen readback. The console's clock runs meanwhile: with the
+// guest's standing still, every game that reads its own image back each frame ran slower than real time.
+static struct {
+    int waitMs = 0;
+    uint64_t tick = 0u, fields = 0u;
+    uint32_t count = 0u;
+    double guestMs = -1.0;
+} readback;
+struct SlowReadGs final : GSRasterBackend {
+    void Initialize(uint8_t*, uint32_t) override {}
+    void Reset() override {}
+    void Submit(const GSPrimitiveBatch&) override {}
+    void LoadClut(const GSTex0Reg&, const GSTexClutReg&) override {}
+    void BeginTransfer(const GSTransferCommand&) override {}
+    void UploadImage(const uint8_t*, uint32_t) override {}
+    void Flush() override {}
+    void TextureFlush() override {}
+    void Sync(GSSyncReason) override {}
+    PresentationFrame Present(const GSPresentationRequest&) override { return {}; }
+    bool ClearFramebuffer(const GSContext&, uint32_t) override { return true; }
+    uint32_t ConsumeLocalToHostBytes(uint8_t* destination, uint32_t bytes) override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(readback.waitMs));
+        std::memset(destination, 0x5a, bytes);
+        return bytes;
+    }
+    uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0u; }
+    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void SnapshotVram(std::vector<uint8_t>&) const override {}
+    GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+};
+static void read_screen_back(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    if (!readback.tick) {
+        if (scheduler.currentVSyncTick() < 3u) {
+            (void)runtime->eeCheckpointDue(100000u);
+            return;
+        }
+        readback.tick = scheduler.currentVSyncTick();
+        readback.count = scheduler.readCop0Count();
+        std::array<uint8_t, 64> pixels{};
+        require(ps2ReadGsFifo(runtime->memory(), runtime->gs(), pixels.data(), 64u) == 64u && pixels[63] == 0x5a,
+                "Screen readback bytes");
+        g_lazyEeTimers.dmacCompleted = true; // as the end of the reverse DMA does
+        (void)runtime->eeCheckpointDue(1000u);
+        return;
+    }
+    if (g_lazyEeTimers.gsReadWait.count() != 0) {
+        (void)runtime->eeCheckpointDue(8u);
+        return;
+    }
+    readback.guestMs = (scheduler.readCop0Count() - readback.count) * 1000.0 / EeScheduler::kEeClockHz;
+    readback.fields = scheduler.currentVSyncTick() - readback.tick;
+    sif_pause(ram, context, runtime);
+}
+static void screen_readback_clock_test(int waitMs) {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "Screen readback RAM initialization");
+    runtime->gs().setRasterBackend(std::make_unique<SlowReadGs>());
+    auto& context = runtime->cpu();
+    auto& scheduler = runtime->eeScheduler();
+    context.pc = 0x2000;
+    scheduler.reset(runtime->memory().getRDRAM(), context);
+    scheduler.setFunctionOverride(0x2000, read_screen_back);
+    readback = {};
+    readback.waitMs = waitMs;
+    scheduler.run();
+    if (readback.guestMs < waitMs - 2.0)
+        std::cerr << "a readback of " << waitMs << " ms took " << readback.guestMs << " guest ms\n";
+    require(readback.guestMs >= waitMs - 2.0, "The guest clock stood still during a screen readback");
+    const double fields = readback.guestMs / 16.683;
+    require(readback.fields >= uint64_t(fields) && readback.fields <= uint64_t(fields) + 1u,
+            "A screen readback skipped a field");
+}
+
+// A loop that waits for a register to change, as compiled code runs it. Its turns stand for less guest time than they
+// cost the host, so they grow; the vblank must still come at its own cycle.
+static struct { uint64_t turns = 0u; uint32_t count = 0u; double guestMs = 0.0; } registerPoll;
+static void poll_register(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    const uint64_t tick = scheduler.currentVSyncTick();
+    if (tick == 2u && !registerPoll.count) registerPoll.count = scheduler.readCop0Count();
+    if (tick == 6u) {
+        registerPoll.guestMs = (scheduler.readCop0Count() - registerPoll.count) * 1000.0 / EeScheduler::kEeClockHz;
+        sif_pause(ram, context, runtime);
+        return;
+    }
+    do {
+        (void)runtime->Load32(ram, context, 0x1000F010u); // INTC_MASK
+        registerPoll.turns += tick >= 2u;
+    } while (!runtime->eeCheckpointDue());
+}
+static void register_poll_test() {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "Register poll RAM initialization");
+    auto& context = runtime->cpu();
+    context.pc = 0x2000;
+    runtime->eeScheduler().reset(runtime->memory().getRDRAM(), context);
+    runtime->eeScheduler().setFunctionOverride(0x2000, poll_register);
+    registerPoll = {};
+    runtime->eeScheduler().run();
+    if (registerPoll.turns >= 100000u) std::cerr << registerPoll.turns << " turns in four fields\n";
+    require(registerPoll.turns < 100000u, "A register poll spends the field in host time");
+    require(registerPoll.guestMs > 66.0 && registerPoll.guestMs < 67.5, "A register poll moved the vblank");
 }
 
 static unsigned vifIrqCalls = 0;
@@ -2014,6 +2191,9 @@ int main(int argc, char** argv) {
         vif_reverse_dma_test();
         vif_scheduler_interrupt_test();
         vif1_list_pacing_test();
+        screen_readback_clock_test(8);
+        screen_readback_clock_test(80); // longer than the backlog a late vblank may leave
+        register_poll_test();
         pad_test_input_test();
         iop_host_buffer_test();
         native_pad_override_test();
@@ -2039,10 +2219,12 @@ int main(int argc, char** argv) {
         interrupted_list_test();
         dma_chain_test();
         dma_resume_test();
+        finished_transfer_madr_test();
         spr_destination_chain_test();
         spr_interleave_test();
         transfer_lifetime_test();
         cop0_count_test();
+        long_microprogram_test();
         vu0_call_state_test();
         disconnected_usb_test();
         dispatcher_resume_test();

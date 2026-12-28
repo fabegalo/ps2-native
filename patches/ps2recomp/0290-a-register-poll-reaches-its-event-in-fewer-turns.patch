@@ -1,0 +1,116 @@
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index ff634f9..b1237f1 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -441,10 +441,11 @@ public:
+     void requestStop();
+     bool isStopRequested() const;
+ 
++    static constexpr uint32_t kLoopTurnCycles = 32u; // guest time of one turn of a loop
+     EeScheduler &eeScheduler();
+     const EeScheduler &eeScheduler() const;
+     void postEeEvent(EeEvent event);
+-    bool eeCheckpointDue(uint32_t cycles = 32u) noexcept;
++    bool eeCheckpointDue(uint32_t cycles = kLoopTurnCycles) noexcept;
+     uint32_t readCop0Count() const noexcept;
+     void writeCop0Count(uint32_t value) noexcept;
+     [[noreturn]] void eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc);
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index c1374f1..6c88033 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -316,6 +316,8 @@ public:
+     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
+     // Advances EE time and runs the IOP up to it immediately.
+     void accountCycles(uint32_t cycles) noexcept;
++    // A guest load from a device register, with what it returned. EE thread only.
++    void noteRegisterRead(uint32_t address, uint64_t value) noexcept;
+     uint64_t controlTransferSerial() const noexcept { return m_controlTransferSerial; }
+     void noteControlTransfer() noexcept { ++m_controlTransferSerial; }
+     uint32_t readCop0Count() const noexcept;
+@@ -491,6 +493,7 @@ private:
+     bool m_insideInterrupt = false;
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
++    struct { uint64_t value = 0, cycle = 0; uint32_t address = 0, turns = 0; } m_poll; // see noteRegisterRead
+     uint64_t m_iopPendingEeCycles = 0;
+     uint32_t m_cop0CountOffset = 0;
+     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index e067116..30badc2 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -776,6 +776,29 @@ void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
+     }
+ }
+ 
++// A loop that does nothing but read one register until it changes. Its turns cost the host more than the little guest
++// time they stand for: a game that is late lost a good part of every field waiting for the vblank. After the first
++// turns each one takes a few microseconds of guest time, never past the next event, which is what ends the wait. A
++// transfer on the VIF1/VU1 thread ends in host time instead: longer turns would only charge the game for more of it.
++void EeScheduler::noteRegisterRead(uint32_t address, uint64_t value) noexcept
++{
++    constexpr uint32_t kPollTurns = 64u;
++    constexpr uint64_t kPollStepCycles = 1024u;
++    // One loop turn and nothing else since the last read: no guest call, no kernel call, no other loop.
++    const bool turn = address == m_poll.address && value == m_poll.value &&
++                      m_eeCycle == m_poll.cycle + PS2Runtime::kLoopTurnCycles;
++    m_poll.address = address;
++    m_poll.value = value;
++    m_poll.turns = turn ? m_poll.turns + 1u : 0u;
++    if (m_poll.turns > kPollTurns && !ps2vif1worker::transferRunning(m_runtime.memory()))
++    {
++        const uint64_t next = m_nextDeadlineCycle.load(std::memory_order_acquire);
++        if (next > m_eeCycle)
++            advanceGuestCycles(static_cast<uint32_t>(std::min(kPollStepCycles, next - m_eeCycle)));
++    }
++    m_poll.cycle = m_eeCycle;
++}
++
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+     advanceGuestCycles(cycles);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 69a1535..2f72248 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2493,13 +2493,26 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+     }
+ }
+ 
++namespace
++{
++    // EE registers at 0x10000000 and the GS's at 0x12000000, in any segment.
++    constexpr bool isDeviceRegister(uint32_t vaddr)
++    {
++        const uint32_t physical = vaddr & 0x1FFFFFFFu;
++        return physical >= 0x10000000u && physical < 0x12002000u;
++    }
++}
++
+ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+ {
+     if (const uint32_t *slot = scratchpadSlot<const uint32_t>(m_memory, vaddr))
+         return *slot;
+     try
+     {
+-        return m_memory.read32(vaddr);
++        const uint32_t value = m_memory.read32(vaddr);
++        if (isDeviceRegister(vaddr))
++            m_eeScheduler->noteRegisterRead(vaddr, value);
++        return value;
+     }
+     catch (const std::exception &)
+     {
+@@ -2514,7 +2527,10 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+         return *slot;
+     try
+     {
+-        return m_memory.read64(vaddr);
++        const uint64_t value = m_memory.read64(vaddr);
++        if (isDeviceRegister(vaddr))
++            m_eeScheduler->noteRegisterRead(vaddr, value);
++        return value;
+     }
+     catch (const std::exception &)
+     {

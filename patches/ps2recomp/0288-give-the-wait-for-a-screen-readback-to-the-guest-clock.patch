@@ -1,0 +1,156 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 478c68d..c1374f1 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -432,6 +432,7 @@ private:
+     void requestPreemptionIfHigher(const GuestThread &readyThread, bool interruptSafe);
+     void applyPendingPreemption();
+     void processPendingEvents();
++    void chargeGsReadWait();
+     void processDueDeadlines();
+     void processEvent(const EeEvent &event);
+     void finishEventWaiters(EeEventFlag &flag, bool interruptSafe);
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 836f45b..e067116 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2270,6 +2270,7 @@ void EeScheduler::processPendingEvents()
+             return;
+         }
+     }
++    chargeGsReadWait();
+     processDueDeadlines();
+     constexpr auto kSnapshotInterval = std::chrono::milliseconds(1);
+     if (m_snapshotDirty && std::chrono::steady_clock::now() - m_lastSnapshotBuild >= kSnapshotInterval)
+@@ -2301,12 +2302,46 @@ void EeScheduler::processPendingEvents()
+         std::lock_guard lock(m_eventMutex);
+         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+         const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
+-        const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
++        const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire) ||
++                                 g_lazyEeTimers.gsReadWait.count() != 0;
+         m_checkpointPending.store(pendingWork, std::memory_order_release);
+     }
+     applyPendingPreemption();
+ }
+ 
++// The guest clock stood still while the EE waited for the GS (ps2ReadGsFifo). It takes that time back, up to the host's
++// clock and no further than the next vblank: the rest waits for the following pass, so that no field is skipped.
++void EeScheduler::chargeGsReadWait()
++{
++    auto &wait = g_lazyEeTimers.gsReadWait;
++    if (wait.count() == 0)
++        return;
++    std::chrono::nanoseconds behind{};
++    uint64_t untilVBlank = 0u;
++    {
++        std::lock_guard lock(m_eventMutex);
++        for (const ScheduledEvent &item : m_deadlines)
++        {
++            if (item.event.type != EeEventType::VBlankStart || item.deadlineCycle <= m_eeCycle)
++                continue;
++            untilVBlank = item.deadlineCycle - m_eeCycle;
++            behind = std::chrono::steady_clock::now() - (item.hostDeadline - eeCyclesToHostDuration(untilVBlank));
++        }
++    }
++    if (untilVBlank == 0u)
++        return; // that vblank is due now; it comes first
++    wait = std::min(wait, behind);
++    if (wait.count() <= 0)
++    {
++        wait = {};
++        return;
++    }
++    const auto nanoseconds = std::min(wait, eeCyclesToHostDuration(untilVBlank));
++    wait -= nanoseconds;
++    const uint64_t cycles = static_cast<uint64_t>(nanoseconds.count()) * kEeClockHz / 1000000000ull;
++    accountCycles(static_cast<uint32_t>(std::min(cycles, untilVBlank)));
++}
++
+ void EeScheduler::processDueDeadlines()
+ {
+     for (;;)
+@@ -2393,7 +2428,9 @@ void EeScheduler::processDueDeadlines()
+                 // backlog of past deadlines that fire back-to-back once the load drops, running
+                 // the game faster than real time until the debt is repaid.
+                 const auto now = std::chrono::steady_clock::now();
+-                const auto hostBase = (now - scheduled.hostDeadline > kVBlankCatchUp) ? now : scheduled.hostDeadline;
++                // A wait for the GS that the guest clock has yet to take (chargeGsReadWait) is no backlog.
++                const auto late = now - scheduled.hostDeadline - g_lazyEeTimers.gsReadWait;
++                const auto hostBase = late > kVBlankCatchUp ? now : scheduled.hostDeadline;
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+                               hostBase + kVBlankDuration,
+                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+index c5ec376..506db53 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -785,7 +785,7 @@ namespace ps2_stubs
+         mem.processPendingTransfers();
+ 
+         ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
+-        runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
++        ps2ReadGsFifo(mem, runtime->gs(), dst, totalImageBytes);
+         runtime->kernelFree(pktAddr);
+ 
+         setReturnS32(ctx, 0);
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 1a0d55e..3594f42 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2175,7 +2175,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     inRange(offset, 16u, limit, "VIF1 reverse DMA destination", address);
+                     const uint32_t bytes = std::min(remaining * 16u, limit - offset);
+                     auto* const destination = (scratch ? m_scratchpad : m_rdram) + offset;
+-                    const uint32_t copied = gs->consumeLocalToHostBytes(destination, bytes);
++                    const uint32_t copied = ps2ReadGsFifo(*this, *gs, destination, bytes);
+                     if (copied > bytes) throw std::runtime_error("GS FIFO exceeded the VIF1 DMA request");
+                     if (!copied) break; // No data yet: keep STR/QWC live for the next checkpoint.
+                     // The final FIFO quadword can contain padding beyond the packed pixel bytes.
+@@ -3205,6 +3205,15 @@ void PS2Memory::processPendingTransfers()
+     }
+ }
+ 
++uint32_t ps2ReadGsFifo(PS2Memory &memory, GS &gs, uint8_t *destination, uint32_t bytes)
++{
++    const auto start = std::chrono::steady_clock::now();
++    const uint32_t copied = gs.consumeLocalToHostBytes(destination, bytes);
++    if (g_lazyEeTimers.owner == &memory)
++        g_lazyEeTimers.gsReadWait += std::chrono::steady_clock::now() - start;
++    return copied;
++}
++
+ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
+ {
+     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+diff --git a/ps2xRuntime/src/lib/ps2_transfer_state.h b/ps2xRuntime/src/lib/ps2_transfer_state.h
+index 7cf22c9..a113840 100644
+--- a/ps2xRuntime/src/lib/ps2_transfer_state.h
++++ b/ps2xRuntime/src/lib/ps2_transfer_state.h
+@@ -2,6 +2,7 @@
+ 
+ #include "runtime/ps2_memory.h"
+ #include <atomic>
++#include <chrono>
+ #include "ps2x/iop/iop_types.h"
+ 
+ namespace ps2x::iop { class IopSubsystem; }
+@@ -51,6 +52,10 @@ struct PS2Memory::TransferState
+     uint32_t mfifoCompletion = 0u; // drain whose END completes once the VIF1/VU1 thread is idle
+ };
+ 
++// Local-to-host bytes for the guest. The GS has to finish everything queued before them first: on the console that is
++// guest time (the FIFO stays empty meanwhile), so the scheduler takes the wait from LazyEeTimers::gsReadWait.
++uint32_t ps2ReadGsFifo(PS2Memory &memory, GS &gs, uint8_t *destination, uint32_t bytes);
++
+ // Runs the stream a VIF interrupt held back, up to its next interrupt. STAT.VIS must be clear.
+ void ps2ResumeVif(PS2Memory &memory, uint32_t channel);
+ 
+@@ -130,6 +135,7 @@ struct LazyEeTimers
+     bool slowPath = true;  // fromIPU active or GIF FQC to clear: run the full checkpoint
+     bool gifFqcSet = true;
+     bool dmacCompleted = false; // a channel finished outside a guest store; its handlers are due
++    std::chrono::nanoseconds gsReadWait{}; // host time spent in ps2ReadGsFifo, not yet given to the guest clock
+ };
+ extern LazyEeTimers g_lazyEeTimers; // EE executor thread
+ 

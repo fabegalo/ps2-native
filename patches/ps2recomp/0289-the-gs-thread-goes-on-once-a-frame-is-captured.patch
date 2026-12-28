@@ -1,0 +1,51 @@
+diff --git a/ps2xRuntime/include/runtime/gs/gs_types.h b/ps2xRuntime/include/runtime/gs/gs_types.h
+index 187a26f..5044e7c 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_types.h
++++ b/ps2xRuntime/include/runtime/gs/gs_types.h
+@@ -3,6 +3,7 @@
+ #include <cstddef>
+ #include <array>
+ #include <cstdint>
++#include <functional>
+ #include <vector>
+ 
+ enum GSPrimType : uint8_t
+@@ -291,6 +292,9 @@ struct GSPresentationRequest
+     // Borrowed only during the synchronous host scanout on the window thread.
+     void *window = nullptr;
+     uint32_t windowWidth = 0, windowHeight = 0;
++    // Set by the caller, optional: the backend calls it once no later GS command can change this frame, from Present
++    // and before it waits for the pixels. The GS thread then goes on with the next commands.
++    std::function<void()> captured;
+ };
+ 
+ struct PresentationFrame
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index 584d95f..8a9b47d 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -222,8 +222,12 @@ PresentationFrame GSAsyncBackend::PresentAtMark(const GSPresentationRequest &req
+     struct Release
+     {
+         GSAsyncBackend &self;
+-        ~Release()
++        bool done = false;
++        ~Release() { now(); }
++        void now()
+         {
++            if (std::exchange(done, true))
++                return;
+             {
+                 std::lock_guard<std::mutex> lock(self.m_mutex);
+                 self.m_mark = Mark::Presented;
+@@ -233,7 +237,9 @@ PresentationFrame GSAsyncBackend::PresentAtMark(const GSPresentationRequest &req
+     } release{*this};
+     m_inner->Flush();
+     m_inner->Sync(GSSyncReason::Presentation);
+-    return m_inner->Present(request);
++    GSPresentationRequest marked = request;
++    marked.captured = [&release] { release.now(); };
++    return m_inner->Present(marked);
+ }
+ 
+ bool GSAsyncBackend::ClearFramebuffer(const GSContext &context, uint32_t rgba)

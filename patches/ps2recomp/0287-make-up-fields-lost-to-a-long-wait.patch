@@ -1,0 +1,29 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 6bb6b51..836f45b 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -64,6 +64,9 @@ namespace
+     // NTSC field, 1001/60000 s: the cadence the IOP VBLANK, CD, MPEG and HBLANK timer clocks already use.
+     constexpr auto kVBlankPeriod = std::chrono::nanoseconds(16683333);
+     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
++    // Lateness the guest may still make up (three fields): a wait for the GS often costs one field more than its
++    // length, and the fields around it have room to spare.
++    constexpr auto kVBlankCatchUp = 3 * kVBlankPeriod;
+     constexpr uint64_t kAlarmTickMicroseconds = 64u;
+     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
+ 
+@@ -2385,12 +2388,12 @@ void EeScheduler::processDueDeadlines()
+         {
+             if (scheduled.event.type == EeEventType::VBlankStart)
+             {
+-                // A vblank that fired more than a period late (the GS or EE fell behind real
++                // A vblank that fired later than kVBlankCatchUp (the GS or EE fell behind real
+                 // time) is re-anchored to now. Chaining from the missed deadline would leave a
+                 // backlog of past deadlines that fire back-to-back once the load drops, running
+                 // the game faster than real time until the debt is repaid.
+                 const auto now = std::chrono::steady_clock::now();
+-                const auto hostBase = (now - scheduled.hostDeadline > kVBlankPeriod) ? now : scheduled.hostDeadline;
++                const auto hostBase = (now - scheduled.hostDeadline > kVBlankCatchUp) ? now : scheduled.hostDeadline;
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+                               hostBase + kVBlankDuration,
+                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
