@@ -55,9 +55,12 @@ if windows:
         name, separator, value = line.partition('=')
         if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:
             env[name.upper()] = value
-cmake = payload / 'tools/cmake/bin/cmake.exe' if windows else Path(shutil.which('cmake'))
-ninja = payload / 'tools/ninja.exe' if windows else Path(shutil.which('ninja'))
-python = payload / 'tools/python/python.exe' if windows else Path(shutil.which('python3'))
+cmake = payload / 'tools/cmake/bin' / ('cmake' + suffix)
+ninja = payload / 'tools' / ('ninja' + suffix)
+python = payload / ('tools/python/python.exe' if windows else 'tools/python/bin/python3')
+env['PYTHONDONTWRITEBYTECODE'] = '1'
+if not windows:
+    env['PATH'] = os.pathsep.join([str(cmake.parent), str(ninja.parent), str(python.parent), env['PATH']])
 build = data / 'native/build'
 subprocess.run([str(cmake), '--fresh', '-S', str(payload / 'sdk'), '-B', str(build), '-G', 'Ninja',
                 '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON', *compilers,

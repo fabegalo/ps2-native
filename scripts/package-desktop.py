@@ -523,6 +523,58 @@ def deploy_windows(build, output, cache, architecture):
     return output, tools / 'cmake'
 
 
+def portable_tools(payload, output, target, fetch):
+    """Stage verified native tools, independently of the build machine's PATH."""
+    pins = json.loads((ROOT / 'scripts/posix-tools.json').read_text(encoding='utf-8'))[target]
+    tools, licenses = payload / 'tools', output / 'licenses'
+    library = 'python' + pins['python']['version'].rsplit('.', 1)[0]
+    omit = {'test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip',
+            'site-packages', '__pycache__'}
+    for tool in ('python', 'cmake'):
+        with tarfile.open(fetch(pins[tool])) as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                path = Path(member.name)
+                if path.is_absolute() or '..' in path.parts or '\\' in member.name:
+                    raise ValueError('Unexpected tool path')
+                parts = path.parts[1:]
+                if tool == 'python':
+                    if parts != ('bin', library) and not (
+                        len(parts) > 2 and parts[:2] == ('lib', library) and not omit.intersection(parts)
+                        and not parts[2].startswith('config-') and '_tkinter' not in path.name
+                    ):
+                        continue
+                else:
+                    if parts[:2] == ('CMake.app', 'Contents'):
+                        parts = parts[2:]
+                    if not (parts == ('bin', 'cmake') or
+                            parts[:2] == ('share', 'cmake-3.31') and parts[2:3] != ('Help',) or
+                            parts[:1] == ('doc',) and 'html' not in parts and
+                            path.name.lower().startswith(('copying', 'copyright', 'license'))):
+                        continue
+                dest = tools / tool / Path(*parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, dest.open('xb') as stream:
+                    shutil.copyfileobj(source, stream)
+                dest.chmod(0o755 if member.mode & 0o111 else 0o644)
+    python = tools / 'python/bin/python3'
+    python.symlink_to(library)
+    copy(tools / 'python/lib' / library / 'LICENSE.txt', licenses / 'Python/LICENSE.txt')
+    copy(fetch(pins['python']['license_text']), licenses / 'Python/incorporated-software.rst')
+    copy(fetch({'url': 'https://raw.githubusercontent.com/ninja-build/ninja/v1.13.2/COPYING',
+                'filename': 'ninja-1.13.2-COPYING',
+                'sha256': 'eb7e9ab9690124c5c9f42bdc81383d886a3dede26345b6ed15bbad7caf81f7ea'}),
+         licenses / 'Ninja/COPYING')
+    with zipfile.ZipFile(fetch(pins['ninja'])) as z:
+        ninja = tools / 'ninja'
+        ninja.write_bytes(z.read('ninja'))
+        ninja.chmod(0o755)
+    run([python, '-I', '-B', '-c', 'import json, hashlib, ssl, tarfile, zipfile, lzma, ctypes'])
+    for binary in (tools / 'cmake/bin/cmake', ninja):
+        run([binary, '--version'])
+
+
 def deploy_posix(build, output, cache, mac):
     payload = output
     if mac:
@@ -534,12 +586,15 @@ def deploy_posix(build, output, cache, mac):
         if offscreen.is_file():
             copy(offscreen, app / 'Contents/PlugIns/platforms/libqoffscreen.dylib')
         payload = app / 'Contents/MacOS'
+        copy(ROOT / 'scripts/prepare-macos.sh', app / 'Contents/Resources/prepare-macos.sh')
     else:
-        copy(build / 'ps2-native', output / 'ps2-native')
+        copy(build / 'ps2-native', output / 'ps2-native-ui')
+        copy(ROOT / 'scripts/launch-linux.sh', output / 'ps2-native')
+        (output / 'ps2-native').chmod(0o755)
     copy(build / 'ps2n', payload / 'ps2n')
     for directory, name in [('ps2xRecomp', 'ps2_recomp'), ('ps2xAnalyzer', 'ps2_analyzer')]:
         copy(build / 'ps2recomp-tools' / directory / name, payload / 'tools' / name)
-    return payload, None
+    return payload, payload / 'tools/cmake'
 
 
 def main():
@@ -571,6 +626,8 @@ def main():
         payload, cmake = deploy_windows(build, output, cache, architecture)
     else:
         payload, cmake = deploy_posix(build, output, cache, host_os == 'macos')
+        portable_tools(payload, output, target_platform,
+                       lambda entry: cached_download(entry, ROOT / 'out/dependencies/posix-tools'))
     emit_sdk(build, payload, cache, target_platform)
     for relative in ['LICENSE', 'README.md', 'README.pt-BR.md', 'deps.lock.json', 'STATUS.md', 'CONTRIBUTING.md']:
         copy(ROOT / relative, output / relative)
