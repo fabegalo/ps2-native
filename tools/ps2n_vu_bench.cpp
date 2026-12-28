@@ -125,7 +125,10 @@ struct Outcome
 
 Outcome replay(const Record &r, bool aot, GS &gs, bool fast = true)
 {
-    auto vu = std::make_unique<VU1Interpreter>(r.header.unit ? ps2x::vu::Unit::VU1 : ps2x::vu::Unit::VU0);
+    // One core per unit for the whole bench: what it knows about the microcode stays, as in a game.
+    static VU1Interpreter cores[2]{VU1Interpreter(ps2x::vu::Unit::VU0), VU1Interpreter(ps2x::vu::Unit::VU1)};
+    VU1Interpreter *const vu = &cores[r.header.unit ? 1 : 0];
+    vu->aotPairs = vu->interpretedPairs = vu->budgetPairs = 0;
     vu->setAotEnabled(aot);
     vu->setFastMode(fast);
     vu->reset();

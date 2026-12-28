@@ -1,8 +1,9 @@
 // Static VU microcode discovery (tools/ps2n_vu_discover.h): uploads stored back to back over the same micro memory
 // become separate images, routines without an E bit are code only with dense NOPs, and a word no VIF code uses
 // ends an upload run (generate_vu_programs puts one between the files it scans together). Return points of
-// BAL/JALR and constant register-jump targets, direct or through a stored table, are entries. A routine library outside MPG packets is found by its
-// NOP words and gives each routine whole and its body without the JR that ends it; EE COP2 macros are not code.
+// BAL/JALR and constant register-jump targets, direct or through a stored table, are entries. A routine library outside
+// MPG packets is found by its NOP words and gives each routine whole and its body without the JR that ends it, also when
+// it has another JR before; EE COP2 macros are not code.
 #include "ps2n_vu_discover.h"
 
 #include <cstdio>
@@ -104,6 +105,21 @@ int main() {
         expect(returnEntry, "the return point of a JALR is a settled entry");
     }
     {
+        // Routines aligned with NOP pairs: the one after a JR's delay slot and the padding is a settled entry.
+        auto code = program(24, 7);
+        code[4].first = kJrVi15;
+        code[8] = {0x01E11000u, kUpperNop}; // LQ, after one pair of NOPs
+        for (size_t at = 9; at < 14; ++at) code[at] = code[8];
+        std::vector<uint8_t> bytes;
+        upload(bytes, 0, code);
+        const auto found = ps2n_vu::discover(bytes);
+        bool afterPadding = false;
+        for (const auto& found_program : found.programs)
+            for (const auto& [offset, state] : found_program.entries)
+                afterPadding = afterPadding || (found_program.lo + offset == 8 * 8 && state.empty());
+        expect(afterPadding, "a routine after NOP padding is a settled entry");
+    }
+    {
         // A routine of another upload jumps through a VI set from a constant: the target is an entry of the image
         // that holds it.
         std::vector<std::pair<uint32_t, uint32_t>> routine(16, {kLowerNop, kUpperNop});
@@ -182,6 +198,34 @@ int main() {
         std::vector<uint8_t> macros;
         for (int i = 0; i < 64; ++i) put(macros, i % 3 ? 0x4A0002FFu : 0x4BC0109Cu);
         expect(ps2n_vu::discover(macros).rawImages == 0, "EE COP2 macros are not raw microcode");
+    }
+    {
+        // One routine of a library: a branch goes past the JR of a shorter path into 40 pairs without a NOP. The run
+        // stays one image and the body goes on to the last JR.
+        constexpr uint32_t kIbeqVi1 = 0x50010000u, kMove = 0x81E81B3Cu, kAdd = 0x01E0295Eu;
+        std::vector<std::pair<uint32_t, uint32_t>> library(60, {kLowerNop, kUpperNop});
+        library[2].first = kIbeqVi1 | 7u; // to pair 10
+        library[6].first = kJrVi15;
+        for (size_t at = 10; at < 50; ++at) library[at] = {kMove, kAdd + static_cast<uint32_t>(at << 16)};
+        library[58].first = kJrVi15;
+        std::vector<uint8_t> bytes;
+        for (int i = 0; i < 64; ++i) put(bytes, 0x27BDFFF0u);
+        for (const auto& [lower, upper] : library) {
+            put(bytes, lower);
+            put(bytes, upper);
+        }
+        for (int i = 0; i < 64; ++i) put(bytes, 0x27BDFFF0u);
+        const auto found = ps2n_vu::discover(bytes);
+        expect(found.rawImages == 1, "dense code inside a routine does not cut the library");
+        bool shorter = false, whole = false, afterBranch = false;
+        for (const auto& program : found.programs) {
+            shorter = shorter || program.words.size() == 6 * 2;
+            if (program.words.size() != 58 * 2) continue;
+            whole = true;
+            for (const auto& [offset, state] : program.entries) afterBranch = afterBranch || (offset == 10 * 8 && state.empty());
+        }
+        expect(shorter && whole, "a routine with a JR in the middle gives both its bodies");
+        expect(afterBranch, "the branch target past the first JR is an entry of the whole body");
     }
     if (failures) return EXIT_FAILURE;
     std::printf("VU discovery splits uploads, finds raw routine libraries and their bodies, stops at non-VIF words\n");

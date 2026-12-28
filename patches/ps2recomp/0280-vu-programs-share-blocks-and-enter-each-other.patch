@@ -1,0 +1,951 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
+index c2adfa4..87c738d 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1.h
+@@ -3,6 +3,7 @@
+ 
+ #include <array>
+ #include <functional>
++#include <memory>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -227,24 +228,13 @@ private:
+     template<typename UpperFn, typename LowerFn>
+     StepStatus fastStep(const DecodedInstructionPair &decoded, UpperFn &&runUpper, LowerFn &&runLower, uint64_t budgetEnd);
+ 
+-    // Compiled programs: the entries whose region matches the code at a PC, resolved once per code generation.
+-    struct ProgramCandidate
+-    {
+-        const VuAotProgram *program;
+-        const VuAotEntry *entry;
+-        bool whole; // micro memory holds the program's whole region
+-    };
+-    struct ProgramSlot
+-    {
+-        uint64_t generation = 0; // code generation + 1 the slot was resolved for
+-        std::vector<ProgramCandidate> candidates;
+-        std::vector<std::string> recorded; // entry states at this PC already offered to recordProgramMiss
+-    };
+-    std::vector<ProgramSlot> m_programSlots;
+-    ProgramSlot m_untrackedSlot;
++    // Compiled programs: what matches the code at each PC and how programs lead to each other (ps2_vu1_core.cpp).
++    struct Programs;
++    static Programs *newPrograms();
++    static void deletePrograms(Programs *programs);
++    std::unique_ptr<Programs, void (*)(Programs *)> m_programs{newPrograms(), deletePrograms};
+     bool m_aotEnabled = true;
+-    AotStatus runProgram(const uint8_t *code, uint32_t codeSize, uint64_t generation, bool tracked, uint64_t budgetEnd,
+-                         bool record);
++    AotStatus runProgram(const uint8_t *code, uint32_t codeSize, uint64_t budgetEnd, bool record);
+     std::string entryState() const;
+     void entryState(std::string &out) const;
+     DecodedInstructionPair decodeInstructionPair(const uint8_t *vuCode, uint32_t pc) const;
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot.h b/ps2xRuntime/include/runtime/ps2_vu_aot.h
+index dad50b5..bada80c 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_aot.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_aot.h
+@@ -82,14 +82,14 @@ struct VuAotEntry
+     uint32_t node = 0;   // passed to the function
+     // The bytes the compiled code can run from here, [checkLo, checkHi) of the region: only those must match micro
+     // memory. Another upload may have replaced the rest of the program's region. checkHi 0: the whole region. A jump
+-    // through a register goes on to the program's return sites only when the whole region matches.
++    // through a register goes on to the program's return sites and routines only when the whole region matches.
+     uint32_t checkLo = 0, checkHi = 0;
+     const uint8_t *state = nullptr;
+     uint32_t stateSize = 0;
+-    // A settled entry: the first pair (0 to kEarlyPairs - 1) at which any path reads each VF, VI and ACC register,
+-    // kEarlyPairs when none does that early; all 0 when a path may end, jump through a register or halt there.
++    // The first pair (0 to kEarlyPairs - 1) at which any path from here reads each VF, VI and ACC register, kEarlyPairs
++    // when none does that early; no later than firstEnd, where a path may end, halt or go on after a register jump.
+     // Pair n issues n or more cycles after entry and a write still in flight changes nothing but a stall on a read
+-    // before it lands, so the core enters here with writes landing no later than their register's first read.
++    // before it lands, so the state leaves out the writes landing no later than their register's first read.
+     static constexpr uint32_t kEarlyPairs = 8;
+     uint8_t firstVf[32] = {};
+     uint8_t firstVi[16] = {};
+@@ -97,13 +97,17 @@ struct VuAotEntry
+     // The first pair that reads or sets MAC/status/clip flags (or uses Q/P): MAC/status/clip writes still in flight
+     // landing no later than it are committed at entry, which nothing before it can tell apart.
+     uint8_t firstFlags = 0;
++    uint8_t firstEnd = 0;
+ };
+ 
++struct VuAotContext;
++
+ struct VuAotProgram
+ {
+-    // Runs from entry node at region start lo; returns a VuAotStatus value. whole: micro memory holds the whole
+-    // region, so a jump through a register may continue at a return site of the program.
+-    using Fn = uint32_t (*)(VU1Interpreter &vu, uint32_t lo, uint32_t node, uint64_t budgetEnd, bool whole);
++    // Runs from entry node until a block hands control back; returns the VuAotStatus value. Exited leaves the work
++    // in flight in the context (VuAotContext::exitState): the core goes on in the program it left for, or takes it
++    // over with VuAot::leave(). For the other values the block called that itself.
++    using Fn = uint32_t (*)(VuAotContext &context, uint32_t node);
+     uint8_t unit = 0; // 0 VU0, 1 VU1
+     uint32_t regionBytes = 0;
+     const uint32_t *words = nullptr; // the region, [lo, lo + regionBytes)
+@@ -149,20 +153,10 @@ struct VuAot
+     };
+ 
+     // A compiled program is one function per block; they share this. A block returns the next block's node, or
+-    // kExit | the VuAotStatus leave() returned.
+-    struct Context
+-    {
+-        VU1Interpreter *vu = nullptr;
+-        uint32_t lo = 0;
+-        uint64_t budgetEnd = 0;
+-        Pending pd;
+-        Frame fr;
+-        uint64_t cyc = 0;
+-        uint64_t pairs = 0;
+-        uint32_t jumpTarget = 0;
+-        bool whole = false; // VuAotProgram::Fn
+-    };
++    // kExit | the VuAotStatus value.
++    using Context = VuAotContext;
+     static constexpr uint32_t kExit = 0x80000000u;
++    static uint32_t exited(Context &c, uint32_t pc, const uint8_t *state, uint32_t stateSize);
+     using Block = uint32_t (PS2_VU_BLOCK *)(Context &);
+ 
+     // Makes a compiled program known to every VU core (VU1Interpreter::registerProgram).
+@@ -201,4 +195,32 @@ struct VuAot
+     }
+ };
+ 
++struct VuAotContext
++{
++    VU1Interpreter *vu = nullptr;
++    uint32_t lo = 0;
++    uint64_t budgetEnd = 0;
++    VuAot::Pending pd;
++    VuAot::Frame fr;
++    uint64_t cyc = 0;
++    uint64_t pairs = 0;
++    uint32_t jumpTarget = 0;
++    // Micro memory holds the program's whole region, so a jump through a register may continue at a return site
++    // or a routine of the program.
++    bool whole = false;
++    // Where a block that returned Exited left for, and the pipeline state then (static, encoded; its values in
++    // pd), at cyc.
++    uint32_t exitPc = 0;
++    const uint8_t *exitState = nullptr;
++    uint32_t exitStateSize = 0;
++};
++
++inline uint32_t VuAot::exited(Context &c, uint32_t pc, const uint8_t *state, uint32_t stateSize)
++{
++    c.exitPc = pc;
++    c.exitState = state;
++    c.exitStateSize = stateSize;
++    return kExit | static_cast<uint32_t>(VuAotStatus::Exited);
++}
++
+ #endif
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index cbb34d6..4b1f9f5 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1,5 +1,5 @@
+ #include "runtime/ps2_vu1.h"
+-#include "runtime/ps2_vu_aot.h"
++#include "runtime/ps2_vu_aot_kernels.h"
+ #include "runtime/ps2_vu_capture.h"
+ #include "runtime/gs/ps2_gif_arbiter.h"
+ #include "runtime/gs/gs_frontend.h"
+@@ -18,6 +18,7 @@
+ #include <filesystem>
+ #include <limits>
+ #include <unordered_map>
++#include <utility>
+ #include <ps2_log.h>
+ 
+ // The macro has the fields of the VU instruction. Its flags are there for the next macro or CFC2 to read.
+@@ -1265,6 +1266,67 @@ void VU1Interpreter::fastKick(uint32_t qwordAddress, uint64_t issueCycle)
+         m_activeGs->processGIFPacket(packet, bytes);
+ }
+ 
++struct VU1Interpreter::Programs
++{
++    // The entries whose region matches the code at a PC, resolved once per content of micro memory.
++    struct Candidate
++    {
++        const VuAotProgram *program;
++        const VuAotEntry *entry;
++        bool whole; // micro memory holds the program's whole region
++    };
++    // How the core continues at a PC from the state compiled code left for it in (VuAotContext::exitState, known by
++    // its address): found once by runProgram, then followed without rebuilding the core's state.
++    struct Jump
++    {
++        const uint8_t *state;
++        const Candidate *candidate; // null: nothing compiled, the core runs it
++        // Writes in flight that land unread, as runProgram found: their last cycle, and the flag writes to apply first.
++        uint8_t drain = 0, flagCount = 0;
++        uint8_t writes[kFastFlagEntries] = {};
++    };
++    struct Slot
++    {
++        std::vector<Candidate> candidates;
++        std::vector<Jump> jumps;
++        std::vector<std::string> recorded; // entry states at this PC already offered to recordProgramMiss
++    };
++    // What is known about one content of micro memory. Games upload the same few sets of microcode over and over,
++    // every object its own: each finds its slots again.
++    struct Image
++    {
++        uint64_t hash = 0, used = 0;
++        std::vector<uint8_t> code;
++        std::vector<std::unique_ptr<Slot>> slots; // by PC, once something looked there
++    };
++    static constexpr size_t kMaxImages = 256u; // some games link a few routines per material: over 100 sets in a scene
++    std::vector<std::unique_ptr<Image>> images;
++    Image *image = nullptr;  // of the code in micro memory now
++    bool imageTracked = false; // ...at this generation of PS2Memory's
++    uint64_t imageGeneration = 0, uses = 0;
++    // Compiled code just left for the core's PC in this state (runProgram).
++    const uint8_t *exitState = nullptr;
++    uint32_t exitStateSize = 0;
++    bool exited = false;
++
++    // Makes `image` the one of the code a run starts with. Code outside PS2Memory (untracked) may have changed
++    // since the last run.
++    void select(const uint8_t *code, uint32_t codeSize, uint64_t generation, bool tracked);
++    Slot &slot(const VU1Interpreter &vu, uint32_t pc);
++    // Enters a compiled program and goes on through the programs it leaves for, while their entries are known.
++    AotStatus enter(VU1Interpreter &vu, uint64_t budgetEnd, const Candidate &candidate);
++};
++
++VU1Interpreter::Programs *VU1Interpreter::newPrograms()
++{
++    return new Programs();
++}
++
++void VU1Interpreter::deletePrograms(Programs *programs)
++{
++    delete programs;
++}
++
+ bool VU1Interpreter::runFast(uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData, uint32_t dataSize,
+                              PS2Memory *memory, uint64_t budgetEnd)
+ {
+@@ -1284,6 +1346,9 @@ bool VU1Interpreter::runFast(uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData
+         cacheCurrent = m_decodedCodeCacheValid && m_cachedVuCode == vuCode && m_cachedMemory == memory &&
+                        m_cachedCodeSize == codeSize && m_cachedCodeGeneration == generation;
+     }
++    if (m_aotEnabled)
++        m_programs->select(vuCode, codeSize, generation, tracked);
++    m_programs->exited = false;
+     GS &gs = *m_activeGs;
+     DecodedInstructionPair uncached;
+     bool programEnded = false;
+@@ -1310,7 +1375,7 @@ bool VU1Interpreter::runFast(uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData
+         {
+             lookup = false;
+             reportStretch();
+-            const AotStatus status = runProgram(vuCode, codeSize, generation, tracked, budgetEnd, record);
++            const AotStatus status = runProgram(vuCode, codeSize, budgetEnd, record);
+             record = false;
+             stretchPc = m_state.pc;
+             stretchReason = static_cast<uint32_t>(status) | (t_missUnrecordable ? 0x10u : 0u);
+@@ -1402,6 +1467,7 @@ namespace
+     }
+ 
+     constexpr uint32_t kMaxRegionPairs = 0x4000u / 8u;
++    constexpr size_t kMaxProgramJumps = 16u;  // exits of compiled code remembered per PC they go to
+     constexpr size_t kMaxRecordedStates = 8u; // entry states recorded per PC without a translation
+ }
+ 
+@@ -1416,55 +1482,185 @@ void VU1Interpreter::registerProgram(const VuAotProgram &program)
+     }
+ }
+ 
+-VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32_t codeSize, uint64_t generation,
+-                                                     bool tracked, uint64_t budgetEnd, bool record)
++void VU1Interpreter::Programs::select(const uint8_t *code, uint32_t codeSize, uint64_t generation, bool tracked)
++{
++    if (image && tracked && imageTracked && imageGeneration == generation)
++        return;
++    imageTracked = tracked;
++    imageGeneration = generation;
++    uint64_t lanes[4] = {codeSize, 1u, 2u, 3u};
++    for (uint32_t at = 0; at + 32u <= codeSize; at += 32u)
++    {
++        uint64_t words[4];
++        std::memcpy(words, code + at, sizeof(words));
++        for (uint32_t lane = 0; lane < 4u; ++lane)
++            lanes[lane] = std::rotl((lanes[lane] ^ words[lane]) * 0x9E3779B97F4A7C15ull, 29);
++    }
++    const uint64_t hash = lanes[0] ^ std::rotl(lanes[1], 13) ^ std::rotl(lanes[2], 27) ^ std::rotl(lanes[3], 43);
++    std::unique_ptr<Image> *oldest = nullptr;
++    for (std::unique_ptr<Image> &known : images)
++    {
++        if (known->hash == hash && known->code.size() == codeSize && std::memcmp(known->code.data(), code, codeSize) == 0)
++        {
++            image = known.get();
++            image->used = ++uses;
++            return;
++        }
++        if (!oldest || known->used < (*oldest)->used)
++            oldest = &known;
++    }
++    if (images.size() < kMaxImages)
++        oldest = &images.emplace_back();
++    *oldest = std::make_unique<Image>();
++    image = oldest->get();
++    image->hash = hash;
++    image->used = ++uses;
++    image->code.assign(code, code + codeSize);
++    image->slots.resize(codeSize / 8u);
++}
++
++// The compiled entries whose code is in micro memory at pc.
++VU1Interpreter::Programs::Slot &VU1Interpreter::Programs::slot(const VU1Interpreter &vu, uint32_t pc)
+ {
++    std::unique_ptr<Slot> &place = image->slots[pc / 8u];
++    if (place)
++        return *place;
++    Slot &slot = *(place = std::make_unique<Slot>());
++    const uint8_t *const code = image->code.data();
++    const size_t codeSize = image->code.size();
+     const auto &registry = programRegistry();
+-    if (registry.empty() && !recordProgramMiss)
+-        return AotStatus::Missing;
+-    if (m_state.branchPending && m_state.branchDelay != 0u)
+-        return AotStatus::Missing; // a branch in a delay slot: the core's
+-    const uint32_t pc = m_state.pc;
+-    ProgramSlot *slot = &m_untrackedSlot;
+-    if (tracked && pc / 8u < kMaxDecodedPairs)
++    uint32_t pair[2];
++    std::memcpy(pair, code + pc, sizeof(pair));
++    const uint32_t unit = vu.m_unit == Unit::VU1 ? 1u : 0u;
++    const auto [first, last] = registry.equal_range(entryKey(unit, pair));
++    for (auto it = first; it != last; ++it)
+     {
+-        if (m_programSlots.size() != kMaxDecodedPairs)
+-            m_programSlots.resize(kMaxDecodedPairs);
+-        slot = &m_programSlots[pc / 8u];
++        const VuAotProgram &program = *it->second.program;
++        const VuAotEntry &entry = *it->second.entry;
++        const uint32_t checkLo = entry.checkHi ? entry.checkLo : 0u;
++        const uint32_t checkHi = entry.checkHi ? entry.checkHi : program.regionBytes;
++        if (program.unit != unit || entry.offset > pc || pc - entry.offset + checkHi > codeSize)
++            continue;
++        const uint8_t *region = code + (pc - entry.offset);
++        if (std::memcmp(program.words + checkLo / 4u, region + checkLo, checkHi - checkLo) != 0)
++            continue;
++        const bool whole = (checkLo == 0u && checkHi == program.regionBytes) ||
++                           (pc - entry.offset + program.regionBytes <= codeSize &&
++                            std::memcmp(program.words, region, program.regionBytes) == 0);
++        slot.candidates.push_back({&program, &entry, whole});
+     }
+-    if (!tracked || slot->generation != generation + 1u)
++    // The one that checks the most code first: a whole routine before the copy of its body alone.
++    std::stable_sort(slot.candidates.begin(), slot.candidates.end(), [](const Candidate &a, const Candidate &b) {
++        const auto span = [](const Candidate &c) {
++            return c.entry->checkHi ? c.entry->checkHi - c.entry->checkLo : c.program->regionBytes;
++        };
++        return span(a) > span(b);
++    });
++    return slot;
++}
++
++VU1Interpreter::AotStatus VU1Interpreter::Programs::enter(VU1Interpreter &vu, uint64_t budgetEnd,
++                                                          const Candidate &candidate)
++{
++    VuAotContext c;
++    c.vu = &vu;
++    c.budgetEnd = budgetEnd;
++    VuAot::enter(vu, c.pd, c.fr);
++    c.cyc = c.fr.cycle;
++    // When the register writes in flight now have landed: from then on an exit state says all there is.
++    uint64_t landed = vu.m_fastDrain;
++    for (uint32_t reg = 1; reg < 16u; ++reg)
++        landed = std::max(landed, vu.m_viReady[reg]);
++    const Candidate *next = &candidate;
++    uint32_t pc = vu.m_state.pc;
++    for (;;)
+     {
+-        slot->generation = generation + 1u;
+-        slot->candidates.clear();
+-        slot->recorded.clear();
+-        uint32_t pair[2];
+-        std::memcpy(pair, code + pc, sizeof(pair));
+-        const uint32_t unit = m_unit == Unit::VU1 ? 1u : 0u;
+-        const auto [first, last] = registry.equal_range(entryKey(unit, pair));
+-        for (auto it = first; it != last; ++it)
++        ++vu.aotPrograms;
++        c.lo = pc - next->entry->offset;
++        c.whole = next->whole;
++        const auto status = static_cast<AotStatus>(next->program->fn(c, next->entry->node));
++        if (status != AotStatus::Exited)
++            return status;
++        next = nullptr;
++        pc = c.exitPc;
++        const bool known = c.cyc >= landed;
++        if (known && c.cyc < budgetEnd && !vu.m_stopRequested && pc + 8u <= image->code.size())
+         {
+-            const VuAotProgram &program = *it->second.program;
+-            const VuAotEntry &entry = *it->second.entry;
+-            const uint32_t checkLo = entry.checkHi ? entry.checkLo : 0u;
+-            const uint32_t checkHi = entry.checkHi ? entry.checkHi : program.regionBytes;
+-            if (program.unit != unit || entry.offset > pc || pc - entry.offset + checkHi > codeSize)
+-                continue;
+-            const uint8_t *region = code + (pc - entry.offset);
+-            if (std::memcmp(program.words + checkLo / 4u, region + checkLo, checkHi - checkLo) != 0)
+-                continue;
+-            const bool whole = (checkLo == 0u && checkHi == program.regionBytes) ||
+-                               (pc - entry.offset + program.regionBytes <= codeSize &&
+-                                std::memcmp(program.words, region, program.regionBytes) == 0);
+-            slot->candidates.push_back({&program, &entry, whole});
++            const Slot &target = slot(vu, pc);
++            for (const Jump &jump : target.jumps)
++                if (jump.state == c.exitState)
++                {
++                    next = jump.candidate;
++                    if (!next)
++                        break;
++                    ps2x::vu::aot::SharedStatus flags{c.pd.statusHeld, c.pd.statusCurrent, c.pd.statusSeen};
++                    for (uint32_t index = 0; index < jump.flagCount; ++index)
++                    {
++                        const VuAot::Flag &flag = c.pd.flags[index];
++                        ps2x::vu::aot::applyFlags(c.pd.mac, flags, vu.m_state.clip, flag.mac, flag.status, flag.sticky, flag.clip,
++                                                  jump.writes[index]);
++                    }
++                    c.pd.statusHeld = flags.held;
++                    c.pd.statusCurrent = flags.current;
++                    landed = c.cyc + jump.drain;
++                    vu.m_fastDrain = std::max(vu.m_fastDrain, landed);
++                    break;
++                }
++        }
++        if (!next)
++        {
++            VuAot::leave(vu, c.cyc, pc, c.exitState, c.exitStateSize, c.pd, c.pairs, status);
++            exitState = c.exitState;
++            exitStateSize = c.exitStateSize;
++            exited = known;
++            return status;
+         }
+-        // The one that checks the most code first: a whole routine before the copy of its body alone.
+-        std::stable_sort(slot->candidates.begin(), slot->candidates.end(), [](const ProgramCandidate &a, const ProgramCandidate &b) {
+-            const auto span = [](const ProgramCandidate &c) {
+-                return c.entry->checkHi ? c.entry->checkHi - c.entry->checkLo : c.program->regionBytes;
+-            };
+-            return span(a) > span(b);
+-        });
+     }
++}
++
++// Takes out of a state the writes in flight that nothing reads from the entry before they land, as compiled code does
++// when it moves on to a block (Compiler::forget in ps2xVu).
++static void forgetUnread(ps2x::vu::EntryState &state, const VuAotEntry &entry)
++{
++    using ps2x::vu::EntryState;
++    if (state.ebit || state.branchPending || state.haltAfterDelaySlot)
++        return;
++    uint8_t kept = 0;
++    const auto drop = [&](uint8_t &ready, uint8_t first) {
++        if (ready <= first)
++            ready = 0;
++        kept = std::max(kept, ready);
++    };
++    for (uint32_t reg = 1; reg < 32u; ++reg)
++        for (uint8_t &ready : state.vf[reg])
++            drop(ready, entry.firstVf[reg]);
++    for (uint32_t reg = 1; reg < 16u; ++reg)
++        drop(state.vi[reg], entry.firstVi[reg]);
++    for (uint8_t &ready : state.acc)
++        drop(ready, entry.firstAcc);
++    if (state.drain <= entry.firstEnd)
++        state.drain = std::min(state.drain, kept);
++    if (entry.firstVi[state.backupReg & 15u] >= 1u)
++        state.backupReg = 0;
++    // FSSET writes the sticky bits that Q's status sets too: with both in flight their order counts.
++    bool sticky = false;
++    for (uint32_t index = 0; index < state.flagCount; ++index)
++        sticky = sticky || (state.flags[index].writes & EntryState::kFlagSticky);
++    if (state.flagCount && state.flags[state.flagCount - 1u].remaining <= entry.firstFlags && !(sticky && state.fdiv))
++        state.flagCount = 0;
++}
++
++VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32_t codeSize, uint64_t budgetEnd,
++                                                     bool record)
++{
++    Programs &programs = *m_programs;
++    const bool exited = std::exchange(programs.exited, false);
++    if (programRegistry().empty() && !recordProgramMiss)
++        return AotStatus::Missing;
++    if (m_state.branchPending && m_state.branchDelay != 0u)
++        return AotStatus::Missing; // a branch in a delay slot: the core's
++    const uint32_t pc = m_state.pc;
++    Programs::Slot *const slot = &programs.slot(*this, pc);
+     // A PC with nothing compiled records a few entry states, then stops measuring: a loop the core runs in
+     // ever-changing states would otherwise pay for the measurement at every taken branch.
+     if (slot->candidates.empty() && (!record || !recordProgramMiss || slot->recorded.size() >= kMaxRecordedStates))
+@@ -1472,24 +1668,39 @@ VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32
+ 
+     // The work already due is visible to nothing until the next pair: commit it, so equal states compare equal.
+     fastCommit(m_cycle);
++    if (exited)
++        for (const Programs::Jump &jump : slot->jumps)
++            if (jump.state == programs.exitState && !jump.candidate)
++                return AotStatus::Missing;
+     thread_local std::string state;
+     entryState(state);
+-    const auto exact = [&]() -> const ProgramCandidate * {
+-        for (const ProgramCandidate &candidate : slot->candidates)
++    // What is found below serves every later jump here from the same exit of compiled code.
++    const auto remember = [&](Programs::Jump jump) {
++        jump.state = programs.exitState;
++        if (exited && slot->jumps.size() < kMaxProgramJumps && state.size() == programs.exitStateSize &&
++            (state.empty() || std::memcmp(state.data(), programs.exitState, state.size()) == 0))
++            slot->jumps.push_back(jump);
++    };
++    const auto exact = [&]() -> const Programs::Candidate * {
++        for (const Programs::Candidate &candidate : slot->candidates)
+             if (candidate.entry->stateSize == state.size() &&
+                 (state.empty() || std::memcmp(candidate.entry->state, state.data(), state.size()) == 0))
+                 return &candidate;
+         return nullptr;
+     };
+-    const ProgramCandidate *found = exact();
++    const Programs::Candidate *found = exact();
++    if (found)
++        remember({nullptr, found});
+     // The core issues the first pair only once what it reads has landed (fastStep): when a write in flight delays
+     // it, waiting here is what the core does first, and what is still in flight then is the state to look up. A
+     // jump through a register whose delay slot loads that register lands here with nothing else pending.
++    bool waited = false;
+     if (!found && !state.empty() && !slot->candidates.empty())
+     {
+         const uint64_t ready = fastReadyCycle(decodeInstructionPair(code, pc));
+         if (ready > m_cycle && ready < budgetEnd)
+         {
++            waited = true;
+             m_cycle = ready;
+             fastCommit(m_cycle);
+             entryState(state);
+@@ -1497,67 +1708,53 @@ VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32
+         }
+     }
+     if (found)
++        return programs.enter(*this, budgetEnd, *found);
++    // Compiled code leaves out of its states the writes in flight that nothing reads before they land. Entered without
++    // them it runs alike: the values are in the registers already, and VuAot::leave keeps the later ready cycle of each.
++    if (!state.empty() && !slot->candidates.empty())
+     {
+-        ++aotPrograms;
+-        return static_cast<AotStatus>(found->program->fn(*this, pc - found->entry->offset, found->entry->node, budgetEnd, found->whole));
+-    }
+-    // Only register writes in flight (VF, VI, ACC lanes and the drain), none of them read by the settled entry
+-    // before it lands: the values are in the registers already, so the program runs as entered settled, and
+-    // VuAot::leave keeps the later ready cycle of each, which is what entering with them gives.
+-    if (!state.empty())
+-    {
+-        // The latest landing per register: VF by register over its lanes, then VI, then ACC over its lanes, and of
+-        // the flag writes in flight. The VI a branch in the next pair would read from its backup counts as landing
+-        // after the first pair: entered settled, that pair must not read it.
+-        uint8_t vf[32] = {}, vi[16] = {}, acc = 0, flags = 0;
+-        bool timingOnly = true;
+-        const auto *bytes = reinterpret_cast<const uint8_t *>(state.data());
+-        for (size_t at = 0; at < state.size() && timingOnly;)
++        ps2x::vu::EntryState pending;
++        pending.decode(reinterpret_cast<const uint8_t *>(state.data()), state.size());
++        thread_local std::string forgotten;
++        ps2x::vu::EntryState kept;
++        const Programs::Candidate *last = nullptr;
++        for (const Programs::Candidate &candidate : slot->candidates)
+         {
+-            const uint8_t tag = bytes[at];
+-            const size_t size = tag == 1u ? 4u : tag == 2u || tag == 3u || tag == 5u ? 3u : tag == 4u || tag == 9u ? 2u : 0u;
+-            if (size == 0u || at + size > state.size())
+-                timingOnly = false;
+-            else if (tag == 9u)
+-                vi[bytes[at + 1u] & 15u] = std::max<uint8_t>(vi[bytes[at + 1u] & 15u], 1u);
+-            else if (bytes[at + (tag == 5u ? 1u : size - 1u)] > VuAotEntry::kEarlyPairs)
+-                timingOnly = false;
+-            else if (tag == 1u)
+-                vf[bytes[at + 1u] & 31u] = std::max(vf[bytes[at + 1u] & 31u], bytes[at + 3u]);
+-            else if (tag == 2u)
+-                vi[bytes[at + 1u] & 15u] = std::max(vi[bytes[at + 1u] & 15u], bytes[at + 2u]);
+-            else if (tag == 3u)
+-                acc = std::max(acc, bytes[at + 2u]);
+-            else if (tag == 5u)
+-                flags = std::max(flags, bytes[at + 1u]);
+-            at += size;
+-        }
+-        if (timingOnly)
+-            for (const ProgramCandidate &candidate : slot->candidates)
++            const VuAotEntry &entry = *candidate.entry;
++            if (!last || last->program != candidate.program || last->entry->offset != entry.offset)
+             {
+-                const VuAotEntry &entry = *candidate.entry;
+-                if (entry.stateSize != 0u || acc > entry.firstAcc || flags > entry.firstFlags)
+-                    continue;
+-                bool lands = true;
+-                for (uint32_t reg = 1; reg < 32u && lands; ++reg)
+-                    lands = vf[reg] <= entry.firstVf[reg];
+-                for (uint32_t reg = 1; reg < 16u && lands; ++reg)
+-                    lands = vi[reg] <= entry.firstVi[reg];
+-                if (!lands)
+-                    continue;
+-                // In issue order, as fastCommit would when they land; the program then starts with none in flight.
+-                while (m_fastFlagCount != 0u)
+-                {
+-                    applyFlagEntry(m_state, m_fastFlags[m_fastFlagHead]);
+-                    m_fastFlags[m_fastFlagHead] = {};
+-                    m_fastFlagHead = (m_fastFlagHead + 1u) % kFastFlagEntries;
+-                    --m_fastFlagCount;
+-                }
+-                m_viBranchBackupValid = false;
+-                ++aotPrograms;
+-                return static_cast<AotStatus>(candidate.program->fn(*this, pc - entry.offset, entry.node, budgetEnd, candidate.whole));
++                kept = pending;
++                forgetUnread(kept, entry);
++                kept.encode(forgotten);
++                last = &candidate;
+             }
++            if (entry.stateSize != forgotten.size() ||
++                (!forgotten.empty() && std::memcmp(entry.state, forgotten.data(), forgotten.size()) != 0))
++                continue;
++            const bool applyFlags = kept.flagCount != pending.flagCount;
++            if (!waited)
++            {
++                Programs::Jump jump{nullptr, &candidate, pending.drain};
++                for (const uint8_t ready : pending.vi)
++                    jump.drain = std::max(jump.drain, ready);
++                for (; applyFlags && jump.flagCount < pending.flagCount; ++jump.flagCount)
++                    jump.writes[jump.flagCount] = pending.flags[jump.flagCount].writes;
++                remember(jump);
++            }
++            // In issue order, as fastCommit would when they land; the program then starts with none in flight.
++            while (applyFlags && m_fastFlagCount != 0u)
++            {
++                applyFlagEntry(m_state, m_fastFlags[m_fastFlagHead]);
++                m_fastFlags[m_fastFlagHead] = {};
++                m_fastFlagHead = (m_fastFlagHead + 1u) % kFastFlagEntries;
++                --m_fastFlagCount;
++            }
++            m_viBranchBackupValid = m_viBranchBackupValid && kept.backupReg != 0u;
++            return programs.enter(*this, budgetEnd, candidate);
++        }
+     }
++    if (!waited && (!recordProgramMiss || slot->recorded.size() >= kMaxRecordedStates))
++        remember({nullptr, nullptr});
+     if (record && recordProgramMiss && std::find(slot->recorded.begin(), slot->recorded.end(), state) == slot->recorded.end())
+     {
+         slot->recorded.push_back(state);
+diff --git a/ps2xVu/src/vu_recompiler.cpp b/ps2xVu/src/vu_recompiler.cpp
+index 5a57962..db226e0 100644
+--- a/ps2xVu/src/vu_recompiler.cpp
++++ b/ps2xVu/src/vu_recompiler.cpp
+@@ -93,7 +93,8 @@ private:
+     std::vector<DecodedPair> m_pairs; // by offset / 8
+     std::vector<uint8_t> m_reached;
+     std::set<uint32_t> m_heads;
+-    std::set<uint32_t> m_returnSites; // where JR/JALR can come back to (BAL/JALR + 16)
++    std::set<uint32_t> m_returnSites; // where JR can come back to (BAL/JALR + 16)
++    std::set<uint32_t> m_routines;    // where a routine starts, what JALR can call (after the code nothing falls past)
+     std::map<std::pair<uint32_t, std::string>, uint32_t> m_nodeIds;
+     std::vector<Node> m_nodes;
+     std::map<uint32_t, uint32_t> m_nodesAtPc;
+@@ -117,26 +118,31 @@ private:
+     }
+ 
+     // The first pair (counted from the entry, 8 = VuAotEntry::kEarlyPairs when none of the first ones) at which any
+-    // path from a settled entry reads each register; incomplete when a path may leave the region, end, jump
+-    // through a register, halt or meet a reserved pair there. A branch target counts one pair early: that only
+-    // makes the result safer.
++    // path from an offset may read each register; `end` is the first at which one may leave the region, end, halt
++    // or meet a reserved pair, or run what a register jump reaches: everything counts as read there. A branch
++    // target counts one pair early: that only makes the result safer.
+     struct Early
+     {
+         uint8_t vf[32];
+         uint8_t vi[16];
+         uint8_t acc = 8;
+         uint8_t flags = 8;
+-        bool complete = true;
++        uint8_t end = 8;
+     };
+-    Early earlyReads(uint32_t entry) const
++    mutable std::map<uint32_t, Early> m_early; // earlyReads by offset
++    const Early &earlyReads(uint32_t entry) const
+     {
++        const auto known = m_early.find(entry);
++        if (known != m_early.end())
++            return known->second;
+         Early early;
+         std::fill(std::begin(early.vf), std::end(early.vf), uint8_t{8});
+         std::fill(std::begin(early.vi), std::end(early.vi), uint8_t{8});
+         std::vector<std::pair<uint32_t, uint32_t>> work{{entry, 0u}};
+         std::set<std::pair<uint32_t, uint32_t>> seen;
+         const uint32_t codeSize = codeSizeOf(m_source.unit);
+-        while (!work.empty() && early.complete)
++        const auto ends = [&](uint32_t depth) { early.end = static_cast<uint8_t>(std::min<uint32_t>(early.end, depth)); };
++        while (!work.empty())
+         {
+             const auto [offset, depth] = work.back();
+             work.pop_back();
+@@ -144,16 +150,18 @@ private:
+                 continue;
+             if (!inRegion(offset))
+             {
+-                early.complete = false;
+-                break;
++                ends(depth);
++                continue;
+             }
+             const DecodedPair &d = m_pairs[offset / 8u];
+-            if (d.upperUsage.reserved || (!d.iBit && d.lowerUsage.reserved) || d.eBit || d.dBit || d.tBit ||
+-                (!d.iBit && isRegisterJump(d.lower)))
++            if (d.upperUsage.reserved || (!d.iBit && d.lowerUsage.reserved) || d.dBit || d.tBit)
+             {
+-                early.complete = false;
+-                break;
++                ends(depth);
++                continue;
+             }
++            // The delay slot of an E bit or of a register jump still runs here; what follows is unknown.
++            if (d.eBit || (!d.iBit && isRegisterJump(d.lower)))
++                ends(depth + 2u);
+             const auto at = static_cast<uint8_t>(depth);
+             const auto add = [&](const InstructionUsage &usage) {
+                 for (uint32_t index = 0; index < usage.vfReadCount; ++index)
+@@ -176,8 +184,14 @@ private:
+             if (!d.iBit && isStaticBranch(d.lower))
+                 work.push_back({branchTargetOf(m_source.lo + offset, d.lower, codeSize) - m_source.lo, depth + 1u});
+         }
++        for (uint8_t &first : early.vf)
++            first = std::min(first, early.end);
++        for (uint8_t &first : early.vi)
++            first = std::min(first, early.end);
++        early.acc = std::min(early.acc, early.end);
++        early.flags = std::min(early.flags, early.end);
+         early.vf[0] = early.vi[0] = 8; // VF0 and VI0 are constants
+-        return early;
++        return m_early.emplace(entry, early).first->second;
+     }
+ 
+     // The span of the region the compiled code can run from an entry: what it reaches the way walkRegion does
+@@ -267,7 +281,9 @@ private:
+     void commit(Abs &s, int at, std::string &out) const;
+     void block(const Node &start);
+     std::string leave(const Abs &s, int at, const std::string &pc, uint32_t offset, const char *status, int pairs);
++    void forget(Abs &s, uint32_t offset, std::string &out) const;
+     std::string transfer(Abs s, uint32_t offset, int pairs);
++    std::string dispatch(const Abs &state, const std::set<uint32_t> &targets, int pairs);
+     std::string toNode(uint32_t id, int now, int pairs) const;
+     std::string registerBlock(const std::string &body, bool shared) const;
+     bool emitPair(Abs &s, uint32_t offset, const DecodedPair &d, std::string &out);
+@@ -444,6 +460,10 @@ std::string Compiler::leave(const Abs &state, int at, const std::string &pc, uin
+     else if (s.branch == Abs::Branch::Register)
+         entry.branchPending = true; // the target is set below
+     ++m_result.exits;
++    // Left for code outside the program, with everything in flight in pd: the core may enter it directly.
++    if (std::strcmp(status, "Exited") == 0)
++        return out + std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return VuAot::exited(c, {}, {});\n",
++                                 at, pairs, pc, blob(entry.encode()));
+     const std::string call = std::format("VuAot::leave(vu, cyc + {}u, {}, {}, pd, pairs + {}u, VuAotStatus::{})", at,
+                                          pc, blob(entry.encode()), pairs, status);
+     if (s.branch == Abs::Branch::Register)
+@@ -453,11 +473,50 @@ std::string Compiler::leave(const Abs &state, int at, const std::string &pc, uin
+     return out;
+ }
+ 
++// Drops the timing of the writes in flight that nothing reads from `offset` before they land: states that differ
++// only in those run alike, so they share one block. Register values are written at issue already; MAC, status and
++// clip are applied now. The core finds its entries the same way (forgetUnread in ps2_vu1_core.cpp).
++void Compiler::forget(Abs &s, uint32_t offset, std::string &out) const
++{
++    if (s.ebit || !inRegion(offset))
++        return;
++    const Early &early = earlyReads(offset);
++    int kept = s.now;
++    const auto drop = [&](int &ready, uint8_t first) {
++        if (ready <= s.now + first)
++            ready = std::min(ready, s.now);
++        kept = std::max(kept, ready);
++    };
++    for (uint32_t reg = 1; reg < 32u; ++reg)
++        for (int &ready : s.vf[reg])
++            drop(ready, early.vf[reg]);
++    for (uint32_t reg = 1; reg < 16u; ++reg)
++        drop(s.vi[reg], early.vi[reg]);
++    for (int &ready : s.acc)
++        drop(ready, early.acc);
++    // The end of the program waits for the drain; so does the core where compiled code leaves.
++    if (s.drain <= s.now + early.end)
++        s.drain = std::min(s.drain, kept);
++    if (early.vi[s.backup] >= 1u)
++        s.backup = 0;
++    // FSSET writes the sticky bits that Q's status sets too: with both in flight their order counts.
++    bool sticky = false;
++    for (const Abs::Flag &flag : s.flags)
++        sticky = sticky || (flag.writes & EntryState::kFlagSticky);
++    if (!s.flags.empty() && s.flags.back().ready <= s.now + early.flags && !(sticky && s.fdiv))
++    {
++        for (Abs::Flag &flag : s.flags)
++            flag.ready = s.now;
++        commit(s, s.now, out);
++    }
++}
++
+ // Code that continues at a node: commits what is due at `now` and jumps.
+ std::string Compiler::transfer(Abs s, uint32_t offset, int pairs)
+ {
+     std::string out;
+     commit(s, s.now, out);
++    forget(s, offset, out);
+     spillFlags(s, out);
+     s.branch = Abs::Branch::None;
+     const std::string state = toState(s, s.now, offset).encode();
+@@ -467,6 +526,39 @@ std::string Compiler::transfer(Abs s, uint32_t offset, int pairs)
+     return out + toNode(id, s.now, pairs);
+ }
+ 
++// Code that continues at whichever of `targets` a register jump goes to. Targets reached with the same commits
++// share them and the register stores: a routine library has a hundred of them after every jump.
++std::string Compiler::dispatch(const Abs &state, const std::set<uint32_t> &targets, int pairs)
++{
++    std::string cases, own;
++    std::map<std::string, std::string> shared; // commits -> cases
++    for (const uint32_t target : targets)
++    {
++        Abs s = state;
++        s.branch = Abs::Branch::None;
++        std::string commits;
++        commit(s, s.now, commits);
++        forget(s, target, commits);
++        spillFlags(s, commits);
++        const uint32_t id = node(target, toState(s, s.now, target).encode());
++        if (id == 0xFFFFFFFFu)
++            continue; // the core looks the target up
++        if (id == m_blockId)
++            own += std::format("    case {}u: {{\n{}{}    }}\n", target, commits, toNode(id, s.now, pairs));
++        else
++            shared[commits] += std::format("        case {}u: next = {}u; break;\n", target, id);
++    }
++    std::string out;
++    if (!own.empty())
++        out += "    switch (jumpTarget - lo) {\n" + own + "    default: break;\n    }\n";
++    for (const auto &[commits, list] : shared)
++        out += "    {\n        uint32_t next = VuAot::kExit;\n        switch (jumpTarget - lo) {\n" + list +
++               "        default: break;\n        }\n        if (next != VuAot::kExit) {\n" + commits +
++               std::format("@FLUSH@    c.cyc = cyc + {}u;\n    c.pairs = pairs + {}u;\n    return next;\n        }}\n    }}\n",
++                           state.now, pairs);
++    return out;
++}
++
+ // Control goes to node id after `now` cycles and `pairs` pairs. A block that goes to itself (a loop in one block)
+ // jumps back to its start while the budget allows, its registers and flags still in locals: the dispatcher between
+ // blocks does nothing else, and the block's own start checks the budget the same way (@LAST@: its last issue).
+@@ -974,6 +1066,7 @@ void Compiler::block(const Node &start)
+     uint32_t offset = start.offset;
+     std::string body;
+     int pairs = 0, lastIssue = -1;
++    bool calls = false; // the register jump pending is a JALR
+     const auto exitHere = [&](const char *status) {
+         body += leave(s, s.now, std::format("lo + {}u", offset), offset, status, pairs);
+     };
+@@ -1045,6 +1138,8 @@ void Compiler::block(const Node &start)
+         }
+         if (d.eBit && !ending)
+             after.ebit = true;
++        if (after.branch == Abs::Branch::Register)
++            calls = lowerOpHi(d.lower) == 0x25u;
+         s = after;
+ 
+         if (ending)
+@@ -1072,11 +1167,10 @@ void Compiler::block(const Node &start)
+         }
+         if (resolved == Abs::Branch::Register)
+         {
+-            // Return sites only when micro memory holds the whole region: an entry checks just the bytes it reaches.
+-            body += "    if (c.whole) switch (jumpTarget - lo) {\n";
+-            for (const uint32_t site : m_returnSites)
+-                body += std::format("    case {}u: {{\n{}    }}\n", site, transfer(s, site, pairs));
+-            body += "    default: break;\n    }\n";
++            // Return sites and routines only when micro memory holds the whole region: an entry checks just the bytes it reaches.
++            const std::string targets = dispatch(s, calls ? m_routines : m_returnSites, pairs);
++            if (!targets.empty())
++                body += "    if (c.whole) {\n" + targets + "    }\n";
+             body += leave(s, s.now, "jumpTarget", 0u, "Exited", pairs);
+             break;
+         }
+@@ -1380,6 +1474,16 @@ CompiledProgram Compiler::run()
+             if (target < m_regionBytes)
+                 m_heads.insert(target);
+         }
++        // Nothing falls past the delay slot of B, JR or an E bit: a routine starts there, or after the padding.
++        if (lowerOpHi(d.lower) == 0x20u || lowerOpHi(d.lower) == 0x24u || d.eBit)
++            for (uint32_t start = offset + 16u; start + 8u <= m_regionBytes; start += 8u)
++            {
++                if (inRegion(start))
++                    m_routines.insert(start);
++                const uint32_t lower = m_source.words[start / 4u], upper = m_source.words[start / 4u + 1u];
++                if (!(lower == 0u && upper == 0u) && !(lower == 0x8000033Cu && upper == 0x2FFu))
++                    break;
++            }
+         if (lowerOpHi(d.lower) == 0x21u || lowerOpHi(d.lower) == 0x25u)
+         {
+             if (inRegion(offset + 16u))
+@@ -1444,23 +1548,15 @@ CompiledProgram Compiler::run()
+     std::vector<std::string> entryBlobs;
+     for (size_t index = 0; index < entryStates.size(); ++index)
+     {
+-        std::string text = blob(entryStates[index]);
+-        if (entryStates[index].empty())
+-        {
+-            const Early early = earlyReads(entries[index].first);
+-            if (early.complete)
+-            {
+-                const auto list = [](const uint8_t *first, uint32_t count) {
+-                    std::string items;
+-                    for (uint32_t reg = 0; reg < count; ++reg)
+-                        items += std::format("{}{}", reg ? "," : "", first[reg]);
+-                    return items;
+-                };
+-                text += std::format(", {{{}}}, {{{}}}, {}u, {}u", list(early.vf, 32u), list(early.vi, 16u), early.acc,
+-                                    early.flags);
+-            }
+-        }
+-        entryBlobs.push_back(std::move(text));
++        const Early &early = earlyReads(entries[index].first);
++        const auto list = [](const uint8_t *first, uint32_t count) {
++            std::string items;
++            for (uint32_t reg = 0; reg < count; ++reg)
++                items += std::format("{}{}", reg ? "," : "", first[reg]);
++            return items;
++        };
++        entryBlobs.push_back(blob(entryStates[index]) + std::format(", {{{}}}, {{{}}}, {}u, {}u, {}u", list(early.vf, 32u),
++                                                                    list(early.vi, 16u), early.acc, early.flags, early.end));
+     }
+     std::ostringstream out;
+     out << std::format("// VU{} program: {} pairs from {:04X}, {} entries, {} blocks\n", m_source.unit == Unit::VU1 ? 1 : 0,
+@@ -1475,7 +1571,7 @@ CompiledProgram Compiler::run()
+     }
+     out << resolveLate(m_body.str());
+     // The program: enters at a node and runs block after block until one hands control back.
+-    out << std::format("uint32_t {}(VU1Interpreter &vu, uint32_t lo, uint32_t node, uint64_t budgetEnd, bool whole)\n{{\n", m_symbol);
++    out << std::format("uint32_t {}(VuAot::Context &c, uint32_t node)\n{{\n", m_symbol);
+     out << "    static constexpr VuAot::Block kBlocks[] = {";
+     for (size_t id = 0; id < m_nodes.size(); ++id)
+         out << (id ? ", " : "") << (id % 4 ? "" : "\n        ") << std::format("{}_n{}", m_symbol, id);
+@@ -1483,14 +1579,7 @@ CompiledProgram Compiler::run()
+     for (const auto &[offset, id] : entries)
+         out << std::format("    case {}u:\n", id);
+     out << "        break;\n    default: return static_cast<uint32_t>(VuAotStatus::Missing);\n    }\n";
+-    out << "    VuAot::Context c;\n"
+-           "    c.vu = &vu;\n"
+-           "    c.lo = lo;\n"
+-           "    c.budgetEnd = budgetEnd;\n"
+-           "    c.whole = whole;\n"
+-           "    VuAot::enter(vu, c.pd, c.fr);\n"
+-           "    c.cyc = c.fr.cycle;\n"
+-           "    for (;;) {\n"
++    out << "    for (;;) {\n"
+            "        const uint32_t next = kBlocks[node](c);\n"
+            "        if (next & VuAot::kExit)\n"
+            "            return next & ~VuAot::kExit;\n"

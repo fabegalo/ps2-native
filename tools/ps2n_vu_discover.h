@@ -98,8 +98,18 @@ inline bool nop_pair(uint32_t lower, uint32_t upper) {
 }
 
 // Raw microcode: 8-byte aligned runs outside the MPG uploads where pairs with a NOP are never more than
-// kRawGap pairs apart, at least kRawMinPairs long, and a NOP in at least a quarter of the pairs.
-constexpr size_t kRawGap = 16, kRawMinPairs = 8;
+// kRawGap pairs apart (kRawDenseGap where every pair between is a VU instruction, as in the tight loop of a routine),
+// at least kRawMinPairs long, and a NOP in at least a quarter of the pairs.
+constexpr size_t kRawGap = 16, kRawDenseGap = 128, kRawMinPairs = 8;
+
+inline bool dense_code(const std::vector<uint8_t>& elf, size_t from, size_t to) {
+    if ((to - from) / 8 > kRawDenseGap) return false;
+    for (; from < to; from += 8) {
+        const ps2x::vu::DecodedPair pair = ps2x::vu::decodePairAt(ps2x::vu::Unit::VU1, elf.data() + from, 0);
+        if (pair.upperUsage.reserved || pair.lowerUsage.reserved) return false;
+    }
+    return true;
+}
 
 inline std::vector<std::pair<size_t, size_t>> raw_runs(const std::vector<uint8_t>& elf, const std::vector<uint8_t>& uploaded) {
     std::vector<std::pair<size_t, size_t>> runs; // byte offsets, end exclusive
@@ -116,7 +126,7 @@ inline std::vector<std::pair<size_t, size_t>> raw_runs(const std::vector<uint8_t
             continue;
         }
         if (!nop_pair(word_at(elf, at), word_at(elf, at + 4))) continue;
-        if (open && (at - last) / 8 > kRawGap) close();
+        if (open && (at - last) / 8 > kRawGap && !dense_code(elf, last + 8, at)) close();
         if (!open) {
             open = true;
             start = at;
@@ -129,11 +139,19 @@ inline std::vector<std::pair<size_t, size_t>> raw_runs(const std::vector<uint8_t
     return runs;
 }
 
-// Past all-zero pairs from `pc`: the padding that aligns the next routine (to 16 bytes in libraries).
-inline uint32_t past_padding(const Image& image, uint32_t pc) {
-    while (pc + 8 <= image.hi && image.present[pc / 8] && word_at(image.code, pc) == 0 && word_at(image.code, pc + 4) == 0)
+// Past all-zero pairs from `pc`, or also past pairs of two NOPs: the padding that aligns the next routine (to 16
+// bytes in libraries).
+inline uint32_t past_padding(const Image& image, uint32_t pc, bool nops = false) {
+    while (pc + 8 <= image.hi && image.present[pc / 8]) {
+        const uint32_t lower = word_at(image.code, pc), upper = word_at(image.code, pc + 4);
+        if (!(lower == 0 && upper == 0) && !(nops && lower == 0x8000033Cu && upper == 0x2FFu)) break;
         pc += 8;
+    }
     return pc;
+}
+
+inline bool is_xgkick(uint32_t lower) {
+    return ps2x::vu::lowerOpHi(lower) == 0x40u && ((lower >> 6) & 0x1Fu) == 0x1Bu && (lower & 0x3Fu) == 0x3Cu;
 }
 
 // A routine ends at a JR (not in an I-bit pair) or an E bit; its delay slot follows.
@@ -294,13 +312,14 @@ inline Discovery discover(const std::vector<uint8_t>& elf) {
             // the states whose writes land before the code reads them.
             const uint32_t op = iBit ? 0u : lowerOpHi(lower);
             // Nothing falls past an E bit, B or JR: what starts there is the next routine, after its alignment.
-            if (((upper >> 30) & 1u) || op == 0x20u || op == 0x24u)
+            if (((upper >> 30) & 1u) || op == 0x20u || op == 0x24u) {
                 starts.insert(detail::past_padding(image, pc + 16));
-            else if (op == 0x21u || op == 0x25u)
+                starts.insert(detail::past_padding(image, pc + 16, true));
+            } else if (op == 0x21u || op == 0x25u)
                 starts.insert(pc + 16);
             // An XGKICK while the last PATH1 transfer is busy leaves that pair to the core, which resumes compiled
             // code at the next one.
-            if (op == 0x40u && ((lower >> 6) & 0x1Fu) == 0x1Bu && (lower & 0x3Fu) == 0x3Cu) starts.insert(pc + 8);
+            if (!iBit && detail::is_xgkick(lower)) starts.insert(pc + 8);
         }
         // Addresses mean nothing in a raw library: it lies from 0 here, wherever the game puts its routines.
         if (!image.raw) {
@@ -351,38 +370,54 @@ inline Discovery discover(const std::vector<uint8_t>& elf) {
         add(std::move(program));
     }
     // Routine bodies of raw libraries: from the start after the previous routine's delay slot up to the JR or E bit
-    // ending it, without them. A copy inlined into a program the game assembles matches this, and compiled code
-    // leaves where the body ends, for the core to run what the game put after it. Entries: the body start and the
-    // targets of its branches (loops the core may reach by a taken branch).
+    // ending it, without them, and where a branch goes past that one, also up to the one none does. A copy inlined
+    // into a program the game assembles matches this, and compiled code leaves where the body ends, for the core to
+    // run what the game put after it. Entries: the body start, the targets of its branches (loops the core may reach
+    // by a taken branch), and where the core goes on after a call, the end of a path or an XGKICK, as above.
+    const auto add_body = [&](const Image& image, uint32_t start, uint32_t end) {
+        if (end <= start) return;
+        Program body{static_cast<uint32_t>(Unit::VU1), start, std::vector<uint32_t>((end - start) / 4), {}};
+        std::memcpy(body.words.data(), image.code.data() + start, end - start);
+        const auto enter = [&](uint32_t target) {
+            if (target < start || target >= end) return;
+            std::pair<uint32_t, std::string> entry(target - start, std::string());
+            if (std::find(body.entries.begin(), body.entries.end(), entry) == body.entries.end())
+                body.entries.push_back(std::move(entry));
+        };
+        enter(start);
+        for (uint32_t at = start; at < end; at += 8) {
+            const DecodedPair decoded = decodePairAt(Unit::VU1, image.code.data(), at);
+            if (decoded.upperUsage.reserved || decoded.lowerUsage.reserved) return;
+            const uint32_t lower = decoded.iBit ? 0u : decoded.lower, op = lowerOpHi(lower);
+            if (isStaticBranch(lower)) enter(branchTargetOf(at, lower, 0x4000u));
+            if (op == 0x20u || op == 0x24u || decoded.eBit) {
+                enter(detail::past_padding(image, at + 16));
+                enter(detail::past_padding(image, at + 16, true));
+            } else if (op == 0x21u || op == 0x25u) {
+                enter(at + 16);
+            }
+            if (detail::is_xgkick(lower)) enter(at + 8);
+        }
+        result.entries += body.entries.size();
+        ++result.bodies;
+        add(std::move(body));
+    };
     for (const Image& image : images) {
         if (!image.raw) continue;
-        uint32_t start = 0;
+        uint32_t start = 0, whole = 0, reach = 0;
         for (uint32_t pc = 0; pc + 8 <= image.hi; pc += 8) {
-            const uint32_t lower = detail::word_at(image.code, pc), upper = detail::word_at(image.code, pc + 4);
-            if (!detail::ends_routine(lower, upper)) continue;
-            if (pc > start) {
-                Program body{static_cast<uint32_t>(Unit::VU1), start, std::vector<uint32_t>((pc - start) / 4), {}};
-                std::memcpy(body.words.data(), image.code.data() + start, pc - start);
-                bool usable = true;
-                body.entries.push_back({0u, std::string()});
-                for (uint32_t at = start; at < pc && usable; at += 8) {
-                    const DecodedPair decoded = decodePairAt(Unit::VU1, image.code.data(), at);
-                    usable = !decoded.upperUsage.reserved && !decoded.lowerUsage.reserved;
-                    if (usable && !decoded.iBit && isStaticBranch(decoded.lower)) {
-                        const uint32_t target = branchTargetOf(at, decoded.lower, 0x4000u);
-                        if (target >= start && target < pc &&
-                            std::find(body.entries.begin(), body.entries.end(), std::make_pair(target - start, std::string())) ==
-                                body.entries.end())
-                            body.entries.push_back({target - start, std::string()});
-                    }
-                }
-                if (usable) {
-                    result.entries += body.entries.size();
-                    ++result.bodies;
-                    add(std::move(body));
-                }
+            const uint32_t upper = detail::word_at(image.code, pc + 4);
+            const uint32_t lower = (upper >> 31) & 1u ? 0u : detail::word_at(image.code, pc);
+            if (isStaticBranch(lower) && lowerOpHi(lower) != 0x21u) {
+                const uint32_t target = branchTargetOf(pc, lower, 0x4000u);
+                if (target < image.hi) reach = std::max(reach, target);
             }
+            if (!detail::ends_routine(lower, upper)) continue;
+            add_body(image, start, pc);
+            const bool last = reach <= pc + 8;
+            if (last && whole != start) add_body(image, whole, pc);
             start = detail::past_padding(image, pc + 16);
+            if (last) whole = start;
         }
     }
     return result;

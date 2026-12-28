@@ -1,0 +1,78 @@
+diff --git a/ps2xRuntime/include/runtime/gs/gs_packet_thread.h b/ps2xRuntime/include/runtime/gs/gs_packet_thread.h
+index c96844b..3d3376c 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_packet_thread.h
++++ b/ps2xRuntime/include/runtime/gs/gs_packet_thread.h
+@@ -12,7 +12,8 @@ class GS;
+ // submissions) sees the GS as before; GS entry points from other threads that read or change GS state wait too.
+ namespace ps2gspackets
+ {
+-    // Queues a copy of the packet (worker thread). The thread starts on first use.
++    // Queues a copy of the packet (worker thread). The thread starts on first use. It may stay asleep over a few
++    // small packets: the poster calls wait() before it goes idle.
+     void post(GS &gs, const uint8_t *data, uint32_t sizeBytes);
+     // The same without the copy: takes packet's buffer and leaves the caller an empty one with capacity.
+     void post(GS &gs, std::vector<uint8_t> &packet);
+diff --git a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+index 2db1a6d..98d81b7 100644
+--- a/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_packet_thread.cpp
+@@ -28,6 +28,8 @@ namespace
+     struct PacketThread
+     {
+         static constexpr uint64_t kSlots = 1024;             // a power of two
++        static constexpr uint64_t kWakePackets = 8; // queued before a sleeping thread is woken for them...
++        static constexpr size_t kWakeBytes = 4096;  // ...unless one is this large
+         static constexpr size_t kKeptBytes = 32u * 1024u; // a larger buffer is freed once processed
+         struct alignas(64) Packet
+         {
+@@ -52,6 +54,15 @@ namespace
+             const uint64_t processed = done.load();
+             return processed == posted.load();
+         }
++
++        // The poster, or whoever waits for the queue.
++        void wake()
++        {
++            if (!sleeping.load())
++                return;
++            { std::lock_guard lock(mutex); } // the thread between its test and its sleep
++            workCv.notify_one();
++        }
+     };
+ 
+ #if defined(USE_SSE2NEON)
+@@ -148,17 +159,20 @@ namespace ps2gspackets
+         }
+         const uint64_t index = self->posted.load(std::memory_order_relaxed);
+         while (index - self->done.load(std::memory_order_acquire) >= PacketThread::kSlots)
+-            std::this_thread::yield(); // the GS is a whole ring behind
++        {
++            self->wake(); // the GS is a whole ring behind
++            std::this_thread::yield();
++        }
+         PacketThread::Packet &slot = self->slots[index % PacketThread::kSlots];
+         slot.data.swap(packet);
+         slot.mxcsr = _mm_getcsr();
++        const bool large = slot.data.size() >= PacketThread::kWakeBytes;
+         self->posted.store(index + 1u);
+         packet.clear();
+-        if (self->sleeping.load())
+-        {
+-            { std::lock_guard lock(self->mutex); } // the thread between its test and its sleep
+-            self->workCv.notify_one();
+-        }
++        // VU1 programs kick small packets tens of microseconds apart: waking the thread for each costs the worker
++        // more than the packet. A few wait together; the worker calls wait() before it goes idle.
++        if (large || index + 1u - self->done.load(std::memory_order_acquire) >= PacketThread::kWakePackets)
++            self->wake();
+     }
+ 
+     void post(GS &gs, const uint8_t *data, uint32_t sizeBytes)
+@@ -175,6 +189,7 @@ namespace ps2gspackets
+         PacketThread *self = threadFor(gs);
+         if (!self || self->idle())
+             return;
++        self->wake();
+         // A frame's last packets usually finish within microseconds: spin briefly before sleeping.
+         for (int spin = 0; spin < 2000 && !self->idle(); ++spin)
+             _mm_pause();

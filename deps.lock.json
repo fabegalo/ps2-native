@@ -4079,6 +4079,36 @@
           "ps2xRuntime/src/lib/ps2_transfer_state.h": "c10a51173ceb44c8f826b4ac4ccbe41edf3d2f666c5cb31f9756a7e3063244dc"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0280-vu-programs-share-blocks-and-enter-each-other.patch",
+        "sha256": "c3a31bf3fedcd79df72437ac5d9e3242860742e25c7148b80c37361bfc6b8fdb",
+        "base_files": {
+          "ps2xVu/src/vu_recompiler.cpp": "8fecd51cb51a1fa03a5816619a4b00e9f333dd40b2385f12f52cc9173bc91e0e",
+          "ps2xRuntime/include/runtime/ps2_vu1.h": "f88f2d0ced37c55cd9c88c213348541315cf0ee6ed150a1dce3c1b449c03132b",
+          "ps2xRuntime/include/runtime/ps2_vu_aot.h": "c0822850c87993e6f234138b683a31caaa245ac420bcb8b5ce49d64d63fb4161",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "d4de23e355c91940fd27ff9a2a1cfd1433bc29fc8f9c8830b35b84a67846f388"
+        },
+        "files": {
+          "ps2xVu/src/vu_recompiler.cpp": "d67b71c6c14196bab4ef53adb31d5d9af4da1e39bc39ef49fb3bf84ad08f7d2a",
+          "ps2xRuntime/include/runtime/ps2_vu1.h": "396afaf61acb0d49d3b0e384b127fa61f87d7d1d1660e1d37f758ac0a0f6ba36",
+          "ps2xRuntime/include/runtime/ps2_vu_aot.h": "6e61f8ee830c4536d67ca31309a69f1ab72e7076d05c0050f6c81d50d72b45a7",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "a998aac866a88be85e58d4abd67b8d24938c50c3ccba221eb963963f7e92ddeb"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0281-wake-the-gs-packet-thread-in-groups.patch",
+        "sha256": "a91f5aa56537d7c67985ff0059c06338d3d390779b0c8004a608c1fbd60c2bc4",
+        "base_files": {
+          "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "aa516035b12ac1580a16561b422bcbe44fa3afcf7d396a622a922f0babc49856",
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "d97317c69ad7f64f1b196bb02cbd79b63dab216bd46dc7b3d291ea8c5470fe81"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/gs/gs_packet_thread.h": "50d82d0b96f240d0610dc3dcbf4ab5e90935651ed9b0a7a0ae80c5232538cb89",
+          "ps2xRuntime/src/lib/gs/gs_packet_thread.cpp": "ab468ea5b4cd470861e7cbe25f0e42665aa8d297167dade5bf7516131cbef957"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
