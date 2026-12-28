@@ -890,7 +890,13 @@ bool Launcher::launchContent(const QString& id, ContentKind kind, bool prepare_o
     else
         arguments = {prepare_only ? QStringLiteral("prepare") : QStringLiteral("play"), qpath(game->path),
                      QStringLiteral("--bios"), qpath(bios->path), qstr(bios->console_profile), nvm};
-    game_.start(gameTool(), arguments);
+#if defined(Q_OS_MACOS)
+    const QString prepare = QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources/prepare-macos.sh");
+    if (QFileInfo::exists(prepare))
+        game_.start(QStringLiteral("/bin/bash"), QStringList{prepare, gameTool()} + arguments);
+    else
+#endif
+        game_.start(gameTool(), arguments);
     game_.closeWriteChannel(); // Console input uses the pad and supervisor control file.
     emit notify(QStringLiteral("info"), game_title_,
                 prepare_only ? tr("Preparing with PS2Recomp. The first time takes several minutes.")

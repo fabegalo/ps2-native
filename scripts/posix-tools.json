@@ -1,0 +1,110 @@
+{
+  "linux-x64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-x86_64.tar.gz",
+      "sha256": "0dc2e9a6860f06bf10bd8fadc03e35d9eeb4df46e33763a7e480e987758f385c"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+      "filename": "ninja-1.13.2-linux.zip",
+      "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"
+    }
+  },
+  "linux-arm64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-linux-aarch64.tar.gz",
+      "sha256": "83f8fd91d2038a56556e1400390fcfe42f79602940c494f6c6f1cdae7f9e7f40"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux-aarch64.zip",
+      "filename": "ninja-1.13.2-linux-aarch64.zip",
+      "sha256": "fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc"
+    }
+  },
+  "macos-x64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-x86_64-apple-darwin.tar.gz",
+      "sha256": "db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",
+      "sha256": "799af7fd545db9bf1b9cfe72f8095880e727a2d4e0df0e3dffc3bc7b95c2d3b0"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+      "filename": "ninja-1.13.2-mac.zip",
+      "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b"
+    }
+  },
+  "macos-arm64": {
+    "python": {
+      "version": "3.15.3",
+      "license": "PSF-2.0",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "filename": "cpython-3.15.3-aarch64-apple-darwin.tar.gz",
+      "sha256": "84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646",
+      "license_text": {
+        "url": "https://raw.githubusercontent.com/python/cpython/v3.15.3/Doc/license.rst",
+        "filename": "cpython-3.15.3-license.rst",
+        "sha256": "0d4c04850f7320219853c3c9d20cf9d2c6916524030e147f220f2b96b5ae8aeb"
+      }
+    },
+    "cmake": {
+      "version": "3.31.12",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",
+      "sha256": "799af7fd545db9bf1b9cfe72f8095880e727a2d4e0df0e3dffc3bc7b95c2d3b0"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+      "filename": "ninja-1.13.2-mac.zip",
+      "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b"
+    }
+  }
+}
