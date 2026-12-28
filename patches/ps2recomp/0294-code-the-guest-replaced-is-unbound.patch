@@ -1,0 +1,87 @@
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index b5b9d42..070d8b2 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -305,6 +305,8 @@ public:
+     // The relocatable module whose image (relocated words aside) is in RAM at `base`, if any.
+     const EeAotModule* relocatableModule(uint32_t base, const uint8_t* ram) const;
+     void bindAotModule(const EeAotModule& module, uint32_t base, const uint8_t* ram);
++    // Unbinds the relocatable modules whose image is no longer in RAM: the guest put something else in their place.
++    void releaseChangedAotModules(const uint8_t* ram);
+     void setExecutableArguments(std::vector<std::string> arguments);
+     void writeExecutableArguments(uint8_t* ram, uint32_t address, const std::string& defaultPath) const;
+ 
+@@ -454,6 +456,7 @@ private:
+     PS2Runtime &m_runtime;
+     std::unordered_map<uint32_t, PS2Runtime::RecompiledFunction> m_functionOverrides;
+     std::vector<const EeAotModule*> m_aotModules;
++    void rebuildAotTables();
+     std::vector<std::pair<const EeAotModule*, uint32_t>> m_activeAotModules;  // module, bound base
+     struct AotTable
+     {
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index fb2184d..438f252 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -255,9 +255,32 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+         return binding.first >= base && uint64_t(binding.first) < uint64_t(base) + module.imageSize;
+     });
+     active.emplace_back(&module, base);
++    if (module.delta) *module.delta = base - module.linkedBase;
++    m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
++    m_functionOverrides.swap(overrides);
++    m_activeAotModules.swap(active);
++    rebuildAotTables();
++}
++
++void EeScheduler::releaseChangedAotModules(const uint8_t* ram)
++{
++    const auto released = std::erase_if(m_activeAotModules, [&](const auto& active) {
++        const EeAotModule& module = *active.first;
++        const uint32_t base = active.second;
++        if (!module.delta || imageMatches(module, ram, base)) return false;
++        std::erase_if(m_functionOverrides, [&](const auto& binding) {
++            return binding.first >= base && uint64_t(binding.first) < uint64_t(base) + module.imageSize;
++        });
++        return true;
++    });
++    if (released) rebuildAotTables();
++}
++
++void EeScheduler::rebuildAotTables()
++{
+     std::vector<AotTable> tables;
+-    tables.reserve(active.size());
+-    for (const auto& [bound, at] : active)
++    tables.reserve(m_activeAotModules.size());
++    for (const auto& [bound, at] : m_activeAotModules)
+     {
+         AotTable table{at, at + static_cast<uint32_t>(bound->imageSize), {}};
+         table.functions.assign(bound->imageSize / 4u, nullptr);
+@@ -266,10 +289,6 @@ void EeScheduler::bindAotModule(const EeAotModule& module, uint32_t base, const
+                 table.functions[bound->bindings[i].offset / 4u + word] = bound->bindings[i].function;
+         tables.push_back(std::move(table));
+     }
+-    if (module.delta) *module.delta = base - module.linkedBase;
+-    m_runtime.memory().registerCodeRegion(base, base + static_cast<uint32_t>(module.imageSize));
+-    m_functionOverrides.swap(overrides);
+-    m_activeAotModules.swap(active);
+     m_aotTables.swap(tables);
+     g_ps2FunctionBindingGeneration.fetch_add(1u, std::memory_order_acq_rel);
+ }
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+index 674aacc..c037796 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp
+@@ -157,8 +157,10 @@ namespace ps2_syscalls
+         }
+     }
+ 
+-    void FlushCache(uint8_t *, R5900Context *ctx, PS2Runtime *)
++    void FlushCache(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
++        // A loader flushes the caches after it writes code: what was bound where it wrote may be gone.
++        if (runtime) runtime->eeScheduler().releaseChangedAotModules(rdram);
+         setReturnS32(ctx, KE_OK);
+     }
+ 

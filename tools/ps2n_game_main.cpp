@@ -28,6 +28,7 @@ void ps2SetHostFieldObserver(std::function<void()>);
 #include "ps2native/bios.hpp"
 #include "ps2native/io.hpp"
 #include "ps2native/sha256.hpp"
+#include "ps2native/snr.hpp"
 #include "ps2native/xff.hpp"
 #include "ps2n_vu_programs.h"
 #include "ps2n_vu_bench.h"
@@ -370,6 +371,15 @@ void install_loaded_code_capture(const std::filesystem::path& content) {
             if (std::filesystem::exists(directory / (std::string(module->identity) + ".txt"))) return true;
             bound = true;
         }
+        // Modules ps2n translated from the disc files, wherever the game's loader placed them.
+        if (!bound)
+            for (const auto base : ps2native::loaded_snr_code(std::span(ram, PS2_RAM_SIZE), target))
+                if (const auto* module = scheduler.relocatableModule(base, ram); module && target - base < module->imageSize) {
+                    scheduler.bindAotModule(*module, base, ram);
+                    std::cerr << "[guest-load:bound] module=" << module->identity << " base=0x" << std::hex << base
+                              << " linked=0x" << module->linkedBase << " target=0x" << target << std::dec << '\n';
+                    return true;
+                }
         if (!bound && runtime.memory().isCodeAddress(target)) return false;
         const auto loaded = ps2native::find_loaded_xff(std::span(ram, PS2_RAM_SIZE), target);
         if (!loaded) return bound;

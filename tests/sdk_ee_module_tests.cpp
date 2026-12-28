@@ -502,7 +502,11 @@ int main() {
             execute(moved, *runtime);
             require(getRegU32(&context, 2) == base + 0x10, "Relocated module lost its load address");
         }
+        ps2_syscalls::FlushCache(ram, &context, runtime.get());
+        require(runtime->hasFunction(0x417ff0u), "A cache flush unbound a module that is still in RAM");
         ram[0x417ff0u + 0x18] ^= 1;
+        ps2_syscalls::FlushCache(ram, &context, runtime.get());
+        require(!runtime->hasFunction(0x417ff0u), "Code the guest replaced stayed bound after the cache flush");
         require(!scheduler.relocatableModule(0x417ff0u, ram), "Relocatable image with changed code was recognized");
         rejects([&] { scheduler.bindAotModule(moved, 0x417ff0u, ram); }, "Changed relocatable image was bound");
         argument_tests(*runtime);

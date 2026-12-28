@@ -9,6 +9,7 @@
 #include "ps2native/process.hpp"
 #include "ps2native/sha256.hpp"
 #include "ps2native/bios.hpp"
+#include "ps2native/snr.hpp"
 #include "ps2native/xff.hpp"
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2n_build_environment.hpp"
@@ -719,7 +720,7 @@ struct ExecModule {
     Game game;
     std::string config;
     std::set<std::string> entries;  // captured function starts and code pointers, "0x..."
-    std::vector<uint32_t> imports;  // absolute addresses an xff2 module links against
+    std::vector<uint32_t> imports;  // functions of the game that a disc module calls
     uint32_t base = 0, size = 0;
 };
 
@@ -849,59 +850,166 @@ std::vector<fs::path> xff_files(const fs::path& root) {
     return files;
 }
 
+constexpr uint32_t kLinkHeader = 0x01000000u;
+
+// A module linked at kLinkHeader, as the relocatable EE module the game build translates.
+ExecModule relocatable_module(const Game& game, const ps2native::LinkedXffModule& linked, const std::string& source) {
+    const auto& found = linked.module;
+    const auto& code = found.code.front();
+    const auto identity = sha256_hex(linked.text);
+    ExecModule module;
+    module.game.id = identity;
+    module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
+    module.game.native_output = "g";
+    module.base = code.address; module.size = code.size;
+    ps2native::create_directories(module.game.dir);
+    const auto image = fs::absolute(module.game.dir / "image.bin");
+    module.game.elf = path_utf8(image);
+    if (!fs::exists(image) || sha256_file(image) != identity) ps2native::write_file_atomically(image, linked.text);
+    // Imports stay live (read from RAM); words relocated against the module's own sections hold
+    // load-address dependent values: HI16/LO16 are read from RAM, calls keep their module-relative target.
+    std::string live;
+    for (const auto& site : found.live) live += std::to_string(site.address) + ' ' + std::to_string(site.type) + '\n';
+    for (const auto& site : found.relocated)
+        live += std::to_string(site.address) + ' ' + (site.type == 5 || site.type == 6 ? std::to_string(site.type) : "1") + '\n';
+    const auto livePath = module.game.dir / "live.txt";
+    if (!fs::exists(livePath) || read_text(livePath) != live) write_text(livePath, live);
+    std::ostringstream entries;
+    const char* separator = "";
+    const auto add = [&](uint32_t address) {
+        if (address - code.address >= code.size) return;
+        std::ostringstream target;
+        target << "0x" << std::hex << address;
+        if (module.entries.insert(target.str()).second) {
+            entries << separator << "\"entry@" << target.str() << '"';
+            separator = ", ";
+        }
+    };
+    module.imports = found.imports;
+    for (const auto address : found.functions) add(address);
+    for (const auto address : found.pointers) add(address);
+    const uint32_t entry = found.functions.empty() ? code.address : found.functions.front();
+    module.config = "[general]\ninput = " + quoted_toml_path(image) + "\noutput = \"g\"\nmodule_id = \"" +
+        identity + "\"\noutput_worker_threads = 8\nlive_immediates = " + quoted_toml_path(fs::absolute(livePath)) +
+        "\nentry_points = [" + entries.str() + "]\n[raw_image]\nload_address = " + std::to_string(code.address) +
+        "\nentry = " + std::to_string(entry) + "\nrelocatable = true\n";
+    const auto receipt = game.dir / "xff" / (identity + ".txt");
+    const auto text = "ps2n-xff-module-v1\nsha256=" + identity + "\nsource=" + source + "\n";
+    ps2native::create_directories(receipt.parent_path());
+    if (!fs::exists(receipt) || read_text(receipt) != text) write_text(receipt, text);
+    return module;
+}
+
 std::vector<ExecModule> xff_modules(const Game& game) {
-    constexpr uint32_t kLinkHeader = 0x01000000u;
     std::vector<ExecModule> modules;
     const auto root = game.dir / "cd";
-    for (const auto& path : xff_files(root)) {
-        const auto linked = ps2native::link_xff_file(read_file(path), kLinkHeader);
-        const auto& found = linked.module;
-        const auto& code = found.code.front();
-        const auto identity = sha256_hex(linked.text);
-        ExecModule module;
-        module.game.id = identity;
-        module.game.dir = fs::path(build_root()) / "ee-aot" / identity;
-        module.game.native_output = "g";
-        module.base = code.address; module.size = code.size;
-        ps2native::create_directories(module.game.dir);
-        const auto image = fs::absolute(module.game.dir / "image.bin");
-        module.game.elf = path_utf8(image);
-        if (!fs::exists(image) || sha256_file(image) != identity) ps2native::write_file_atomically(image, linked.text);
-        // Imports stay live (read from RAM); words relocated against the module's own sections hold
-        // load-address dependent values: HI16/LO16 are read from RAM, calls keep their module-relative target.
-        std::string live;
-        for (const auto& site : found.live) live += std::to_string(site.address) + ' ' + std::to_string(site.type) + '\n';
-        for (const auto& site : found.relocated)
-            live += std::to_string(site.address) + ' ' + (site.type == 5 || site.type == 6 ? std::to_string(site.type) : "1") + '\n';
-        const auto livePath = module.game.dir / "live.txt";
-        if (!fs::exists(livePath) || read_text(livePath) != live) write_text(livePath, live);
-        std::ostringstream entries;
-        const char* separator = "";
-        const auto add = [&](uint32_t address) {
-            if (address - code.address >= code.size) return;
-            std::ostringstream target;
-            target << "0x" << std::hex << address;
-            if (module.entries.insert(target.str()).second) {
-                entries << separator << "\"entry@" << target.str() << '"';
-                separator = ", ";
+    for (const auto& path : xff_files(root))
+        modules.push_back(relocatable_module(game, ps2native::link_xff_file(read_file(path), kLinkHeader),
+                                             path_utf8(fs::relative(path, root))));
+    return modules;
+}
+
+// SNR2 modules, which games pack in their archives (God Hand has one per stage). Only a boot program that carries
+// the tables of that loader has any, so no other disc is searched. Files start on a sector, inside an archive too.
+struct SnrModules {
+    std::vector<ps2native::LoadedXffModule::LiveSite> live;  // the boot program's own words the loader rewrites
+    std::vector<ps2native::LinkedXffModule> linked;
+    std::vector<std::string> sources;
+    std::vector<std::vector<uint8_t>> files;
+};
+const SnrModules& snr_files(const Game& game) {
+    static std::map<fs::path, SnrModules> discs;  // reading an archive takes seconds and preparation asks more than once
+    const auto [entry, added] = discs.try_emplace(game.dir);
+    auto& found = entry->second;
+    const auto root = game.dir / "cd", boot = root / from_utf8(game.elf);
+    if (!added || game.browser() || !fs::is_regular_file(boot)) return found;
+    std::optional<ps2native::SnrProgram> program;
+    try { program = ps2native::read_snr_program(parse_ee_elf(read_file(boot))); }
+    catch (const std::exception&) { return found; }  // a boot program with its own layout; its preparation reports it
+    if (!program) return found;
+    found.live = program->live;
+    std::vector<fs::path> files;
+    for (const auto& item : fs::recursive_directory_iterator(root)) if (item.is_regular_file()) files.push_back(item.path());
+    std::sort(files.begin(), files.end());
+    std::set<std::vector<uint8_t>> known;
+    for (const auto& path : files) {
+        constexpr size_t sector = 2048, block = 4096 * sector;
+        std::ifstream input(path, std::ios::binary);
+        std::vector<uint64_t> starts;
+        std::vector<char> data(block);
+        for (uint64_t at = 0; input.read(data.data(), block) || input.gcount(); at += block)
+            for (size_t i = 0; i + 4 <= size_t(input.gcount()); i += sector)
+                if (std::string_view(&data[i], 4) == "SNR2") starts.push_back(at + i);
+        const auto size = fs::file_size(path);
+        for (const auto start : starts) {
+            input.clear();
+            input.seekg(static_cast<std::streamoff>(start));
+            uint8_t head[0x30]{};  // the last word is the module's size
+            input.read(reinterpret_cast<char*>(head), sizeof(head));
+            const uint32_t length = head[0x2c] | head[0x2d] << 8 | head[0x2e] << 16 | uint32_t{head[0x2f]} << 24;
+            if (!input || length < sizeof(head) || length > size - start) continue;
+            std::vector<uint8_t> file(length);
+            input.seekg(static_cast<std::streamoff>(start));
+            input.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size()));
+            file.resize(ps2native::snr_module_at(file).size());
+            if (file.empty() || !known.insert(file).second) continue;
+            const auto source = path_utf8(fs::relative(path, root)) + (start ? "@" + std::to_string(start) : "");
+            try { found.linked.push_back(ps2native::link_snr_module(file, kLinkHeader, *program)); }
+            catch (const std::exception& error) {
+                std::cout << "Module " << source << " left out: " << error.what() << "\n";
+                continue;
             }
+            found.sources.push_back(source);
+            found.files.push_back(std::move(file));
+        }
+    }
+    return found;
+}
+
+std::vector<ExecModule> snr_modules(const Game& game) {
+    std::vector<ExecModule> modules;
+    const auto& found = snr_files(game);
+    // Stages without code of their own share it but for their names, and the words the loader writes tell nothing apart.
+    std::set<std::vector<uint8_t>> translated;
+    for (size_t i = 0; i < found.linked.size(); ++i) {
+        auto key = found.linked[i].text;
+        const auto& module = found.linked[i].module;
+        const auto rewritten = [&](const ps2native::LoadedXffModule::LiveSite& site, uint8_t type) {
+            const auto at = site.address - module.code.front().address;
+            key[at] = key[at + 1] = 0xff; key[at + 2] = 0xfe; key[at + 3] = type;
         };
-        module.imports = found.imports;
-        for (const auto address : found.functions) add(address);
-        for (const auto address : found.pointers) add(address);
-        const uint32_t entry = found.functions.empty() ? code.address : found.functions.front();
-        module.config = "[general]\ninput = " + quoted_toml_path(image) + "\noutput = \"g\"\nmodule_id = \"" +
-            identity + "\"\noutput_worker_threads = 8\nlive_immediates = " + quoted_toml_path(fs::absolute(livePath)) +
-            "\nentry_points = [" + entries.str() + "]\n[raw_image]\nload_address = " + std::to_string(code.address) +
-            "\nentry = " + std::to_string(entry) + "\nrelocatable = true\n";
-        const auto receipt = game.dir / "xff" / (identity + ".txt");
-        const auto text = "ps2n-xff-module-v1\nsha256=" + identity + "\nsource=" +
-            path_utf8(fs::relative(path, root)) + "\n";
-        ps2native::create_directories(receipt.parent_path());
-        if (!fs::exists(receipt) || read_text(receipt) != text) write_text(receipt, text);
-        modules.push_back(std::move(module));
+        for (const auto& site : module.live) rewritten(site, site.type);
+        for (const auto& site : module.relocated) if (site.type != 4) rewritten(site, uint8_t(site.type + 8));
+        if (translated.insert(std::move(key)).second) modules.push_back(relocatable_module(game, found.linked[i], found.sources[i]));
     }
     return modules;
+}
+
+// Every module of the disc that its loader places in RAM.
+std::vector<ExecModule> disc_modules(const Game& game) {
+    auto modules = xff_modules(game);
+    for (auto& module : snr_modules(game)) modules.push_back(std::move(module));
+    return modules;
+}
+
+// The boot program's calls into modules are rewritten in RAM as they load: its translation reads them there.
+void declare_live_words(const Game& game) {
+    const auto& live = snr_files(game).live;
+    if (live.empty()) return;
+    std::string words;
+    for (const auto& site : live) words += std::to_string(site.address) + ' ' + std::to_string(site.type) + '\n';
+    const std::span bytes(reinterpret_cast<const uint8_t*>(words.data()), words.size());
+    const auto path = fs::absolute(game.dir / ("live-" + sha256_hex(bytes).substr(0, 16) + ".txt"));
+    if (!fs::exists(path) || read_text(path) != words) write_text(path, words);
+    auto config = read_text(game.dir / "config.toml");
+    const auto line = "live_immediates = " + quoted_toml_path(path);
+    if (config.find(line) != config.npos) return;
+    const auto general = config.find("[general]");
+    if (general == config.npos) throw std::runtime_error("config.toml has no [general] table");
+    if (const auto old = config.find("\nlive_immediates = "); old != config.npos)
+        config.erase(old + 1, config.find('\n', old + 1) - old);
+    config.insert(config.find('\n', general) + 1, line + "\n");
+    write_text(game.dir / "config.toml", config);
 }
 
 // The disc's other EE executables, which its boot program may start with LoadExecPS2 (a movie player, a launcher).
@@ -953,6 +1061,8 @@ void generate_vu_programs(const Game& game, const std::vector<uint8_t>& unpacked
         if (scanned.insert(elf_path.parent_path()).second)
             for (const auto& module : xff_files(elf_path.parent_path()))
                 ps2n_vu::append_image(elf, read_file(module));
+        if (elf_path == sources.front())
+            for (const auto& module : snr_files(game).files) ps2n_vu::append_image(elf, module);
         auto discovery = ps2n_vu::discover(elf);
         if (discovery.images)
             std::cout << "VU microcode in " << path_utf8(elf_path.filename()) << ": " << discovery.images << " images ("
@@ -1065,12 +1175,12 @@ void ensure_prepared(Game& game, bool configure = false) {
                     {"id", "sha256", "elf_sha256", "game_directory", "elf", "cd_image", "guest", "disc_type", "image_size"});
                 const auto content = load_game(fields.at("game_directory"));
                 for (const auto& module : loaded_modules(content)) prepare_module(module);
-                for (const auto& module : xff_modules(content)) prepare_module(module);
+                for (const auto& module : disc_modules(content)) prepare_module(module);
                 prepare_disc_programs(content);
             }
         }
         for (const auto& module : loaded_modules(game)) prepare_module(module);
-        for (const auto& module : xff_modules(game)) prepare_module(module);
+        for (const auto& module : disc_modules(game)) prepare_module(module);
         prepare_disc_programs(game);
     };
     apply_build_environment();
@@ -1098,8 +1208,8 @@ void ensure_prepared(Game& game, bool configure = false) {
             }
         }
     }
-    // xff2 modules import the game's own functions by absolute symbol: the files name them all up front.
-    for (const auto& module : xff_modules(game))
+    // The disc's modules name the functions of the game that they call: the files tell them all up front.
+    for (const auto& module : disc_modules(game))
         for (const auto address : module.imports) {
             std::ostringstream target;
             target << "0x" << std::hex << address;
@@ -1108,6 +1218,7 @@ void ensure_prepared(Game& game, bool configure = false) {
     if (add_entry_points(game, imports)) std::cout << "Declared entry points the game's modules import\n";
     restore_heuristic_stores(game);
     restore_runtime_stubs(game);
+    declare_live_words(game);
     ps2native::create_directories(game.dir / "generated");
     run_tool(recompiler(), {"config.toml", "--describe-inputs", "generation.inputs"},
              game.dir, game.dir / "recomp.log");

@@ -4267,6 +4267,32 @@
           "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "08fbf27e1af18429094d8905a86e5c7f33319d740fd39d8120a1dc9c7b72d87f"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0294-code-the-guest-replaced-is-unbound.patch",
+        "sha256": "e2996273e0fa5cfb70d4b9069e2326f572faf977d41cc51e03ee66084651af0f",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7621ace99ba44ffa16b953902d39d063fe622a2f9eccce571aa615e79519e52d",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "08fbf27e1af18429094d8905a86e5c7f33319d740fd39d8120a1dc9c7b72d87f",
+          "ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp": "ac2105e577312a86d077c2f5f004a7cdd6e226544048ca5229ef53a0fa576377"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7845f3dd31ccdfe53dc835e812eafe2dbd05d980d94365d320ec250e114a4124",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "85994b1c6570a29f6a5eca292987c223f5471125fcd7c9bd3f863a279d677a7d",
+          "ps2xRuntime/src/lib/Kernel/Syscalls/Thread.cpp": "873f9cefb6eb77e4c247e76c342e0819c0a6180a16b52b0b136980435d78eacd"
+        },
+        "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0295-ee-modules-share-their-parsed-headers.patch",
+        "sha256": "68888a203ea20f4318b59f690b2c2db93709730e5a925ae02b5be3933e43234a",
+        "base_files": {
+          "ps2xRuntime/cmake/PS2EEAot.cmake": "8fe8adde14c9718a317f03793e21f9dde35ef32b821543b963686f0cc3528c9b"
+        },
+        "files": {
+          "ps2xRuntime/cmake/PS2EEAot.cmake": "4d258c95ec223b965d911b0ee763fd237fb35928fb2b152278b5f76080a5e63b"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

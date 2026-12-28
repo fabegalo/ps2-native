@@ -44,7 +44,7 @@ include(cmake/ParallelGS.cmake)
 # preparation/supervision tool. No CPU, device or graphics emulation here.
 add_library(ps2n_content STATIC
     src/io.cpp src/sha256.cpp src/elf.cpp src/packed_elf.cpp src/disc.cpp src/process.cpp
-    src/bios.cpp src/console.cpp src/nvm.cpp src/xff.cpp
+    src/bios.cpp src/console.cpp src/nvm.cpp src/xff.cpp src/snr.cpp
     src/frontend/content.cpp src/frontend/library.cpp src/frontend/runtime.cpp)
 target_include_directories(ps2n_content PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_options(ps2n_content PRIVATE -Wall -Wextra -Wpedantic)
@@ -188,6 +188,9 @@ if(BUILD_TESTING)
     add_executable(ps2n-xff-tests tests/xff_tests.cpp)
     target_link_libraries(ps2n-xff-tests PRIVATE ps2n_content)
     add_test(NAME xff COMMAND ps2n-xff-tests)
+    add_executable(ps2n-snr-tests tests/snr_tests.cpp)
+    target_link_libraries(ps2n-snr-tests PRIVATE ps2n_content)
+    add_test(NAME snr COMMAND ps2n-snr-tests)
     add_executable(ps2n-browser-tests tests/browser_tests.cpp)
     target_link_libraries(ps2n-browser-tests PRIVATE ps2n_content)
     add_test(NAME browser-firmware COMMAND ps2n-browser-tests "${CMAKE_BINARY_DIR}/browser-nvm-fixture")
