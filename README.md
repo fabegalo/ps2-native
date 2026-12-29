@@ -5,16 +5,14 @@
 Boot the original PlayStation 2 Browser and run games compiled locally from your BIOS and discs.
 
 <p align="center">
-  <img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Shadow of the Colossus in play" width="49%" />
-  <img src="docs/assets/screens/super-bust-a-move.png" alt="Super Bust-A-Move in play" width="49%" />
+  <img src="docs/assets/screens/browser.png" alt="Original Browser with a Memory Card" width="49%" />
+  <img src="docs/assets/screens/god-of-war-gameplay.png" alt="God of War on deck" width="49%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screens/god-of-war-title.png" alt="God of War title screen" width="49%" />
-  <img src="docs/assets/screens/god-of-war-intro.png" alt="God of War opening cinematic" width="49%" />
+  <img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Shadow of the Colossus in play" width="49%" />
+  <img src="docs/assets/screens/super-bust-a-move.png" alt="Super Bust-A-Move in play" width="49%" />
 </p>
-
-*Shadow of the Colossus and Super Bust-A-Move in play, followed by the title screen and opening of God of War.*
 
 ## Current status
 

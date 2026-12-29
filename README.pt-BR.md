@@ -5,16 +5,14 @@
 Inicie o Browser original do PlayStation 2 e execute jogos recompilados no PC a partir da sua BIOS e dos seus discos.
 
 <p align="center">
-  <img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Shadow of the Colossus em execução" width="49%" />
-  <img src="docs/assets/screens/super-bust-a-move.png" alt="Super Bust-A-Move em execução" width="49%" />
+  <img src="docs/assets/screens/browser.png" alt="Browser original com um Memory Card" width="49%" />
+  <img src="docs/assets/screens/god-of-war-gameplay.png" alt="God of War no convés" width="49%" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screens/god-of-war-title.png" alt="Tela inicial de God of War" width="49%" />
-  <img src="docs/assets/screens/god-of-war-intro.png" alt="Abertura de God of War" width="49%" />
+  <img src="docs/assets/screens/shadow-of-the-colossus.png" alt="Shadow of the Colossus em execução" width="49%" />
+  <img src="docs/assets/screens/super-bust-a-move.png" alt="Super Bust-A-Move em execução" width="49%" />
 </p>
-
-*Shadow of the Colossus e Super Bust-A-Move em execução. Na segunda linha, o título e a abertura de God of War.*
 
 ## Estado atual
 
