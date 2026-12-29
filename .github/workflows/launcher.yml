@@ -41,7 +41,7 @@ jobs:
       QT_QUICK_BACKEND: software
     steps:
       # actions/checkout v4.2.2 pinned by commit SHA.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
           submodules: true
@@ -171,7 +171,7 @@ jobs:
 
       - name: Check out Native Achievements
         if: inputs.package_all
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: fabegalo/native-achievements
           ref: ${{ steps.achievements.outputs.native-achievements }}
@@ -180,7 +180,7 @@ jobs:
 
       - name: Check out rcheevos
         if: inputs.package_all
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: RetroAchievements/rcheevos
           ref: ${{ steps.achievements.outputs.rcheevos }}

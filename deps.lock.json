@@ -4709,18 +4709,18 @@
         "commit": "e5ab13008bb214deb66d5f3e17ca2f8dbff150bf"
       },
       "cmake": {
-        "url": "https://codeload.github.com/Kitware/CMake/tar.gz/refs/tags/v4.5.1",
-        "filename": "cmake-v4.5.1.tar.gz",
-        "sha256": "eef5bb9bf924c53eeca8b40b537cb45e3505b358bfeb65e5d628fbfabcda178f",
+        "url": "https://codeload.github.com/Kitware/CMake/tar.gz/refs/tags/v4.5.2",
+        "filename": "cmake-v4.5.2.tar.gz",
+        "sha256": "a507fbbcf88599f96e6f3469abde560e4c5790219ac45fb697fe4be8cf6bb87e",
         "repo": "Kitware/CMake",
-        "commit": "v4.5.1"
+        "commit": "v4.5.2"
       },
       "ninja": {
-        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/v1.12.1",
-        "filename": "ninja-v1.12.1.tar.gz",
-        "sha256": "821bdff48a3f683bc4bb3b6f0b5fe7b2d647cf65d52aeb63328c91a6c6df285a",
+        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
+        "filename": "ninja-v1.13.2.tar.gz",
+        "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17",
         "repo": "ninja-build/ninja",
-        "commit": "v1.12.1"
+        "commit": "v1.13.2"
       },
       "skcms": {
         "url": "https://codeload.github.com/google/skcms/tar.gz/42030a771244ba67f86b1c1c76a6493f873c5f91",
@@ -4728,28 +4728,23 @@
         "sha256": "f070f9f7ac770ea2aab977cdc628e087a0eabaae9dd04883a511dfd6e37232b5",
         "commit": "42030a771244ba67f86b1c1c76a6493f873c5f91",
         "strip_components": 1
-      },
-      "ninja-arm64": {
-        "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
-        "filename": "ninja-v1.13.2.tar.gz",
-        "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17"
       }
     },
     "cmake": {
-      "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip",
-      "filename": "cmake-4.5.1-windows-x86_64.zip",
-      "sha256": "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c"
+      "url": "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-x86_64.zip",
+      "filename": "cmake-4.5.2-windows-x86_64.zip",
+      "sha256": "146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d"
     },
     "ninja": {
-      "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
-      "filename": "ninja-1.12.1-win.zip",
-      "sha256": "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a"
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip",
+      "filename": "ninja-1.13.2-win.zip",
+      "sha256": "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65"
     },
     "arm64": {
       "cmake": {
-        "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-arm64.zip",
-        "filename": "cmake-4.5.1-windows-arm64.zip",
-        "sha256": "6782f11382941bb85c406eb3bd32a702222d8956535ae9cec5ee77395be2cc78"
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-arm64.zip",
+        "filename": "cmake-4.5.2-windows-arm64.zip",
+        "sha256": "696fd67ef8458fa2884e2f04062045d042be4cd6eff7340bb1103dda5cdeca81"
       },
       "python": {
         "url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-arm64.zip",
