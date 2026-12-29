@@ -4308,6 +4308,17 @@
           "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "d32fd282604fe9e838778c8b4b10291763c61c6cb9cb15ec1d72ed115669691c"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0297-avx2-vu-adder.patch",
+        "sha256": "a7c00103c7aba11a96849f2d52dce45d3ce791bd1737737d4f13c930c8451fbf",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": ""
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "af7d810b6ce3ef24d0834a9e53928cc3a8dd1763898b6017b07e6a057c580269"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

@@ -172,11 +172,16 @@ function(ps2n_add_ee_modules target content_directory)
     target_sources(${target} PRIVATE "${_source}")
 endfunction()
 
-# VU programs that ps2n compiled from the game's recorded microprograms (vu/programs_<n>.cpp).
+# Compile the same offline VU programs for the baseline and, on Clang/Win64,
+# AVX2. Only the chosen set is registered. The host and EE keep their baseline ISA.
 function(ps2n_add_vu_programs target content_directory)
     file(GLOB _programs CONFIGURE_DEPENDS "${content_directory}/vu/programs_*.cpp")
     set(_registration "")
     set(_calls "")
+    set(_avx2_calls "")
+    # Long disc/firmware identities are already in the object directory.
+    string(SHA256 _vu_key "${target}")
+    string(SUBSTRING "${_vu_key}" 0 16 _vu_key)
     foreach(_program IN LISTS _programs)
         get_filename_component(_name "${_program}" NAME_WE)
         if(NOT _name MATCHES "^programs_[0-9]+$")
@@ -184,10 +189,36 @@ function(ps2n_add_vu_programs target content_directory)
         endif()
         string(APPEND _registration "void ps2n_vu_${_name}();\n")
         string(APPEND _calls "    ps2n_vu_${_name}();\n")
+        if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+           CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            set(_wrapper "${CMAKE_BINARY_DIR}/generated/${_vu_key}-${_name}-avx2.cpp")
+            file(GENERATE OUTPUT "${_wrapper}" CONTENT
+"#include \"runtime/ps2_vu_avx2.h\"
+#pragma clang attribute push (__attribute__((target(\"avx2\"))), apply_to=function)
+namespace ps2x_vu_avx2 {
+#include \"${_name}.cpp\"
+}
+#pragma clang attribute pop
+")
+            set_source_files_properties("${_wrapper}" PROPERTIES
+                SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON
+                INCLUDE_DIRECTORIES "${content_directory}/vu")
+            target_sources(${target} PRIVATE "${_wrapper}")
+            string(APPEND _avx2_calls "        ps2x_vu_avx2::ps2n_vu_${_name}();\n")
+        endif()
     endforeach()
     if(_programs)
         target_sources(${target} PRIVATE ${_programs})
         set_source_files_properties(${_programs} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    endif()
+    if(_avx2_calls)
+        string(APPEND _registration
+            "#define WIN32_LEAN_AND_MEAN\n#include <windows.h>\n"
+            "namespace ps2x_vu_avx2 {\n${_registration}}\n")
+        string(PREPEND _calls
+            "#ifdef PF_AVX2_INSTRUCTIONS_AVAILABLE\n"
+            "    if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) {\n"
+            "${_avx2_calls}        return;\n    }\n#endif\n")
     endif()
     string(APPEND _registration "void ps2n_register_vu_programs() {\n${_calls}}\n")
     set(_source "${CMAKE_BINARY_DIR}/generated/${target}-vu.cpp")

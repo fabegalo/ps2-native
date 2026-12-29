@@ -1,0 +1,52 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_avx2.h b/ps2xRuntime/include/runtime/ps2_vu_avx2.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_vu_avx2.h
+@@ -0,0 +1,47 @@
++// AVX2 specialization of the offline VU kernels. Include before the generated program,
++// in a separate translation unit so the normal program remains usable on SSE4.1 hosts.
++#pragma once
++
++#include <immintrin.h>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++#include "runtime/ps2_vu_aot.h"
++#include "runtime/ps2_vu_isa.h"
++#include "ps2fp.h"
++#include "ps2fp_simd.h"
++
++// The ABI, opcode definitions and scalar arithmetic are the same on both paths. Keep
++// the generated code and its out-of-line FMAC helpers in their own namespace so the
++// linker cannot choose an AVX2 helper for a call made from baseline code.
++namespace ps2x_vu_avx2
++{
++namespace ps2x::vu { using namespace ::ps2x::vu; }
++namespace ps2fp
++{
++using namespace ::ps2fp;
++namespace simd
++{
++using namespace ::ps2fp::simd;
++
++// ps2fp::simd::sum with a variable shift per lane. For an exponent gap g, keep
++// the guard bit and discard g-1 low bits of the smaller operand. Past 24 even
++// the hidden bit is gone: a shift of >=32 produces a zero mask. FMAC handles
++// signed zeros and out-of-range lanes exactly as in the baseline implementation.
++__attribute__((target("avx2"), always_inline)) inline __m128 sum(__m128 a, __m128 b)
++{
++    const __m128i difference = _mm_sub_epi32(exponentBits(a), exponentBits(b));
++    const __m128i gap = _mm_srli_epi32(_mm_abs_epi32(difference), 23);
++    const __m128i cut = _mm_subs_epu16(gap, _mm_set1_epi32(1));
++    const __m128i lost = _mm_cmpgt_epi32(gap, _mm_set1_epi32(24));
++    const __m128i mask = _mm_sllv_epi32(_mm_set1_epi32(-1), _mm_or_si128(cut, lost));
++    const __m128 smaller = _mm_blendv_ps(b, a, _mm_castsi128_ps(difference));
++    const __m128 larger = _mm_blendv_ps(a, b, _mm_castsi128_ps(difference));
++    return _mm_add_ps(larger, _mm_and_ps(smaller, _mm_castsi128_ps(mask)));
++}
++}
++}
++}

@@ -14,6 +14,17 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32) && defined(__clang__) && defined(_M_X64)
+#include "runtime/ps2_vu_avx2.h"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace
 {
 uint64_t digest(const vu_random::Snapshot &snapshot)
@@ -125,6 +136,41 @@ int fmacFormsDiffer(std::mt19937_64 &random)
            fmacDiffers<Op, 3, 1, 7>(random) + fmacDiffers<Op, 6, 4, 15>(random) + fmacDiffers<Op, 6, 7, 15>(random);
 }
 
+#if defined(_WIN32) && defined(__clang__) && defined(_M_X64) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+// Compare all normal/zero exponent pairs, both orders, four sign combinations
+// and independent gaps per lane. Exponent 255 takes the scalar FMAC fallback.
+__attribute__((target("avx2"))) int adderDiffers()
+{
+    std::mt19937 random(20261229u);
+    for (unsigned e = 0; e < 255; ++e)
+        for (unsigned f = 0; f < 255; ++f)
+            for (unsigned trial = 0; trial < 4; ++trial)
+            {
+                alignas(16) uint32_t a[4], b[4];
+                for (unsigned lane = 0; lane < 4; ++lane)
+                {
+                    const auto mantissa = [&]() -> uint32_t {
+                        return trial == 0 ? 0u : trial == 1 ? 1u : trial == 2 ? 0x7FFFFFu : random() & 0x7FFFFFu;
+                    };
+                    a[lane] = ((lane & 1u) << 31) | (((e + 7 * lane) % 255) << 23) | mantissa();
+                    b[lane] = ((lane >> 1) << 31) | (((f + 31 * lane) % 255) << 23) | mantissa();
+                }
+                const __m128 x = _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(a)));
+                const __m128 y = _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(b)));
+                // Both FMAC paths restore the sign of two negative operands after alignment.
+                const __m128 sign = _mm_and_ps(_mm_and_ps(x, y), _mm_set1_ps(-0.0f));
+                const __m128 got = _mm_or_ps(ps2x_vu_avx2::ps2fp::simd::sum(x, y), sign);
+                const __m128 expected = ps2fp::simd::add(x, y);
+                if (std::memcmp(&got, &expected, sizeof(got)) != 0)
+                {
+                    std::printf("VU AVX2 sum differs at exponents %u, %u, trial %u\\n", e, f, trial);
+                    return 1;
+                }
+            }
+    return 0;
+}
+#endif
+
 // The compiled kernels against ps2fp: every FMAC operation, DIV by a numerator of 1.0 in its two steps, SQRT and RSQRT.
 int kernelsDiffer()
 {
@@ -134,6 +180,10 @@ int kernelsDiffer()
     std::mt19937_64 random(20261222u);
     int failures = fmacFormsDiffer<0>(random) + fmacFormsDiffer<1>(random) + fmacFormsDiffer<2>(random) +
                    fmacFormsDiffer<3>(random) + fmacFormsDiffer<4>(random);
+#if defined(_WIN32) && defined(__clang__) && defined(_M_X64) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+    if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
+        failures += adderDiffers();
+#endif
     const auto status = [](uint32_t flags) {
         return ((flags & ps2fp::kInvalid) ? 0x10u : 0u) | ((flags & ps2fp::kDivideByZero) ? 0x20u : 0u);
     };
