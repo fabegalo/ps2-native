@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -16,12 +15,16 @@ metadata = json.loads((package / 'package-manifest.json').read_text(encoding='ut
 windows = metadata['platform'].startswith('windows-')
 mac = metadata['platform'].startswith('macos-')
 payload = package / 'ps2-native.app/Contents/MacOS' if mac else package
+tool_root = payload.parent / 'Resources' if mac else payload
 suffix = '.exe' if windows else ''
 env = os.environ.copy()
 for name in ['INCLUDE', 'LIB', 'LIBPATH', 'VCINSTALLDIR', 'VSINSTALLDIR', 'QTDIR', 'QT_PLUGIN_PATH', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'CL', '_CL_', 'CMAKE_PREFIX_PATH']:
     env.pop(name, None)
 if windows:
     env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
+else:
+    env['PATH'] = os.pathsep.join([str(tool_root / x) for x in
+                                  ('tools/python/bin', 'tools/cmake/bin', 'tools')] + [env['PATH']])
 env['PS2N_DATA_DIR'] = str(data)
 sdk_metadata = json.loads((payload / 'sdk/ps2n-sdk.json').read_text(encoding='utf-8'))
 compilers = []
@@ -38,7 +41,7 @@ if sdk_metadata.get('compiler_id') == 'Clang':
         tools = {'CMAKE_C_COMPILER': 'clang', 'CMAKE_CXX_COMPILER': 'clang++', 'CMAKE_AR': 'llvm-ar',
                  'CMAKE_RC_COMPILER': 'llvm-rc', 'CMAKE_MT': 'llvm-mt'}
     else:
-        subprocess.run([shutil.which('cmake'), '-DSDK_JSON=' + str(payload / 'sdk/ps2n-sdk.json'), '-DARCH=' + architecture,
+        subprocess.run([str(tool_root / 'tools/cmake/bin/cmake'), '-DSDK_JSON=' + str(payload / 'sdk/ps2n-sdk.json'), '-DARCH=' + architecture,
                         '-DTOOLCHAIN_ROOT=' + str(toolchains), '-P', str(payload / 'sdk/cmake/InstallLLVM.cmake')],
                        env=env, check=True, timeout=3600)
         tools = {'CMAKE_C_COMPILER': 'clang', 'CMAKE_CXX_COMPILER': 'clang++', 'CMAKE_AR': 'llvm-ar',
@@ -55,12 +58,10 @@ if windows:
         name, separator, value = line.partition('=')
         if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:
             env[name.upper()] = value
-cmake = payload / 'tools/cmake/bin' / ('cmake' + suffix)
-ninja = payload / 'tools' / ('ninja' + suffix)
-python = payload / ('tools/python/python.exe' if windows else 'tools/python/bin/python3')
+cmake = tool_root / 'tools/cmake/bin' / ('cmake' + suffix)
+ninja = tool_root / 'tools' / ('ninja' + suffix)
+python = tool_root / ('tools/python/python.exe' if windows else 'tools/python/bin/python3')
 env['PYTHONDONTWRITEBYTECODE'] = '1'
-if not windows:
-    env['PATH'] = os.pathsep.join([str(cmake.parent), str(ninja.parent), str(python.parent), env['PATH']])
 build = data / 'native/build'
 subprocess.run([str(cmake), '--fresh', '-S', str(payload / 'sdk'), '-B', str(build), '-G', 'Ninja',
                 '-DCMAKE_BUILD_TYPE=Release', '-DPS2N_SDK_PROBE=ON', *compilers,

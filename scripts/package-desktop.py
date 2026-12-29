@@ -523,10 +523,17 @@ def deploy_windows(build, output, cache, architecture):
     return output, tools / 'cmake'
 
 
+def tool_directory(payload, mac):
+    # Under Contents/MacOS, codesign treats dotted directories such as
+    # cmake-3.31 and python3.15 as nested code bundles. Keep the relocatable
+    # trees together in Resources, separate from the native PS2 executables.
+    return (payload.parent / 'Resources' if mac else payload) / 'tools'
+
+
 def portable_tools(payload, output, target, fetch):
     """Stage verified native tools, independently of the build machine's PATH."""
     pins = json.loads((ROOT / 'scripts/posix-tools.json').read_text(encoding='utf-8'))[target]
-    tools, licenses = payload / 'tools', output / 'licenses'
+    tools, licenses = tool_directory(payload, target.startswith('macos-')), output / 'licenses'
     library = 'python' + pins['python']['version'].rsplit('.', 1)[0]
     omit = {'test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip',
             'site-packages', '__pycache__'}
@@ -594,7 +601,7 @@ def deploy_posix(build, output, cache, mac):
     copy(build / 'ps2n', payload / 'ps2n')
     for directory, name in [('ps2xRecomp', 'ps2_recomp'), ('ps2xAnalyzer', 'ps2_analyzer')]:
         copy(build / 'ps2recomp-tools' / directory / name, payload / 'tools' / name)
-    return payload, payload / 'tools/cmake'
+    return payload, tool_directory(payload, mac) / 'cmake'
 
 
 def main():
@@ -638,6 +645,7 @@ def main():
     source_archive(output / 'sources.zip', build)
     if host_os == 'macos':
         run(['codesign', '--force', '--deep', '--sign', '-', output / 'ps2-native.app'])
+        run(['codesign', '--verify', '--deep', output / 'ps2-native.app'])
     version = run([sys.executable, ROOT / 'scripts/compute-version.py', '--current'], cwd=ROOT).strip()  # CI wrote VERSION
     manifest = {'format': 1, 'version': version, 'platform': target_platform,
                 'source_commit': run(['git', 'rev-parse', 'HEAD'], cwd=ROOT).strip(),
