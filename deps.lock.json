@@ -4293,6 +4293,21 @@
           "ps2xRuntime/cmake/PS2EEAot.cmake": "4d258c95ec223b965d911b0ee763fd237fb35928fb2b152278b5f76080a5e63b"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0296-recycle-retired-gs-scanouts.patch",
+        "sha256": "badc06529275920fa898ecaa74f74fc9b47063c6b27c99e81b4cedaaca301daf",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_command_backend.h": "d6f72cce2b185d660538143a96c4c380170f09c245dc6a7dbbaaee0107266d18",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "2933662c966fa8d6954dd146ff4c7ebd30f96f21413a6a2699cbbf6c7601a3e1",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "adbead5f0d983cb6db62073c1808e467ba08f4f184efa0ba2b9a39d5993bc914"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_command_backend.h": "14acb6a1d6c9856c6878479805dc742b112befb6f0ae2f5c2fd7d6dd5232d073",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "f5e82c0f975a3b0208e46f86da99aff644ab5ed7057aa5395fca97943f45c21c",
+          "ps2xRuntime/src/lib/gs/gs_frontend.cpp": "d32fd282604fe9e838778c8b4b10291763c61c6cb9cb15ec1d72ed115669691c"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

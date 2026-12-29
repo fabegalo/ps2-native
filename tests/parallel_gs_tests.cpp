@@ -670,6 +670,23 @@ static void frontendCommands(Vulkan::Device& device) {
                 lit += pixels[i] == 0x12 && pixels[i + 1] == 0x34 && pixels[i + 2] == 0x56;
             }
             require(lit > 0, "real scanout lost the sprite");
+            if (frame == 5) {
+                // The old latch becomes writable only after publishing its replacement. Exercise
+                // both the async wrapper and the synchronous path, including stale trailing pixels.
+                host.latchHostPresentationFrame();
+                auto& commands = dynamic_cast<GSCommandBackend&>(*scanoutBackend);
+                std::vector<uint8_t> spare(pixels.size() + 64, 0xa5);
+                const auto* allocation = spare.data();
+                commands.recycleHostPixels(spare);
+                require(spare == pixels, "previous scanout was not returned after publication");
+                std::fill(spare.begin(), spare.end(), 0);
+                const auto reused = scanoutBackend->Present(request);
+                require(reused.pixels.data() == allocation && reused.pixels == pixels,
+                        "readback failed to reuse, resize or overwrite retired pixels");
+                std::vector<uint8_t> current;
+                require(host.copyLatchedHostPresentationFrame(current, width, height) && current == pixels,
+                        "recycling modified the current scanout");
+            }
         }
         if (enhanced) {
             require(!std::filesystem::exists(capture) && std::filesystem::exists(partial),

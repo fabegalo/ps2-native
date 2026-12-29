@@ -1,0 +1,69 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_command_backend.h b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+--- a/ps2xRuntime/src/lib/gs/gs_command_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_command_backend.h
+@@ -9,6 +9,9 @@
+     virtual ~GSCommandBackend() = default;
+     // Recorders and CPU reference devices still need decoded raster notifications.
+     virtual bool needsRasterNotifications() const { return true; }
++    // Called on the presentation thread after a new frame replaces the previous one.
++    // Only Present and this hook use the returned host storage, never the packet worker.
++    virtual void recycleHostPixels(std::vector<uint8_t>&) noexcept {}
+     virtual void submitGsPacket(const uint8_t* data, uint32_t size) = 0;
+     virtual void writeGsRegister(uint8_t address, uint64_t value) = 0;
+     void notifyGsRegister(uint8_t address, uint64_t value) {
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -292,6 +292,10 @@
+               m_rasterNotifications(m_commands->needsRasterNotifications()) {}
+ 
+         bool needsRasterNotifications() const override { return m_rasterNotifications; }
++        void recycleHostPixels(std::vector<uint8_t>& pixels) noexcept override
++        {
++            m_commands->recycleHostPixels(pixels);
++        }
+         void Submit(const GSPrimitiveBatch& batch) override
+         {
+             if (m_rasterNotifications) GSAsyncBackend::Submit(batch);
+diff --git a/ps2xRuntime/src/lib/gs/gs_frontend.cpp b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_frontend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_frontend.cpp
+@@ -551,6 +551,7 @@
+ {
+     GSPresentationRequest request{};
+     PresentationFrame frame{};
++    std::unique_lock<std::mutex> backendLock(m_backendLifetimeMutex, std::defer_lock);
+     {
+         // Keep the sampled display registers and queued draws at one GS boundary.
+         // Later packets must not overwrite the selected buffer during scanout.
+@@ -567,7 +568,7 @@
+         request.window = window;
+         request.windowWidth = windowWidth;
+         request.windowHeight = windowHeight;
+-        std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
++        backendLock.lock();
+         if (auto *async = dynamic_cast<GSAsyncBackend *>(m_backend.get()))
+         {
+             // Presenting waits for the GPU. The mark holds that boundary in the command queue, so packets keep
+@@ -592,7 +593,7 @@
+     const bool usedPreferred = frame.usedPreferred;
+     {
+         std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+-        m_hostPresentationFrame = std::move(frame.pixels);
++        m_hostPresentationFrame.swap(frame.pixels);
+         m_hostPresentationWidth = width;
+         m_hostPresentationHeight = height;
+         m_hostPresentationDisplayFbp = displayFbp;
+@@ -600,6 +601,12 @@
+         m_hostPresentationUsedPreferred = usedPreferred;
+         m_hasHostPresentationFrame = hasFrame;
+     }
++
++    // Readers only see the new frame now. Hand back the retired buffer before a backend
++    // replacement or the next Present, and release the lifetime lock before taking the state lock.
++    if (m_commands && !frame.pixels.empty())
++        m_commands->recycleHostPixels(frame.pixels);
++    backendLock.unlock();
+ 
+     if (hasFrame || (frame.presentedDirectly && width && height))
+     {

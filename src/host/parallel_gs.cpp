@@ -4,6 +4,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/ps2_memory.h"
 #include <cstring>
+#include <bit>
 #include <cstddef>
 #include <algorithm>
 #include <cstdlib>
@@ -56,6 +57,7 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
     GSCpuBackend memory_;
     uint8_t* vram_ = nullptr;
     Vulkan::BufferHandle readback_;
+    std::vector<uint8_t> retiredPixels_; // Presentation thread only.
     bool directHwreg_ = false;
     bool localTransfer_ = false;
     bool hostUpload_ = false;
@@ -556,6 +558,9 @@ public:
             if (profile_) waits_ += Clock::now() - start;
         }
     }
+    void recycleHostPixels(std::vector<uint8_t>& pixels) noexcept override {
+        retiredPixels_.swap(pixels);
+    }
     PresentationFrame Present(const GSPresentationRequest& request) override {
         auto now = [&] { return profile_ ? Clock::now() : Clock::time_point{}; };
         const auto begin = now();
@@ -608,6 +613,7 @@ public:
         const auto presented = now();
         if (scanout.image && (!frame.presentedDirectly || std::getenv("PS2N_GS_SHOT") ||
                               std::getenv("PS2N_GS_COMPARE") || std::getenv("PS2X_PERF_LOG"))) {
+            frame.pixels.swap(retiredPixels_);
             frame.pixels.resize(size_t(frame.width) * frame.height * 4);
             if (!readback_ || readback_->get_create_info().size != frame.pixels.size()) {
                 Vulkan::BufferCreateInfo buffer{};
@@ -635,11 +641,16 @@ public:
             const auto waited = now();
             const void* pixels = device_.map_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
             if (!pixels) throw std::runtime_error("GS scanout mapping failed");
-            std::memcpy(frame.pixels.data(), pixels, frame.pixels.size());
+            // CRT output is opaque. Set alpha while copying the mapped RGBA rows, without a
+            // second pass or alignment assumptions about the mapped bytes.
+            constexpr uint32_t opaque = std::endian::native == std::endian::little ? 0xff000000u : 0xffu;
+            for (size_t i = 0; i < frame.pixels.size(); i += 4) {
+                uint32_t rgba;
+                std::memcpy(&rgba, static_cast<const uint8_t*>(pixels) + i, sizeof rgba);
+                rgba |= opaque;
+                std::memcpy(frame.pixels.data() + i, &rgba, sizeof rgba);
+            }
             device_.unmap_host_buffer(*readback_, Vulkan::MEMORY_ACCESS_READ_BIT);
-            // CRT output is opaque; GS framebuffer alpha must not become window transparency.
-            for (size_t i = 3; i < frame.pixels.size(); i += 4)
-                frame.pixels[i] = 255;
             lock.lock();
             if (profile_) waits_ += waited - submitted;
         } else {
