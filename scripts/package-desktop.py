@@ -133,21 +133,21 @@ def link_items(words):
             yield word, False
 
 
-def stage_achievements(cache, sdk):
+def stage_achievements(cache, sdk, target_platform='windows-x64'):
+    library = 'lib/NativeAchievements.lib' if target_platform.startswith('windows-') else 'lib/libNativeAchievements.a'
     # Copy only the runtime development files. The Qt adapter is linked into the launcher.
     prefix = cache.get('NativeAchievements_DIR')
     if not prefix or not Path(prefix).is_absolute():
-        raise ValueError('Windows packages require a configured NativeAchievements SDK')
+        raise ValueError('Desktop packages require a configured NativeAchievements SDK')
     for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
-                 'cmake/NativeAchievementsTargets-release.cmake', 'lib/NativeAchievements.lib',
+                 'cmake/NativeAchievementsTargets-release.cmake', library,
                  'native_achievements.hpp', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
         copy(Path(prefix) / name, sdk / 'achievements' / name)
 
 
 def emit_sdk(build, destination, cache, target_platform="windows-x64"):
     sdk = destination / 'sdk'
-    if target_platform.startswith('windows-'):
-        stage_achievements(cache, sdk)
+    stage_achievements(cache, sdk, target_platform)
     probe = target_model(build, 'ps2n-sdk-probe')
     includes = probe['compileGroups'][0]['includes']
     # Keep relative header relationships inside each verified source tree.
@@ -353,7 +353,7 @@ def deploy_build_tools(tools, architecture="x64"):
 
 
 def archive_achievement_sources(archive):
-    pins = json.loads((ROOT / 'deps.lock.json').read_text())['windows_achievements']
+    pins = json.loads((ROOT / 'deps.lock.json').read_text())['desktop_achievements']
     for name, scope in [('native-achievements', []), ('rcheevos', ['src', 'include', 'LICENSE'])]:
         source = ROOT / 'out/dependencies' / name
         if run(['git', 'rev-parse', 'HEAD'], cwd=source).strip() != pins[name]['commit']:
@@ -377,7 +377,8 @@ def source_archive(destination, build):
         for path in sorted(files):
             archive.write(path, 'ps2-native/' + path.relative_to(ROOT).as_posix())
         directories = list((build / '_deps').glob('*-src')) + list((build / 'ps2recomp-tools/_deps').glob('*-src'))
-        if (destination.parent / 'sdk/achievements').is_dir():
+        if any((destination.parent / base / 'sdk/achievements').is_dir()
+               for base in ('', 'ps2-native.app/Contents/MacOS')):
             archive_achievement_sources(archive)
         for directory in directories:
             for path in sorted(directory.rglob('*')):

@@ -83,7 +83,7 @@ jobs:
             qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qtquick-templates \
             qml6-module-qtquick-window qml6-module-qtquick-shapes qml6-module-qtqml-models \
             qml6-module-qt-labs-folderlistmodel pkg-config libavcodec-dev libavformat-dev libavutil-dev \
-            libswscale-dev libswresample-dev
+            libswscale-dev libswresample-dev libsecret-1-dev libcurl4-openssl-dev
           echo "QT_PREFIX=/usr" >> "$GITHUB_ENV"
 
       - name: Install Qt 6 and media libraries (macOS)
@@ -157,22 +157,12 @@ jobs:
           New-Item -ItemType Directory -Force out/build/.cmake/api/v1/query | Out-Null
           New-Item -ItemType File -Force out/build/.cmake/api/v1/query/codemodel-v2 | Out-Null
 
-      - name: Configure (Unix / Ninja)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          extra=()
-          if [ "${{ inputs.package_all }}" = "true" ]; then
-            extra+=(-DPS2N_PARALLEL_GS=ON)
-          fi
-          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
-
       - name: Read locked achievement dependencies
-        if: runner.os == 'Windows' && inputs.package_all
+        if: inputs.package_all
         id: achievements
         shell: pwsh
         run: |
-          $lock = (Get-Content -Raw deps.lock.json | ConvertFrom-Json).windows_achievements
+          $lock = (Get-Content -Raw deps.lock.json | ConvertFrom-Json).desktop_achievements
           foreach ($name in 'native-achievements', 'rcheevos') {
             $pin = $lock.$name.commit
             if ($pin -cnotmatch '^[a-f0-9]{40}$') { throw "Invalid commit for $name" }
@@ -180,7 +170,7 @@ jobs:
           }
 
       - name: Check out Native Achievements
-        if: runner.os == 'Windows' && inputs.package_all
+        if: inputs.package_all
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: fabegalo/native-achievements
@@ -189,13 +179,30 @@ jobs:
           persist-credentials: false
 
       - name: Check out rcheevos
-        if: runner.os == 'Windows' && inputs.package_all
+        if: inputs.package_all
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: RetroAchievements/rcheevos
           ref: ${{ steps.achievements.outputs.rcheevos }}
           path: out/dependencies/rcheevos
           persist-credentials: false
+
+      - name: Configure (Unix / Ninja)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          extra=()
+          if [ "${{ inputs.package_all }}" = "true" ]; then
+            sdk="$PWD/out/achievements-sdk"
+            cmake -S out/dependencies/native-achievements -B out/achievements-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              "-DCMAKE_PROJECT_NativeAchievements_INCLUDE_BEFORE=$PWD/cmake/Compiler.cmake" \
+              "-DRCHEEVOS_SOURCE_DIR=$PWD/out/dependencies/rcheevos" "-DCMAKE_INSTALL_PREFIX=$sdk"
+            cmake --build out/achievements-build --parallel 2
+            ctest --test-dir out/achievements-build --no-tests=error --output-on-failure
+            cmake --install out/achievements-build
+            extra+=(-DPS2N_PARALLEL_GS=ON "-DNativeAchievements_DIR=$sdk")
+          fi
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=ON -DPS2X_RELEASE_LTCG=OFF "-DCMAKE_PREFIX_PATH=$QT_PREFIX" "${extra[@]}"
 
       - name: Configure and build (Windows)
         if: runner.os == 'Windows'

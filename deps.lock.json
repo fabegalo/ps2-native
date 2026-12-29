@@ -4538,10 +4538,10 @@
       "LICENSE.md": "46d9b612667d324da59b8a7bb0adf3be40f6a3eff68ade1b246d667181564edf"
     }
   },
-  "windows_achievements": {
+  "desktop_achievements": {
     "native-achievements": {
       "repository": "fabegalo/native-achievements",
-      "commit": "763629eaa593b8c5160abe68c8002cc2ad17c0ee"
+      "commit": "42862c413ccb1176c8495c46a29fd45ae7f65c5a"
     },
     "rcheevos": {
       "repository": "RetroAchievements/rcheevos",

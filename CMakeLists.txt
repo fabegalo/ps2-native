@@ -69,7 +69,7 @@ target_compile_definitions(ps2n PRIVATE
     PS2N_EXE_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")
 
 # Optional host-only SDK. Ordinary builds remain offline.
-if(WIN32 AND NativeAchievements_DIR)
+if(NativeAchievements_DIR)
     find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)
 endif()
 

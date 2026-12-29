@@ -44,14 +44,19 @@ def verify_binary(path, name, target):
             raise ValueError('Invalid Windows binary: ' + name)
 
 
-def verify_achievements(root, sdk):
+def verify_achievements(root, sdk, platform='windows-x64'):
+    windows = platform.startswith('windows-')
+    mac = platform.startswith('macos-')
+    if mac and not sdk:
+        root = root / 'ps2-native.app/Contents/MacOS'
+    library = 'lib/NativeAchievements.lib' if windows else 'lib/libNativeAchievements.a'
     service = (root if sdk else root / 'sdk') / 'achievements'
     for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
                  'cmake/NativeAchievementsTargets-release.cmake', 'native_achievements.hpp',
-                 'lib/NativeAchievements.lib', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+                 library, 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
         file = service / name
         if not file.is_file() or not file.stat().st_size:
-            raise ValueError('Missing Windows RetroAchievements dependency: ' + name)
+            raise ValueError('Missing desktop RetroAchievements dependency: ' + name)
     licenses = {'LICENSE-rcheevos.txt': 'bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219',
                 'LICENSE-native-achievements.txt': '531195e4df6ea313688ac3e2fa84e3f0073b013751caa9ab164b99355a8bf4b7'}
     for name, expected in licenses.items():
@@ -59,8 +64,12 @@ def verify_achievements(root, sdk):
         if hashlib.sha256(license_text).hexdigest() != expected:
             raise ValueError('Incorrect achievement license: ' + name)
     if not sdk:
-        launcher = (root / 'ps2-native.exe').read_bytes()
-        if not all(symbol in launcher for symbol in (b'CredUIPromptForCredentialsW', b'WinHttpSendRequest')):
+        name = 'ps2-native.exe' if windows else 'ps2-native' if mac else 'ps2-native-ui'
+        launcher = (root / name).read_bytes()
+        symbols = [b'nativeAchievementsWindow', b'accountPassword']
+        if windows:
+            symbols.extend([b'CredReadW', b'WinHttpSendRequest'])
+        if not all(symbol in launcher for symbol in symbols):
             raise ValueError('Launcher missing RetroAchievements account support')
 
 
@@ -94,8 +103,7 @@ def verify(root, sdk=False):
         if have != manifest['files'][name]:
             raise ValueError('Package file missing or modified: ' + name)
         verify_binary(path, name, manifest['platform'])
-    if manifest['platform'].startswith('windows-'):
-        verify_achievements(root, sdk)
+    verify_achievements(root, sdk, manifest['platform'])
     return manifest
 
 

@@ -343,6 +343,24 @@ class PackageIntegrity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'NativeAchievements.lib'):
                 verify.verify_achievements(sdk, True)
 
+    def test_posix_achievement_sdk(self):
+        for target in ('linux-x64', 'macos-arm64'):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                prefix = root / 'Local SDK'
+                payload = root / 'ps2-native.app/Contents/MacOS' if target.startswith('macos') else root
+                for name in ('NativeAchievementsConfig.cmake', 'cmake/NativeAchievementsTargets.cmake',
+                             'cmake/NativeAchievementsTargets-release.cmake', 'lib/libNativeAchievements.a',
+                             'native_achievements.hpp', 'LICENSE-rcheevos.txt', 'LICENSE-native-achievements.txt'):
+                    (prefix / name).parent.mkdir(exist_ok=True, parents=True)
+                    (prefix / name).write_bytes(b'fixture')
+                package.stage_achievements({'NativeAchievements_DIR': str(prefix)}, payload / 'sdk', target)
+                with self.assertRaisesRegex(ValueError, 'license'):
+                    verify.verify_achievements(root, False, target)
+                (payload / 'sdk/achievements/lib/libNativeAchievements.a').unlink()
+                with self.assertRaisesRegex(ValueError, 'libNativeAchievements.a'):
+                    verify.verify_achievements(root, False, target)
+
     def test_content_and_membership_are_verified(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -351,7 +369,8 @@ class PackageIntegrity(unittest.TestCase):
             (root / 'package-manifest.json').write_text(json.dumps({
                 'format': 1, 'platform': 'linux-x64', 'version': 'test',
                 'files': {'artifact': hashlib.sha256(b'original').hexdigest()}}))
-            verify.verify(root)
+            with self.assertRaisesRegex(ValueError, 'Missing desktop RetroAchievements'):
+                verify.verify(root)
             file.write_bytes(b'modified')
             with self.assertRaisesRegex(ValueError, 'modified'):
                 verify.verify(root)
