@@ -11,7 +11,10 @@
 #include "emulator/imports/iop_vblank.h"
 #include "emulator/imports/iop_intrman.h"
 #include "emulator/iop_emulator_const.h"
+#include "ps2x/iop/state_io.h"
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 using namespace iop_test;
 
@@ -86,6 +89,91 @@ static void modload_test() {
     try { (void)iop.loadModuleBuffer(0x1000, nullptr, 0); }
     catch (const std::runtime_error&) { rejected = true; }
     require(rejected, "MODLOAD acknowledged an initializer that did not return");
+}
+
+static void clock_carry_state_test() {
+    using namespace ps2x::iop::detail;
+    Host host;
+    IopEmulator machine(host);
+    machine.runEeCycles(8);
+    // Locate the serialized carry by changing only the three fractional bits.
+    // The chunk contains variable-length module data, so its offset is not fixed.
+    ps2x::state::Writer zero, partial;
+    machine.saveState(zero);
+    machine.runEeCycles(7);
+    machine.saveState(partial);
+    auto bytes = partial.data();
+    require(bytes.size() == zero.data().size(), "Saving a subcycle changed state size");
+    const auto first = std::mismatch(bytes.begin(), bytes.end(), zero.data().begin());
+    const auto offset = size_t(first.first - bytes.begin());
+    require(offset + sizeof(uint64_t) <= bytes.size() && *first.first == 7 && *first.second == 0,
+            "No fractional tick in the IOP clock state");
+
+    const auto load = [&](uint64_t carry) {
+        std::memcpy(bytes.data() + offset, &carry, sizeof(carry));
+        ps2x::state::Reader reader(bytes.data(), bytes.size());
+        machine.loadState(reader);
+        require(reader.atEnd(), "Unread IOP state data");
+    };
+    load(7); // Legacy state: only a fractional tick.
+    machine.runEeCycles(1);
+    require(machine.cycles() == 2, "Legacy IOP subcycle was lost");
+    load(15); // One cycle ahead after running exactly one cycle.
+    machine.runEeCycles(1);
+    require(machine.cycles() == 1, "IOP advanced before the EE caught up");
+    machine.runEeCycles(8);
+    require(machine.cycles() == 2, "IOP did not resume once the EE caught up");
+    for (const uint64_t carry : {uint64_t(16), UINT64_MAX}) {
+        bool rejected = false;
+        try { load(carry); }
+        catch (const std::runtime_error& e) {
+            rejected = std::string_view(e.what()) == "Saved IOP clock lead exceeds elapsed cycles";
+        }
+        require(rejected, "Impossible saved IOP clock lead accepted");
+    }
+}
+
+static void interrupt_clock_test() {
+    using namespace ps2x::iop::detail;
+    Host host;
+    IopEmulator iop(host);
+    Irx timer;
+    // RegisterVblankHandler(0, 16, 0x10100, 0x10400). The handler increments
+    // its counter and stays registered. Its first call straddles a slice boundary.
+    timer.words(0, {0x03e08021, 0x24040000, 0x24050010, 0x3c060001,
+                    0x34c60100, 0x3c070001, 0x34e70400, 0x0c004025, 0, 0x02000008, 0});
+    timer.words(0x80, {0x41e00000, 0, 0x101, 0x616c6276, 0x00006b6e, 0x03e00008, 0x24000008, 0, 0});
+    timer.words(0x100, {0x8c880000, 0, 0x25080001, 0xac880000, 0x03e00008, 0x24020001});
+    timer.words(0x400, {0});
+    timer.install(host);
+    require(iop.loadModuleBuffer(0x1000, nullptr, 0).startResult == 0, "IOP clock fixture failed");
+    const auto counter = [](IopEmulator& machine) {
+        uint32_t count = 0;
+        require(machine.readMemory(0x10400, &count, sizeof(count)), "Cannot read VBlank count");
+        return count;
+    };
+    iop.runEeCycles((kVblankPeriodCycles - iop.cycles()) * 8);
+    require(iop.cycles() == kVblankPeriodCycles && counter(iop) == 0, "Interrupt ran before its boundary");
+    iop.runEeCycles(11); // One IOP cycle and three EE subcycles.
+    const auto after = iop.cycles();
+    require(after > kVblankPeriodCycles + 1 && counter(iop) == 1, "VBlank handler was cut short");
+
+    ps2x::state::Writer saved;
+    iop.saveState(saved);
+    IopEmulator restored(host);
+    ps2x::state::Reader reader(saved.data().data(), saved.data().size());
+    restored.loadState(reader);
+    for (auto* machine : {&iop, &restored}) {
+        machine->runEeCycles(8);
+        require(machine->cycles() == after, "Interrupt cycles counted again by the next EE slice");
+        machine->runEeCycles((after - kVblankPeriodCycles - 2) * 8 + 4);
+        require(machine->cycles() == after, "Partial EE tick advanced the IOP");
+        machine->runEeCycles(1);
+        require(machine->cycles() == after + 1, "Lost EE subcycles after interrupt");
+        machine->runEeCycles((2 * kVblankPeriodCycles + 128 - machine->cycles()) * 8);
+        require(machine->cycles() == 2 * kVblankPeriodCycles + 128 && counter(*machine) == 2,
+                "Second interrupt missing, duplicated or late");
+    }
 }
 
 static void vblank_callback_test() {
@@ -762,6 +850,8 @@ int main() {
     try {
         modload_test();
         vblank_callback_test();
+        interrupt_clock_test();
+        clock_carry_state_test();
         duplicate_library_test();
         duplicate_rpc_test();
         user_command_test();

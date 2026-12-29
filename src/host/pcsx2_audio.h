@@ -43,6 +43,7 @@ private:
     uint8_t* iopRam_ = nullptr; // from reset(); the base of the SPU2 DMA pointers
     uint32_t iopRamSize_ = 0;
     bool trace_ = false;
+    bool reportPcm_ = false;
     uint64_t nextTrace_ = 36864000;
     uint64_t lastAdvance_ = 0, maxAdvance_ = 0;
     std::chrono::steady_clock::time_point traceTime_ = std::chrono::steady_clock::now();

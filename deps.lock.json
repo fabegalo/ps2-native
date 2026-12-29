@@ -4319,6 +4319,17 @@
           "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "af7d810b6ce3ef24d0834a9e53928cc3a8dd1763898b6017b07e6a057c580269"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0298-iop-interrupt-cycles.patch",
+        "sha256": "7010becdf80f4433a8b08e49fca99acf695ddbc8c4d23b987e1cd09fe5b0139b",
+        "base_files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "68431f85d870c7a94a0b324301cfd84f6f5915780ac3dff7bc94754c3209e489"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/iop_emulator.cpp": "80f188e79c6f72a11b3a3053622b1d7b1cb095828d3c4b3167e86766d94bd9d6"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

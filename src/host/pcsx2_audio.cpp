@@ -28,6 +28,7 @@ PCSX2Audio::PCSX2Audio() {
         ~ReleaseOnFailure() { if (!committed) deviceActive = false; }
     } ownership;
     trace_ = std::getenv("PS2N_DEVICE_TRACE") != nullptr || std::getenv("PS2N_AUDIO_TRACE") != nullptr;
+    reportPcm_ = trace_ || std::getenv("PS2X_PERF_LOG") != nullptr;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) throw std::runtime_error(std::string("SDL audio: ") + SDL_GetError());
     try { initializeSpu2(); }
     catch (...) { SDL_QuitSubSystem(SDL_INIT_AUDIO); throw; }
@@ -60,6 +61,14 @@ PCSX2Audio::PCSX2Audio() {
         throw std::runtime_error("Could not open SPU2 PCM output: " + error);
     }
     ownership.committed = true;
+    if (reportPcm_) {
+        SDL_AudioSpec output{};
+        int frames = 0;
+        const auto* driver = SDL_GetCurrentAudioDriver();
+        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &output, &frames))
+            std::cerr << "[SPU2] driver=" << (driver ? driver : "unknown") << " output_hz=" << output.freq
+                      << " device_frames=" << frames << '\n';
+    }
     stateDevice = this;
     ps2x::state::registerHostComponent(ps2x::state::tag("SPU2"),
         [](ps2x::state::Writer& out) { requireStateDevice().saveState(out); },
@@ -162,12 +171,12 @@ void PCSX2Audio::dma(int core, uint16_t* ram, uint32_t words, uint32_t address, 
 }
 uint32_t PCSX2Audio::madr(int core) { return kzspu2DmaMadr(core); }
 void PCSX2Audio::advance(uint64_t c) {
-    if (trace_) {
+    if (reportPcm_) {
         if (c >= lastAdvance_) maxAdvance_ = std::max(maxAdvance_, c - lastAdvance_);
         lastAdvance_ = c;
     }
     kzspu2Advance(c);
-    if (trace_ && c >= nextTrace_) {
+    if (reportPcm_ && c >= nextTrace_) {
         nextTrace_ = c + 36864000;
         const auto now = std::chrono::steady_clock::now();
         const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - traceTime_).count();
@@ -181,6 +190,9 @@ void PCSX2Audio::advance(uint64_t c) {
                   << " underrun=" << underrunFrames_.load(std::memory_order_relaxed)
                   << " queued=" << kzspu2AvailableFrames() << " max_step=" << maxAdvance_
                   << " wall_ms=" << wallMs << '\n';
+        maxAdvance_ = 0;
+        // Per-DMA and per-voice dumps distort real-time audio measurements.
+        if (!trace_) return;
         for (int core = 0; core < 2; ++core) {
             for (int voice = 0; voice < 24; ++voice) {
                 const auto v = kzspu2VoiceInfo(core, voice);
@@ -195,7 +207,6 @@ void PCSX2Audio::advance(uint64_t c) {
                 std::cerr << std::dec << '\n';
             }
         }
-        maxAdvance_ = 0;
     }
 }
 uint64_t PCSX2Audio::nextEvent() { return kzspu2NextEventCycle(); }

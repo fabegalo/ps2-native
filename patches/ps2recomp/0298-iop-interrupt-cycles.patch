@@ -1,0 +1,54 @@
+diff --git a/ps2xIOP/src/emulator/iop_emulator.cpp b/ps2xIOP/src/emulator/iop_emulator.cpp
+--- a/ps2xIOP/src/emulator/iop_emulator.cpp
++++ b/ps2xIOP/src/emulator/iop_emulator.cpp
+@@ -298,6 +298,8 @@
+             in.pod(totalNativeInstructions);
+             in.pod(totalDecodedInstructions);
+             in.pod(eeCycleCarry);
++            if (eeCycleCarry / 8u > totalCycles)
++                throw std::runtime_error("Saved IOP clock lead exceeds elapsed cycles");
+             in.pod(idleUntil);
+             lastError = in.str();
+             bootCallbacks.resize(in.count(12u));
+@@ -1194,6 +1196,10 @@
+                         timrman.serviceDue(totalCycles, *this);
+                     }
+                     vblank.serviceDue(totalCycles, *this);
++                    // Servicing an interrupt can consume the rest of this slice.
++                    // Do not start a thread with an unsigned, wrapped budget.
++                    if (totalCycles >= target)
++                        break;
+                     IopThread *next = kernel.beginNextReady(totalCycles);
+                     if (!next)
+                     {
+@@ -1593,11 +1599,25 @@
+ 
+     void IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
+     {
+-        const uint64_t total = m_impl->eeCycleCarry + eeCycles;
+-        const uint64_t iopCycles = total / 8u;
+-        m_impl->eeCycleCarry = total % 8u;
+-        if (iopCycles)
+-            m_impl->runCycles(iopCycles);
++        // A synchronous guest callback must finish even if the EE slice expires.
++        // Its cycles have already advanced the IOP and SPU2. Let the EE catch
++        // up before issuing more work. The saved carry keeps the original low
++        // three subcycle bits; old states have no outstanding whole IOP ticks.
++        const uint64_t partial = (m_impl->eeCycleCarry % 8u) + (eeCycles % 8u);
++        const uint64_t ticks = eeCycles / 8u + partial / 8u;
++        const uint64_t ahead = m_impl->eeCycleCarry / 8u;
++        m_impl->eeCycleCarry = partial % 8u;
++        if (ticks <= ahead)
++        {
++            m_impl->eeCycleCarry += (ahead - ticks) * 8u;
++            return;
++        }
++        const uint64_t budget = ticks - ahead;
++        const uint64_t start = m_impl->totalCycles;
++        m_impl->runCycles(budget);
++        const uint64_t elapsed = m_impl->totalCycles - start;
++        if (elapsed > budget)
++            m_impl->eeCycleCarry += (elapsed - budget) * 8u;
+     }
+ 
+     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
