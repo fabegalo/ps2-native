@@ -41,7 +41,7 @@ QtObject {
     readonly property int fast: reduceMotion ? 0 : 130
     readonly property int normal: reduceMotion ? 0 : 220
 
-    function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+    function alpha(c: color, a: real): color { return Qt.rgba(c.r, c.g, c.b, a) }
     function hex(c) { return c.toString().slice(1, 7) }
 
     function compatLabel(key) {
