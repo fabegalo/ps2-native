@@ -149,11 +149,27 @@ static void pcmStartup() {
     for (int boot = 0; boot < 2; ++boot) {
         cycle = 0;
         memory.reset();
-        cycle += 64 * 768;
+        SDL_AudioSpec spec{};
+        int period = 0;
+        require(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &period) &&
+                spec.freq > 0 && period > 0, "Missing output period");
+        const auto needed = (144000ull * period + spec.freq - 1) / spec.freq;
+        const auto target = needed < 2048 ? needed : 2048;
+        // The tap runs before publication. One frame below the boundary,
+        // even an immediate device callback must leave the ring untouched.
+        cycle += (target - 1) * 768;
         memory.advanceSpu2();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        require(kzspu2AvailableFrames() == 64 && audio.underrunFrames() == 0,
+        require(kzspu2AvailableFrames() == target - 1 && audio.underrunFrames() == 0,
                 "Audio device consumed an unprimed ring");
+        cycle += 768;
+        memory.advanceSpu2();
+        cycle += 768;
+        memory.advanceSpu2();
+        const auto started = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (kzspu2AvailableFrames() >= target && std::chrono::steady_clock::now() < started)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(kzspu2AvailableFrames() < target, "Primed device did not start at its threshold");
         // One advance larger than the pacing limit must wake the consumer.
         cycle += 4096 * 768;
         memory.advanceSpu2();
@@ -161,6 +177,12 @@ static void pcmStartup() {
         while (audio.underrunFrames() == 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         require(audio.underrunFrames() > 0, "A genuine post-start underrun went unreported");
+        cycle += 64 * 768;
+        memory.advanceSpu2();
+        const auto recovered = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (kzspu2AvailableFrames() && std::chrono::steady_clock::now() < recovered)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(!kzspu2AvailableFrames(), "Post-start shortage rearmed priming");
         require(kzspu2GetStatus().framesDropped == 0, "Priming discarded live PCM");
     }
 }

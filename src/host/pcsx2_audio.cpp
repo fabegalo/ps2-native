@@ -12,14 +12,16 @@
 namespace {
 // Audio-clock pacing: the SPU2 waits while this much PCM (~43 ms at 48 kHz) is queued.
 constexpr uint32_t kTargetFrames = 2048;
-// Convert two actual output periods to the producer's 48 kHz stereo frames.
+// SDL can consume a period immediately on resume. Keep two more periods
+// of real SPU2 PCM ready, bounded by the producer's existing pacing limit.
 constexpr uint32_t startupFrames(int frames, int hz) {
-    if (frames <= 0 || hz <= 0) return 512; // twice the requested SDL period
-    const auto count = (uint64_t(frames) * 96000 + hz - 1) / hz;
+    if (frames <= 0 || hz <= 0) return 3u * 256u; // requested SDL period
+    const auto count = (uint64_t(frames) * 3u * 48000u + hz - 1) / hz;
     return static_cast<uint32_t>(std::min<uint64_t>(count, kTargetFrames));
 }
-static_assert(startupFrames(480, 48000) == 960 && startupFrames(441, 44100) == 960);
-static_assert(startupFrames(2048, 48000) == kTargetFrames);
+static_assert(startupFrames(480, 48000) == 1440 && startupFrames(441, 44100) == 1440);
+static_assert(startupFrames(256, 44100) == 836 && startupFrames(512, 96000) == 768);
+static_assert(startupFrames(0, 48000) == 768 && startupFrames(1024, 48000) == kTargetFrames);
 std::atomic<bool> deviceActive{false};
 PCSX2Audio* stateDevice = nullptr; // the active device, for the savestate component
 
