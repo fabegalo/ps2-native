@@ -15,6 +15,21 @@ static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
+// The IOP advances the SPU2 a few cycles at a time, with register accesses between: each sample is mixed on its cycle.
+static void samplesOnTheirCycle() {
+    PCSX2Audio audio;
+    ps2x::iop::detail::IopMemory memory;
+    uint64_t cycle = 0;
+    memory.attachSpu2(&audio, &cycle);
+    memory.reset();
+    while (cycle < 64 * 768) {
+        cycle += 5;
+        if (cycle % 1000 == 0) (void)memory.read16(0xbf90019au);
+        memory.advanceSpu2();
+        require(kzspu2GetStatus().framesMixed == cycle / 768, "An SPU2 sample was not mixed on its cycle");
+    }
+}
+
 // Savestate: save in the middle of a DMA (pending DMA IRQ, IOP RAM pointer) with a voice inside an ADPCM block,
 // run on, then restore into a reset SPU2 whose ADPCM cache holds other data and require the same state and events.
 static void savestateRoundTrip() {
@@ -268,6 +283,7 @@ int main() {
         }
         std::puts("SDL/SPU2/IOP lifecycle passed (dummy output)");
         savestateRoundTrip();
+        samplesOnTheirCycle();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

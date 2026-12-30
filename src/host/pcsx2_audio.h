@@ -45,6 +45,7 @@ private:
     uint32_t startupFrames_ = 0; // IOP thread only. Armed by reset or state load.
     std::atomic<uint64_t> underrunFrames_{0};
     uint32_t events_ = 0;
+    uint64_t idleUntil_ = 0; // advance() has nothing to do before this IOP cycle; any register access or DMA clears it
     uint8_t* iopRam_ = nullptr; // from reset(); the base of the SPU2 DMA pointers
     uint32_t iopRamSize_ = 0;
     bool trace_ = false;

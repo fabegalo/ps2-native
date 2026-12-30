@@ -9,7 +9,10 @@
 #include <iostream>
 #include <stdexcept>
 
+extern uint64_t kzspu2_lClocks; // SPU2: the IOP cycle its last mixed sample ended at
+
 namespace {
+constexpr uint64_t kCyclesPerSample = 768; // 36.864 MHz / 48 kHz
 // Audio-clock pacing: the SPU2 waits while this much PCM (~43 ms at 48 kHz) is queued.
 constexpr uint32_t kTargetFrames = 2048;
 // SDL can consume a period immediately on resume. Keep two more periods
@@ -195,6 +198,7 @@ void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
         iopRam_ = ram;
         iopRamSize_ = size;
         events_ = 0;
+        idleUntil_ = 0;
         underrunFrames_ = 0;
         outputFailure_ = OutputFailure::None;
     }
@@ -202,9 +206,10 @@ void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
     lastAdvance_ = cycle; maxAdvance_ = 0;
     traceTime_ = std::chrono::steady_clock::now();
 }
-uint16_t PCSX2Audio::read16(uint32_t a, uint64_t c) { return kzspu2Read16(a, c); }
-void PCSX2Audio::write16(uint32_t a, uint16_t v, uint64_t c) { kzspu2Write16(a, v, c); }
+uint16_t PCSX2Audio::read16(uint32_t a, uint64_t c) { idleUntil_ = 0; return kzspu2Read16(a, c); }
+void PCSX2Audio::write16(uint32_t a, uint16_t v, uint64_t c) { idleUntil_ = 0; kzspu2Write16(a, v, c); }
 void PCSX2Audio::dma(int core, uint16_t* ram, uint32_t words, uint32_t address, bool write, uint64_t c) {
+    idleUntil_ = 0;
     if (trace_) {
         const uint32_t base = 0x1f900000u + uint32_t(core) * 0x400u;
         const uint32_t tsa = (uint32_t(kzspu2Read16(base + 0x1a8u,c)) << 16u) | kzspu2Read16(base + 0x1aau,c);
@@ -229,7 +234,11 @@ void PCSX2Audio::advance(uint64_t c) {
         if (c >= lastAdvance_) maxAdvance_ = std::max(maxAdvance_, c - lastAdvance_);
         lastAdvance_ = c;
     }
+    // The IOP calls this after every block it runs, many times a sample.
+    if (c < idleUntil_) return;
     kzspu2Advance(c);
+    // With no DMA under way (its address moves with the clock) only the next whole sample changes anything.
+    idleUntil_ = kzspu2NextEventCycle() == UINT64_MAX ? kzspu2_lClocks + kCyclesPerSample : 0;
     if (startupFrames_) startOutputIfReady(0);
     if (reportPcm_ && c >= nextTrace_) {
         nextTrace_ = c + 36864000;
