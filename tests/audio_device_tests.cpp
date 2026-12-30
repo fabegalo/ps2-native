@@ -2,10 +2,13 @@
 #include "kzspu2.h"
 #include "emulator/core/iop_memory.h"
 #include "ps2x/iop/state_io.h"
+#include <SDL3/SDL_audio.h>
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 static void require(bool value, const char* message) {
@@ -76,9 +79,14 @@ static void savestateRoundTrip() {
     memory.write16(regs + 0x19a, 0x8000);
     playVoice(0xc2b2ae35u); // other samples in the same ADPCM cache lines
     fill(0x10000u, 0x85ebca6bu); // the IOP RAM the pending DMA still reads (restored by the IOP state)
+    require(kzspu2AvailableFrames() > 0, "Test did not queue old PCM before state load");
     ps2x::state::Reader in(saved.data(), saved.size());
     component->load(in);
     require(in.atEnd(), "SPU2 savestate not fully read");
+    require(kzspu2AvailableFrames() == 0, "State load retained old PCM");
+    const auto before = audio.underrunFrames();
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    require(audio.underrunFrames() == before, "State load started playback with no new samples");
     cycle = savedCycle;
     require(save() == saved, "SPU2 savestate did not round-trip");
     require(run(512) == events, "Restored SPU2 raised different events");
@@ -86,8 +94,82 @@ static void savestateRoundTrip() {
     std::puts("SPU2 savestate round trip passed");
 }
 
+// Exercise the SDL contract used by finishOutput: a flushed stream ends at
+// the last converted frame, which need not coincide with the last input byte.
+static void convertedTail() {
+    const SDL_AudioSpec input{SDL_AUDIO_S16, 2, 48000};
+    for (const int rate : {32000, 44100, 88200, 96000}) {
+        const SDL_AudioSpec output{SDL_AUDIO_S16, 2, rate};
+        std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> stream(
+            SDL_CreateAudioStream(&input, &output), SDL_DestroyAudioStream);
+        require(stream != nullptr, "Cannot create test resampler");
+        int16_t pcm[70 * 2]{};
+        pcm[138] = 12000;
+        pcm[139] = -12000;
+        require(SDL_PutAudioStreamData(stream.get(), pcm, sizeof(pcm)), "Cannot submit test PCM");
+        require(SDL_FlushAudioStream(stream.get()), "Cannot flush test PCM");
+        const int bytes = SDL_GetAudioStreamAvailable(stream.get());
+        int16_t out[140 * 2]{};
+        require(bytes > 4 && bytes <= static_cast<int>(sizeof(out)), "Bad resampled length");
+        require(SDL_GetAudioStreamData(stream.get(), out, bytes - 4) == bytes - 4,
+                "Converted prefix missing");
+        require(SDL_GetAudioStreamAvailable(stream.get()) == 4 &&
+                SDL_GetAudioStreamData(stream.get(), out, 4) == 4 && out[0] && out[1],
+                "Missing final resampled stereo frame");
+        require(SDL_GetAudioStreamAvailable(stream.get()) == 0, "Trailing resampled frames");
+    }
+}
+
+static void pcmFinish() {
+    for (const uint64_t frames : {0u, 64u, 1024u, 4096u}) {
+        PCSX2Audio audio;
+        ps2x::iop::detail::IopMemory memory;
+        uint64_t cycle = 0;
+        memory.attachSpu2(&audio, &cycle);
+        memory.reset();
+        cycle += frames * 768;
+        memory.advanceSpu2();
+        audio.finishOutput();
+        const auto stopped = audio.underrunFrames();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        require(kzspu2AvailableFrames() == 0, "Session ended with unsubmitted PCM");
+        require(kzspu2GetStatus().framesMixed == frames && kzspu2GetStatus().framesDropped == 0,
+                "Finishing generated or discarded PCM");
+        require(stopped == audio.underrunFrames(), "Output still requested PCM after the guest exited");
+        if (frames <= 64) require(!stopped, "Short session requested nonexistent PCM");
+        audio.checkOutput();
+    }
+}
+
+static void pcmStartup() {
+    PCSX2Audio audio;
+    ps2x::iop::detail::IopMemory memory;
+    uint64_t cycle = 0;
+    memory.attachSpu2(&audio, &cycle);
+    for (int boot = 0; boot < 2; ++boot) {
+        cycle = 0;
+        memory.reset();
+        cycle += 64 * 768;
+        memory.advanceSpu2();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        require(kzspu2AvailableFrames() == 64 && audio.underrunFrames() == 0,
+                "Audio device consumed an unprimed ring");
+        // One advance larger than the pacing limit must wake the consumer.
+        cycle += 4096 * 768;
+        memory.advanceSpu2();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (audio.underrunFrames() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(audio.underrunFrames() > 0, "A genuine post-start underrun went unreported");
+        require(kzspu2GetStatus().framesDropped == 0, "Priming discarded live PCM");
+    }
+}
+
 int main() {
     try {
+        pcmStartup();
+        pcmFinish();
+        convertedTail();
         for (int session = 0; session < 2; ++session) {
             PCSX2Audio audio;
             bool rejected = false;
@@ -154,6 +236,8 @@ int main() {
                 std::chrono::steady_clock::now() - started).count();
             require(rejected && failures == 1 && ms >= 200 && ms < 3000,
                     "Stalled output did not notify its owner once within the bounded timeout");
+            audio.finishOutput();
+            require(failures == 1, "Draining repeated the device failure notification");
             rejected = false;
             try { audio.checkOutput(); } catch (const std::runtime_error&) { rejected = true; }
             require(rejected,"Output failure was lost before session shutdown");

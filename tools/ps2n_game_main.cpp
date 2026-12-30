@@ -818,11 +818,14 @@ int run_game(int argc, char** argv) {
                     ps2native::write_file_atomically(directory / "current.txt",
                         std::span(reinterpret_cast<const std::uint8_t*>(metadata.data()), metadata.size()));
                     std::cerr << "[guest-exec:prepared] sha256=" << identity << '\n';
-                    if (prepareExec) { ps2_stubs::mcFlushStorage(); return 0; }
+                    if (prepareExec) break;
                 }
             }
             throw;
         }
+        // The guest joined. Drain before storage and graphics teardown, and
+        // still flush the cards if the final audio submission fails.
+        audio.finishOutput();
         ps2_stubs::mcFlushStorage();
         audio.checkOutput();
     } catch (const std::exception& error) {

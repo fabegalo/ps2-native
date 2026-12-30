@@ -16,6 +16,8 @@ public:
     using FailureHandler = void (*)(void*) noexcept;
     void setFailureHandler(void*, FailureHandler);
     void checkOutput() const;
+    void finishOutput() noexcept; // Terminal only, after the SPU2 producer has joined.
+    uint64_t underrunFrames() const { return underrunFrames_.load(std::memory_order_relaxed); }
     void reset(uint8_t*, uint32_t, uint64_t) override;
     uint16_t read16(uint32_t, uint64_t) override;
     void write16(uint32_t, uint16_t, uint64_t) override;
@@ -31,6 +33,8 @@ private:
     enum class OutputFailure { None, Submission, Stalled };
     void failOutput(OutputFailure) noexcept;
     void initializeSpu2();
+    void primeOutput();
+    void startOutputIfReady(uint32_t pendingFrames);
     std::mutex pcmMutex_;
     std::condition_variable pcmConsumed_;
     std::atomic<OutputFailure> outputFailure_{OutputFailure::None};
@@ -38,6 +42,7 @@ private:
     void* failureContext_ = nullptr;
     FailureHandler failureHandler_ = nullptr;
     SDL_AudioStream* stream_ = nullptr;
+    uint32_t startupFrames_ = 0; // IOP thread only. Armed by reset or state load.
     std::atomic<uint64_t> underrunFrames_{0};
     uint32_t events_ = 0;
     uint8_t* iopRam_ = nullptr; // from reset(); the base of the SPU2 DMA pointers

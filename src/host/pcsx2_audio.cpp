@@ -12,6 +12,14 @@
 namespace {
 // Audio-clock pacing: the SPU2 waits while this much PCM (~43 ms at 48 kHz) is queued.
 constexpr uint32_t kTargetFrames = 2048;
+// Convert two actual output periods to the producer's 48 kHz stereo frames.
+constexpr uint32_t startupFrames(int frames, int hz) {
+    if (frames <= 0 || hz <= 0) return 512; // twice the requested SDL period
+    const auto count = (uint64_t(frames) * 96000 + hz - 1) / hz;
+    return static_cast<uint32_t>(std::min<uint64_t>(count, kTargetFrames));
+}
+static_assert(startupFrames(480, 48000) == 960 && startupFrames(441, 44100) == 960);
+static_assert(startupFrames(2048, 48000) == kTargetFrames);
 std::atomic<bool> deviceActive{false};
 PCSX2Audio* stateDevice = nullptr; // the active device, for the savestate component
 
@@ -74,11 +82,31 @@ PCSX2Audio::PCSX2Audio() {
         [](ps2x::state::Writer& out) { requireStateDevice().saveState(out); },
         [](ps2x::state::Reader& in) { requireStateDevice().loadState(in); });
 }
+void PCSX2Audio::primeOutput() {
+    // Pause first, outside the stream and PCM locks. No audio callback may
+    // consume the new timeline before it has a real buffer of samples.
+    if (!SDL_PauseAudioStreamDevice(stream_) || !SDL_ClearAudioStream(stream_))
+        throw std::runtime_error(SDL_GetError());
+    SDL_AudioSpec spec{};
+    int frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &spec, &frames))
+        throw std::runtime_error(SDL_GetError());
+    startupFrames_ = startupFrames(frames, spec.freq);
+}
+void PCSX2Audio::startOutputIfReady(uint32_t pendingFrames) {
+    // The tap runs BEFORE the ring write. Count only published frames. If
+    // the next block would block the producer, release the consumer first.
+    const auto queued = kzspu2AvailableFrames();
+    if (queued < startupFrames_ && queued + pendingFrames <= kTargetFrames) return;
+    if (!SDL_ResumeAudioStreamDevice(stream_)) throw std::runtime_error(SDL_GetError());
+    startupFrames_ = 0;
+}
 void PCSX2Audio::initializeSpu2() {
     KzSpu2Config config;
     config.user = this;
     config.samples = [](void* p, const int16_t*, uint32_t frames) {
         auto& device = *static_cast<PCSX2Audio*>(p);
+        if (device.startupFrames_) device.startOutputIfReady(frames);
         std::unique_lock lock(device.pcmMutex_);
         // Backpressure never advances guest time or silently drops a block on a stalled device.
         if (!device.pcmConsumed_.wait_for(lock, std::chrono::milliseconds(250), [&] {
@@ -116,6 +144,31 @@ void PCSX2Audio::checkOutput() const {
     case OutputFailure::None: break;
     }
 }
+void PCSX2Audio::finishOutput() noexcept {
+    // Removing the callback waits for an in-flight reader. Transfer the remaining
+    // published PCM in order, even for a session shorter than the startup buffer.
+    if (!SDL_SetAudioStreamGetCallback(stream_, nullptr, nullptr))
+        return failOutput(OutputFailure::Submission);
+    int16_t tail[512 * 2];
+    while (const auto frames = kzspu2ReadSamples(tail, 512u)) {
+        if (!SDL_PutAudioStreamData(stream_, tail, static_cast<int>(frames * 4u)))
+            return failOutput(OutputFailure::Submission);
+    }
+    if (!SDL_FlushAudioStream(stream_) || !SDL_ResumeAudioStreamDevice(stream_))
+        return failOutput(OutputFailure::Submission);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    while (true) {
+        // After flush the input byte count may be zero while the resampler
+        // still has output, or nonzero when no output frames remain.
+        const int available = SDL_GetAudioStreamAvailable(stream_);
+        if (available < 0) return failOutput(OutputFailure::Submission);
+        if (!available) break;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return failOutput(OutputFailure::Stalled);
+        SDL_Delay(1);
+    }
+    if (!SDL_PauseAudioStreamDevice(stream_)) return failOutput(OutputFailure::Submission);
+}
 PCSX2Audio::~PCSX2Audio() {
     SDL_DestroyAudioStream(stream_);
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -128,11 +181,11 @@ PCSX2Audio::~PCSX2Audio() {
     deviceActive = false;
 }
 void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
+    primeOutput();
     // SDL holds this same lock while invoking the consumer. Reset requires a quiescent ring.
     {
         if (!SDL_LockAudioStream(stream_)) throw std::runtime_error(SDL_GetError());
         struct Unlock { SDL_AudioStream* stream; ~Unlock() { SDL_UnlockAudioStream(stream); } } unlock{stream_};
-        if (!SDL_ClearAudioStream(stream_)) throw std::runtime_error(SDL_GetError());
         kzspu2Shutdown();
         initializeSpu2(); // Also resets the monotonic clock and both ring positions for an IOP reboot.
         kzspu2Reset(cycle);
@@ -143,7 +196,6 @@ void PCSX2Audio::reset(uint8_t* ram, uint32_t size, uint64_t cycle) {
         underrunFrames_ = 0;
         outputFailure_ = OutputFailure::None;
     }
-    if (!SDL_ResumeAudioStreamDevice(stream_)) throw std::runtime_error(SDL_GetError());
     nextTrace_ = cycle + 36864000;
     lastAdvance_ = cycle; maxAdvance_ = 0;
     traceTime_ = std::chrono::steady_clock::now();
@@ -176,6 +228,7 @@ void PCSX2Audio::advance(uint64_t c) {
         lastAdvance_ = c;
     }
     kzspu2Advance(c);
+    if (startupFrames_) startOutputIfReady(0);
     if (reportPcm_ && c >= nextTrace_) {
         nextTrace_ = c + 36864000;
         const auto now = std::chrono::steady_clock::now();

@@ -135,6 +135,10 @@ void PCSX2Audio::saveState(ps2x::state::Writer& out) {
 }
 
 void PCSX2Audio::loadState(ps2x::state::Reader& in) {
+    primeOutput();
+    // Only host PCM from the abandoned timeline is invalid. The restored
+    // guest state supplies the next sample. Keep the diagnostic counters.
+    kzspu2SkipFrames(kzspu2AvailableFrames());
     takeIrqDmaFlags(); // clear this process's flags
     in.bytes(spu2regs, sizeof(spu2regs));
     in.bytes(_spu2mem, sizeof(_spu2mem));
