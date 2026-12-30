@@ -1,5 +1,6 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/ee_wait_loops.h"
 #include "emulator/core/iop_memory.h"
 #include "emulator/core/iop_cpu.h"
 #include "emulator/imports/iop_usbd.h"
@@ -1885,6 +1886,38 @@ static void register_poll_test() {
     require(registerPoll.guestMs > 66.0 && registerPoll.guestMs < 67.5, "A register poll moved the vblank");
 }
 
+// The same for the loops the recompiler marks: turns that only wait grow, and those that do something never do.
+static struct { bool works = false; uint64_t turns = 0u; uint32_t count = 0u; double guestMs = 0.0; } waitLoop;
+static void run_wait_loop(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    const uint64_t tick = scheduler.currentVSyncTick();
+    if (tick == 2u && !waitLoop.count) waitLoop.count = scheduler.readCop0Count();
+    if (tick == 6u) {
+        waitLoop.guestMs = (scheduler.readCop0Count() - waitLoop.count) * 1000.0 / EeScheduler::kEeClockHz;
+        sif_pause(ram, context, runtime);
+        return;
+    }
+    do {
+        if (waitLoop.works) ps2NoteEeWork(runtime);
+        waitLoop.turns += tick >= 2u;
+    } while (!ps2EeWaitTurnDue(runtime, 0x2000u));
+}
+static void wait_loop_test(bool works) {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "Wait loop RAM initialization");
+    auto& context = runtime->cpu();
+    context.pc = 0x2000;
+    runtime->eeScheduler().reset(runtime->memory().getRDRAM(), context);
+    runtime->eeScheduler().setFunctionOverride(0x2000, run_wait_loop);
+    waitLoop = {};
+    waitLoop.works = works;
+    runtime->eeScheduler().run();
+    if ((waitLoop.turns < 100000u) == works) std::cerr << waitLoop.turns << " turns in four fields\n";
+    if (works) require(waitLoop.turns > 500000u, "Turns that do something were charged as waiting");
+    else require(waitLoop.turns < 100000u, "A wait loop spends the field in host time");
+    require(waitLoop.guestMs > 66.0 && waitLoop.guestMs < 67.5, "A wait loop moved the vblank");
+}
+
 // A game that lost host time sleeps from one timer interrupt (or alarm) to the next. Those waits belong to guest time that
 // is already past, so they must not take host time again, and the timer must still fire at its own cycle.
 static struct { bool alarm = false; int semaphore = 0; unsigned waits = 0u; uint32_t count = 0u; double hostMs = 0.0, guestMs = 0.0;
@@ -2277,6 +2310,8 @@ int main(int argc, char** argv) {
         screen_readback_clock_test(8);
         screen_readback_clock_test(80); // longer than the backlog a late vblank may leave
         register_poll_test();
+        wait_loop_test(false);
+        wait_loop_test(true);
         late_wait_test(false);
         late_wait_test(true);
         pad_test_input_test();

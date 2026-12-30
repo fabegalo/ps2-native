@@ -208,6 +208,30 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     assert b'if (runtime->eeCheckpointDue()) { PS2_CG_PUT(2); PS2_CG_PUT(31); return; }' in code
     assert b'PS2_CG_PUT(2);' in code.rsplit(b'goto label_100000;', 1)[1].split(b'jumpTarget')[0], \
         'The function returns without its registers in ctx'
+    # A loop that waits, as games write it: its call saves registers and reads memory, unless a callback is set.
+    routine = [0x27bdfff0, 0xffbf0000, 0x90820014, 0x10400003, 0xdfbf0000, 0x0040f809, 0, 0xdfbf0000, 0x03e00008, 0x27bd0010]
+    turn = [0x0c040010, 0x264479d0, 0x8e223d80]  # jal 0x100040; addiu $a0, $s2, 0x79d0; lw $v0, 0x3d80($s1)
+
+    def waits(body, callee):
+        back = 0x14400000 | (-1 - len(body)) & 0xffff  # bnez $v0, 0x100004
+        words = [0x26120000, *body, back, 0, 0x03e00008, 0]
+        (root / 'fixture.elf').write_bytes(elf(words + [0] * (16 - len(words)) + callee))
+        code = b''.join(value[0] for name, value in run('sceIpuInit').items() if name.endswith('.cpp'))
+        assert (b'runtime/ee_wait_loops.h' in code) == (b'ps2EeWaitTurnDue' in code)
+        assert (b'ps2EeWaitTurnDue(runtime, 0x100004u)' in code) != (b'runtime->eeCheckpointDue()' in code)
+        return b'ps2EeWaitTurnDue' in code, code.count(b'ps2NoteEeWork(runtime);')
+
+    assert waits(turn, routine) == (True, 1), 'A wait whose call may run a callback'
+    saved = [0x27bdfff0, 0xffb10000, 0x3c110001, 0x8e220000, 0xdfb10000, 0x03e00008, 0x27bd0010]
+    assert waits(turn, saved) == (True, 0), 'A wait whose call saves and restores a register'
+    for name, body, callee in (
+            ('stores to memory', turn + [0xae200000], routine),
+            ('counts its turns', turn + [0x26730001], routine),
+            ('counts its turns in memory', [0x8fa20000, 0x24420001, 0xafa20000, *turn], routine),
+            ('calls a routine that moves its pointer', turn, [0x26310004, 0x03e00008, 0]),
+            ('calls a routine that stores', turn, [0xac800000, 0x03e00008, 0]),
+            ('makes a system call', [0x0000000c, *turn], routine)):
+        assert waits(body, callee) == (False, 0), f'A loop that {name} does more than wait'
     # A stub's range runs to the next known start: a routine placed after its return and padding is a start of
     # its own, while a block the stub's own branch reaches stays part of the stub.
     for words, expected in (((0x03e00008, 0, 0, 0, 0x24420001, 0x03e00008, 0), True),

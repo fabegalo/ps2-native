@@ -4387,6 +4387,33 @@
           "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "e5af51328f4695514bd07a9f2ce0db4046bed6207f020435286d0a061db4be9b"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0304-pass-the-time-of-wait-loops.patch",
+        "sha256": "b5bee58db8102f49a2caadcf9135c5dbf9479777cdd925a79286a53ebcde969c",
+        "base_files": {
+          "ps2xRecomp/include/ps2recomp/wait_loop_analyzer.h": "",
+          "ps2xRecomp/src/lib/wait_loop_analyzer.cpp": "",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "f68411a895efe4d4fa567c18513f1e06aa59ec05e0a9ecb33ffae16abf508405",
+          "ps2xRecomp/src/lib/control_flow_emitter.cpp": "14844af16a91911d7831e463206a57b971241d144360fbbc26c84c12626fcb5e",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "2b0299dbfbb6db1e017211defc24017e760c8de3b9852e103a972285720baabf",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "3894e352ddc644f8e5cb03d1a68d2c1d1849bdff5dec770aa8f5e34896ef7478",
+          "ps2xRuntime/include/runtime/ee_wait_loops.h": "",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "7845f3dd31ccdfe53dc835e812eafe2dbd05d980d94365d320ec250e114a4124",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "e5af51328f4695514bd07a9f2ce0db4046bed6207f020435286d0a061db4be9b"
+        },
+        "files": {
+          "ps2xRecomp/include/ps2recomp/wait_loop_analyzer.h": "eef519d274f120f30dfe569057329910228c58ac53e08297b584fdbb17c793da",
+          "ps2xRecomp/src/lib/wait_loop_analyzer.cpp": "7c31839bc29a8086284966485901b0becc1a7f8bd82e41a66b5e5b691c246bae",
+          "ps2xRecomp/include/ps2recomp/code_generator.h": "a79e6035b0b2d992b1ca3f00a6761960572e717384ef2fdb5ce352fd66469a77",
+          "ps2xRecomp/src/lib/control_flow_emitter.cpp": "60be78b71c3785ec13e09aba9a3424b0cff51634d89ad3ea9aba1f4c13dfb19e",
+          "ps2xRecomp/src/lib/function_emitter.cpp": "92df286eb23f3fea4fc42b60109ecfdc4df4a8617804efad436569467cef0793",
+          "ps2xRecomp/src/lib/ps2_recompiler.cpp": "9b746c126cae685e73a91b1efa54b2f7d5cb8ee3ed5ad54d02dc3757e0950c7f",
+          "ps2xRuntime/include/runtime/ee_wait_loops.h": "a97e633a94e2dc9e02f83d6e5f28a2294d570c43c350ab0aba88c4044b17fde5",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "119f7eb4b6da724589a8e033b92b7441a001fd362b0fb18e5a17eb5a134fc3b6",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "3f4a2850661e7b52fe80087a32294c9569aa9666111592e557e3ae9147763f35"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
