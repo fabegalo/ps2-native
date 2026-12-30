@@ -1772,8 +1772,9 @@ static void vif1_list_pacing_test() {
     require(seen <= 14.0, "The guest clock ran to the end of the field during a short VIF1 transfer");
     // A loop that only reads the register is charged its turns: the longer ones a wait for a guest event gets
     // (register_poll_test) would spend the field on the host's work.
-    (void)vif1_list_guest_ms(PS2Runtime::kLoopTurnCycles);
-    const uint64_t charged = uint64_t{listPoll.turns} * PS2Runtime::kLoopTurnCycles;
+    constexpr uint32_t shortTurn = 32u;
+    (void)vif1_list_guest_ms(shortTurn);
+    const uint64_t charged = uint64_t{listPoll.turns} * shortTurn;
     if (listPoll.cycles > charged + 20000u) std::cerr << listPoll.cycles << " cycles for " << listPoll.turns << " turns\n";
     const char* thread = std::getenv("PS2N_VU1_THREAD"); // without it the list ends as it starts, with no turn to count
     const bool ownThread = !thread || *thread != '0';
@@ -1870,6 +1871,7 @@ static void poll_register(uint8_t* ram, R5900Context* context, PS2Runtime* runti
     do {
         (void)runtime->Load32(ram, context, 0x1000F010u); // INTC_MASK
         registerPoll.turns += tick >= 2u;
+        runtime->eeCycles += 6u; // as the compiled turn does
     } while (!runtime->eeCheckpointDue());
 }
 static void register_poll_test() {
@@ -1900,6 +1902,7 @@ static void run_wait_loop(uint8_t* ram, R5900Context* context, PS2Runtime* runti
     do {
         if (waitLoop.works) ps2NoteEeWork(runtime);
         waitLoop.turns += tick >= 2u;
+        runtime->eeCycles += 6u;
     } while (!ps2EeWaitTurnDue(runtime, 0x2000u));
 }
 static void wait_loop_test(bool works) {

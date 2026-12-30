@@ -208,6 +208,11 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2] if len(sys.argv) > 2 else None)
     assert b'if (runtime->eeCheckpointDue()) { PS2_CG_PUT(2); PS2_CG_PUT(31); return; }' in code
     assert b'PS2_CG_PUT(2);' in code.rsplit(b'goto label_100000;', 1)[1].split(b'jumpTarget')[0], \
         'The function returns without its registers in ctx'
+    # Guest time is that of the instructions run: each straight-line run adds its own before it leaves.
+    words = [0x24420001, 0x8c830000, 0x1460fffd, 0xac820000, 0x0043001a, 0x03e00008, 0]  # addiu, lw, bnez, sw; div, jr
+    (root / 'fixture.elf').write_bytes(elf(words + [0] * 9))
+    code = b''.join(value[0] for name, value in run('sceIpuInit').items() if name.endswith('.cpp'))
+    assert code.count(b'runtime->eeCycles += 6u;') == 1 and code.count(b'runtime->eeCycles += 39u;') == 1
     # A loop that waits, as games write it: its call saves registers and reads memory, unless a callback is set.
     routine = [0x27bdfff0, 0xffbf0000, 0x90820014, 0x10400003, 0xdfbf0000, 0x0040f809, 0, 0xdfbf0000, 0x03e00008, 0x27bd0010]
     turn = [0x0c040010, 0x264479d0, 0x8e223d80]  # jal 0x100040; addiu $a0, $s2, 0x79d0; lw $v0, 0x3d80($s1)

@@ -4427,6 +4427,25 @@
           "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "e8e3d26eb8f932330e9bfa1afacd8438eda829a58972d64224df686d790de503"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0306-charge-the-instructions-run.patch",
+        "sha256": "6e82fa22ce323b5be0cde163158cf475593d9f4365fa78022219247d854e08e2",
+        "base_files": {
+          "ps2xRecomp/src/lib/function_emitter.cpp": "92df286eb23f3fea4fc42b60109ecfdc4df4a8617804efad436569467cef0793",
+          "ps2xRuntime/include/ps2_runtime.h": "626895dbd79aa0854ccf65492e729a46129a18cbf517a08c06a329af578471e3",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "119f7eb4b6da724589a8e033b92b7441a001fd362b0fb18e5a17eb5a134fc3b6",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "3f4a2850661e7b52fe80087a32294c9569aa9666111592e557e3ae9147763f35",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "5e06196adab9c3cd878545e8fa4a88352c55086b4ff57c114bc20cfdd827f643"
+        },
+        "files": {
+          "ps2xRecomp/src/lib/function_emitter.cpp": "a799ca981c6ec11ed48a25f2638cf2ff8241fb6b174683d1605069c93a6bc9ce",
+          "ps2xRuntime/include/ps2_runtime.h": "f6a87d218e8ba8f72457ff1a0722d2cd5c5f7c0693b68ed039eb99fa161aea16",
+          "ps2xRuntime/include/runtime/ee_scheduler.h": "6f3273943d71b186dddccaa22a83258e17ada14f24bb100768e6f5622dc1967b",
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "1eefdcb2103927c0608c8e7925221a5976bb2fe640db61e405c83d629522d3b4",
+          "ps2xRuntime/src/lib/ps2_runtime.cpp": "f2f7e4204057f9e12b3c0821a673530cbb41531427e52c0d2111cc990b08acc7"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

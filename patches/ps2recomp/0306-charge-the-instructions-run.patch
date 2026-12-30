@@ -1,0 +1,235 @@
+diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
+index 93cb0f6..f868f97 100644
+--- a/ps2xRecomp/src/lib/function_emitter.cpp
++++ b/ps2xRecomp/src/lib/function_emitter.cpp
+@@ -84,7 +84,7 @@ namespace ps2recomp
+             {
+                 const std::string rest = code.substr(at + 9, 24);
+                 if (rest.rfind("memory().", 0) != 0 && rest.rfind("Load", 0) != 0 && rest.rfind("Store", 0) != 0 &&
+-                    rest.rfind("eeCheckpointDue()", 0) != 0 && rest.rfind("readCop0Count()", 0) != 0)
++                    rest.rfind("eeCheckpointDue()", 0) != 0 && rest.rfind("eeCycles", 0) != 0 && rest.rfind("readCop0Count()", 0) != 0)
+                     return true;
+             }
+             return false;
+@@ -369,6 +369,24 @@ namespace ps2recomp
+             return p + "\n" + switchText + body + "#undef PS2_RELOAD\n";
+         }
+ 
++        // Guest cycles of one instruction. The EE issues up to two a cycle and waits for memory and results; one a cycle
++        // stands for that, two for an access to memory, and the long operations take what the EE Core manual gives.
++        uint32_t instructionCycles(const Instruction &inst)
++        {
++            if (inst.isLoad || inst.isStore)
++                return 2u;
++            if (inst.opcode == OPCODE_SPECIAL && (inst.function == SPECIAL_DIV || inst.function == SPECIAL_DIVU))
++                return 37u;
++            if (inst.opcode == OPCODE_MMI &&
++                (inst.function == MMI_DIV1 || inst.function == MMI_DIVU1 ||
++                 (inst.function == MMI_MMI2 && (inst.sa == MMI2_PDIVW || inst.sa == MMI2_PDIVBW)) ||
++                 (inst.function == MMI_MMI3 && inst.sa == MMI3_PDIVUW)))
++                return 37u;
++            if (inst.opcode == OPCODE_COP1 && inst.rs == COP1_S)
++                return inst.function == COP1_S_RSQRT ? 14u : inst.function == COP1_S_DIV || inst.function == COP1_S_SQRT ? 8u : 1u;
++            return 1u;
++        }
++
+         thread_local bool t_forceClassic = false; // locals rewrite failed: emit this function classic
+ 
+         Instruction makeSyntheticDelaySlot(uint32_t address)
+@@ -527,6 +545,14 @@ namespace ps2recomp
+             qSettled = std::min(qSettled + qElapsed, kLongestDivide);
+             qElapsed = 0;
+         };
++        // Guest time of the instructions run, added once per straight-line run. The clock is read at safe points (calls,
++        // loop turns) and by COP0 and system calls.
++        uint32_t cycles = 0u;
++        auto chargeCycles = [&]() {
++            if (cycles)
++                out(ChunkKind::Instruction, "    runtime->eeCycles += " + std::to_string(cycles) + "u;\n");
++            cycles = 0u;
++        };
+         auto seesQ = [](const std::string &code) {
+             for (const char *use : {"vu0_q", "Vu0Q", "runtime->", "(ctx", "ctx,"})
+                 if (code.find(use) != std::string::npos)
+@@ -546,6 +572,7 @@ namespace ps2recomp
+             if (internalTargets.contains(inst.address))
+             {
+                 advanceQ();
++                chargeCycles();
+                 qSettled = 0;
+                 constantRegisters.clear();
+                 out(ChunkKind::Label, "label_" + hex(inst.address) + labelEnd);
+@@ -575,6 +602,12 @@ namespace ps2recomp
+                 if (cg.m_waitLoops.work.contains(inst.address))
+                     out(ChunkKind::Other, "    ps2NoteEeWork(runtime);\n");
+                 ++qElapsed;
++                cycles += instructionCycles(inst);
++                if (inst.hasDelaySlot && i + 1 < instructions.size())
++                    cycles += instructionCycles(instructions[i + 1]);
++                if (inst.hasDelaySlot || i + 1 == instructions.size() || inst.opcode == OPCODE_COP0 ||
++                    (inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_SYSCALL))
++                    chargeCycles();
+                 const bool vu0SeesQ = inst.opcode == OPCODE_COP2 && !inst.hasDelaySlot && seesQ(cg.translateInstruction(inst));
+                 // A delay slot that always runs and cannot see Q counts with the instructions before the branch.
+                 const bool always = inst.opcode == OPCODE_J || inst.opcode == OPCODE_JAL || inst.opcode == OPCODE_SPECIAL ||
+diff --git a/ps2xRuntime/include/ps2_runtime.h b/ps2xRuntime/include/ps2_runtime.h
+index b1237f1..65ce357 100644
+--- a/ps2xRuntime/include/ps2_runtime.h
++++ b/ps2xRuntime/include/ps2_runtime.h
+@@ -309,6 +309,10 @@ class PS2Runtime
+ {
+     friend struct Ps2StateAccess;  // savestate capture (ps2_savestate.cpp)
+ public:
++    // Cycles of the guest instructions run since the last safe point. Compiled code adds each block's, so it comes first:
++    // the address needs no displacement.
++    uint32_t eeCycles = 0u;
++
+     struct IoPaths
+     {
+         std::filesystem::path elfPath;
+@@ -441,11 +445,11 @@ public:
+     void requestStop();
+     bool isStopRequested() const;
+ 
+-    static constexpr uint32_t kLoopTurnCycles = 32u; // guest time of one turn of a loop
+     EeScheduler &eeScheduler();
+     const EeScheduler &eeScheduler() const;
+     void postEeEvent(EeEvent event);
+-    bool eeCheckpointDue(uint32_t cycles = kLoopTurnCycles) noexcept;
++    // A safe point at the end of a loop turn: charges eeCycles and what the caller adds.
++    bool eeCheckpointDue(uint32_t cycles = 0u) noexcept;
+     uint32_t readCop0Count() const noexcept;
+     void writeCop0Count(uint32_t value) noexcept;
+     [[noreturn]] void eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc);
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index aeeb556..fb1b279 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -269,7 +269,6 @@ public:
+     static constexpr int kLastThreadId = 255;
+     static constexpr int kPriorityCount = 128;
+     static constexpr uint64_t kEeClockHz = 294912000ull;
+-    static constexpr uint32_t kGeneratedCheckpointCycles = 32u;
+     static constexpr uint32_t kGuestDispatchCycles = 8u;
+     static constexpr uint64_t kDefaultTimeSliceCycles = 65536ull;
+     // Guest checkpoints arrive every few dozen cycles; running the IOP that often spent more time
+@@ -315,7 +314,9 @@ public:
+     void run();
+     void requestStop();
+     void postEvent(EeEvent event);
+-    [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
++    [[nodiscard]] bool checkpointDue(uint32_t cycles = 0u) noexcept;
++    // The safe point of a call or jump to another function.
++    [[nodiscard]] bool dispatchDue() noexcept;
+     // Advances EE time and runs the IOP up to it immediately.
+     void accountCycles(uint32_t cycles) noexcept;
+     // A guest load from a device register, with what it returned. EE thread only.
+@@ -501,9 +502,10 @@ private:
+     bool m_insideInterrupt = false;
+     uint32_t m_pendingEeTimerInterrupts = 0;
+     uint64_t m_eeCycle = 0;
+-    struct { uint64_t value = 0, cycle = 0; uint32_t address = 0, turns = 0; } m_poll; // see noteRegisterRead
++    struct { uint64_t value = 0, cycle = 0, step = 0, calls = 0; uint32_t address = 0, turns = 0; } m_poll; // see noteRegisterRead
+     struct { uint64_t work = 0; uint32_t head = 0, turns = 0; } m_wait;                // see waitTurnDue
+     uint64_t m_work = 0;
++    uint64_t m_calls = 0; // guest and kernel calls
+     uint64_t m_iopPendingEeCycles = 0;
+     uint32_t m_cop0CountOffset = 0;
+     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 04df114..fcac00e 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -18,6 +18,7 @@
+ #include "runtime/ps2_savestate.h"
+ #include <limits>
+ #include <stdexcept>
++#include <utility>
+ 
+ namespace ps2_stubs { void resetSifState(); }
+ 
+@@ -839,9 +840,13 @@ void ps2NoteEeWork(PS2Runtime *runtime) noexcept
+ // Any loop that reads one device register until it changes.
+ void EeScheduler::noteRegisterRead(uint32_t address, uint64_t value) noexcept
+ {
+-    // One loop turn and nothing else since the last read: no guest call, no kernel call, no other loop.
+-    const bool turn = address == m_poll.address && value == m_poll.value &&
+-                      m_eeCycle == m_poll.cycle + PS2Runtime::kLoopTurnCycles;
++    // One short turn, as long as the one before, and nothing else since the last read: no guest call, no kernel call.
++    constexpr uint64_t kLongestTurn = 64u;
++    const uint64_t step = m_eeCycle - m_poll.cycle;
++    const bool turn = address == m_poll.address && value == m_poll.value && step == m_poll.step &&
++                      step - 1u < kLongestTurn && m_calls == m_poll.calls;
++    m_poll.step = step;
++    m_poll.calls = m_calls;
+     m_poll.address = address;
+     m_poll.value = value;
+     m_poll.turns = turn ? m_poll.turns + 1u : 0u;
+@@ -852,7 +857,7 @@ void EeScheduler::noteRegisterRead(uint32_t address, uint64_t value) noexcept
+ 
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ {
+-    advanceGuestCycles(cycles);
++    advanceGuestCycles(cycles + std::exchange(m_runtime.eeCycles, 0u));
+     if (m_iopPendingEeCycles >= kIopBatchEeCycles)
+     {
+         flushIopCycles();
+@@ -896,24 +901,33 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
+ {
+     // A turn of an ordinary loop: whatever waits around it does more than wait.
+-    if (cycles == kLoopTurnCycles) m_eeScheduler->noteWork();
++    m_eeScheduler->noteWork();
+     const bool due = m_eeScheduler->checkpointDue(cycles);
+     if (due) m_eeScheduler->noteControlTransfer();
+     return due;
+ }
+ 
++bool EeScheduler::dispatchDue() noexcept
++{
++    ++m_calls;
++    const bool due = checkpointDue(kGuestDispatchCycles);
++    if (due) noteControlTransfer();
++    return due;
++}
++
+ uint32_t EeScheduler::readCop0Count() const noexcept
+ {
+-    return m_cop0CountOffset + static_cast<uint32_t>(m_eeCycle);
++    return m_cop0CountOffset + static_cast<uint32_t>(m_eeCycle) + m_runtime.eeCycles;
+ }
+ 
+ void EeScheduler::writeCop0Count(uint32_t value) noexcept
+ {
+-    m_cop0CountOffset = value - static_cast<uint32_t>(m_eeCycle);
++    m_cop0CountOffset = value - static_cast<uint32_t>(m_eeCycle) - m_runtime.eeCycles;
+ }
+ 
+ void EeScheduler::accountCycles(uint32_t cycles) noexcept
+ {
++    ++m_calls;
+     advanceGuestCycles(cycles);
+     flushIopCycles();
+ }
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 2f72248..a463ca2 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -1664,7 +1664,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+     // Every inter-function transfer is also a deterministic EE safe point.
+     // Backward edges inside generated functions use eeCheckpointDue(), while
+     // this charge bounds straight-line call chains that have no local loop.
+-    if (m_eeScheduler && eeCheckpointDue(EeScheduler::kGuestDispatchCycles))
++    if (m_eeScheduler && m_eeScheduler->dispatchDue())
+     {
+         return false;
+     }
+@@ -1693,7 +1693,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram, R5900Context *ctx, uint32_t targetPc, uint32_t fallthroughPc)
+ {
+     ctx->pc = targetPc;
+-    if (eeCheckpointDue(EeScheduler::kGuestDispatchCycles))
++    if (m_eeScheduler->dispatchDue())
+         return false;
+     return callGuest(rdram, ctx, targetPc, fallthroughPc - 8u, fallthroughPc, GuestBranchKind::DirectCall, "call");
+ }
