@@ -444,6 +444,27 @@ static void savestateRoundTrip(const std::filesystem::path& cache) {
     for (unsigned y = 8; y < 16; ++y)
         for (unsigned x = 0; x < 8; ++x)
             require(backend->ReadVram(0, 0, 1, x, y) == paletteColor, "savestate lost registers or the CLUT");
+    // A readback across two pages, just drawn and not submitted yet, agrees with the whole VRAM.
+    setup(palette);
+    sprite(0, 28);
+    commands.writeGsRegister(GS_REG_BITBLTBUF, 1ull << 16);
+    commands.writeGsRegister(GS_REG_TRXPOS, 26ull << 16);
+    commands.writeGsRegister(GS_REG_TRXREG, 16 | (12ull << 32));
+    commands.writeGsRegister(GS_REG_TRXDIR, 1);
+    GSTransferCommand crossing{};
+    crossing.bitbltbuf.sbw = 1;
+    crossing.trxpos.ssay = 26;
+    crossing.trxreg.rrw = 16;
+    crossing.trxreg.rrh = 12;
+    crossing.direction = 1;
+    backend->BeginTransfer(crossing);
+    std::vector<uint32_t> across(16 * 12);
+    require(backend->ConsumeLocalToHostBytes(reinterpret_cast<uint8_t*>(across.data()), 16 * 12 * 4) == 16 * 12 * 4,
+            "readback across pages is short");
+    for (unsigned y = 0; y < 12; ++y)
+        for (unsigned x = 0; x < 16; ++x)
+            require(across[y * 16 + x] == backend->ReadVram(0, 0, 1, x, 26 + y), "readback across pages is stale");
+    require(across[2 * 16] == paletteColor && across[9 * 16 + 7] == paletteColor, "readback missed the unsubmitted draw");
     std::cout << "PASS paraLLEl-GS savestate: VRAM, registers, CLUT, FIFO and unfinished upload" << std::endl;
 }
 
@@ -1020,6 +1041,49 @@ static void signedQTexture(Vulkan::Device& device) {
     device.wait_idle();
 }
 
+// A readback fetches only the pages of its rectangle: with every other page overwritten it must read the same.
+static void readbackPages() {
+    constexpr uint32_t vramSize = 4 * 1024 * 1024;
+    uint32_t seed = 0x2468ace1;
+    auto random = [&](uint32_t limit) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % limit; };
+    std::vector<uint8_t> vram(vramSize), partial(vramSize);
+    for (auto& byte : vram) byte = uint8_t(random(256));
+    GSCpuBackend full, sampled;
+    full.Initialize(vram.data(), vramSize);
+    sampled.Initialize(partial.data(), vramSize);
+    auto read = [](GSCpuBackend& backend, const GSTransferCommand& command) {
+        backend.BeginTransfer(command);
+        std::vector<uint8_t> out(backend.GetTransferSnapshot().localToHostPendingBytes);
+        if (!out.empty()) backend.ConsumeLocalToHostBytes(out.data(), uint32_t(out.size()));
+        return out;
+    };
+    for (const uint8_t psm : {0x00, 0x01, 0x02, 0x0a, 0x13, 0x14, 0x1b, 0x24, 0x2c, 0x30, 0x31, 0x32, 0x3a})
+        for (int i = 0; i < 24; ++i) {
+            GSTransferCommand command{};
+            command.bitbltbuf.sbp = static_cast<uint16_t>(i % 2 ? random(0x4000) : random(512) * 32);
+            command.bitbltbuf.sbw = static_cast<uint8_t>(random(12));
+            command.bitbltbuf.spsm = psm;
+            command.trxpos.ssax = static_cast<uint16_t>(random(700));
+            command.trxpos.ssay = static_cast<uint16_t>(random(500));
+            command.trxreg.rrw = static_cast<uint16_t>(8 + random(20) * 8);
+            command.trxreg.rrh = static_cast<uint16_t>(1 + random(90));
+            command.direction = 1;
+            const auto pages = ps2n_gs_page_span(command.bitbltbuf.sbp, command.bitbltbuf.sbw, psm, command.trxpos.ssax,
+                command.trxpos.ssay, command.trxreg.rrw, command.trxreg.rrh);
+            for (size_t byte = 0; byte < vramSize; ++byte) partial[byte] = uint8_t(~vram[byte]);
+            for (uint32_t n = 0; n < pages.count; ++n) {
+                const size_t page = size_t((pages.first + n) % ps2n_gs_pages) * ps2n_gs_page_bytes;
+                std::memcpy(partial.data() + page, vram.data() + page, ps2n_gs_page_bytes);
+            }
+            const auto expected = read(full, command);
+            require(!expected.empty() && read(sampled, command) == expected, "readback needs pages outside its span");
+        }
+    const auto sample = ps2n_gs_page_span(0, 10, 0, 0, 0, 32, 32), whole = ps2n_gs_page_span(0, 10, 0, 2040, 0, 32, 32);
+    require(sample.first == 0 && sample.count == 1 && whole.count == ps2n_gs_pages && !ps2n_gs_page_span(0, 1, 0, 0, 0, 0, 8).count,
+            "readback page span is not tight, or misses a wrapped rectangle");
+    std::cout << "PASS readback page spans in 13 formats" << std::endl;
+}
+
 int main() try {
     enhancedSettings();
     Util::register_thread_index(0);
@@ -1034,6 +1098,7 @@ int main() try {
                 ps2n_gif_payload_bytes(3ull | (1ull << 58) | (3ull << 60)) == 80,
                 "GIF packet framing differs from the frontend parser");
     }
+    readbackPages();
     require(Vulkan::Context::init_loader(nullptr), "Vulkan loader unavailable");
     Vulkan::Context context;
     context.set_num_thread_indices(1);

@@ -289,6 +289,31 @@ int main() try {
         for (uint32_t i = 0; i < 70000; ++i) async.WriteVram(0, 0x3C00, 4, i % 256, (i / 256) % 256, i);
         check(async.ReadVram(0, 0x3C00, 4, 69999 % 256, (69999 / 256) % 256) == 69999u, "Bounded queue dropped writes");
     }
+    // Threads that wait for different points of the queue each wake up once theirs is reached, while another posts.
+    {
+        auto backend = std::make_unique<HeldPresentation>();
+        auto* held = backend.get();
+        GSAsyncBackend async(std::move(backend));
+        std::vector<std::future<bool>> waiting;
+        for (int thread = 0; thread < 4; ++thread)
+            waiting.push_back(std::async(std::launch::async, [&] {
+                for (int i = 0; i < 5000; ++i) {
+                    const int before = held->writes;
+                    async.WriteVram(0, 0, 1, 0, 0, 1);
+                    (void)async.ReadVram(0, 0, 1, 0, 0);
+                    if (held->writes <= before) return false;
+                }
+                return true;
+            }));
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        for (auto& done : waiting)
+            if (done.wait_until(limit) != std::future_status::ready) {
+                std::cerr << "FAIL a thread waiting for the GS queue was never woken\n";
+                std::_Exit(1); // the threads cannot be joined
+            }
+        for (auto& done : waiting) check(done.get(), "A GS queue wait ended before its commands ran");
+        check(held->writes == 20000, "Concurrent GS writes were lost");
+    }
     std::cout << "PASS GS thread: VRAM, readbacks, transfers and bounded queue match the synchronous backend\n";
     return 0;
 } catch (const std::exception& error) {

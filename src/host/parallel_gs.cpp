@@ -193,10 +193,21 @@ class ParallelBackend final : public GSRasterBackend, public GSCommandBackend {
         }
     }
 
-    void readMemory() const {
+    void readMemory(size_t offset = 0, size_t size = vramSize) const {
         auto start = profile_ ? Clock::now() : Clock::time_point{};
-        std::memcpy(vram_, const_cast<ParallelGS::GSInterface&>(gpu_).map_vram_read(0, vramSize), vramSize);
+        std::memcpy(vram_ + offset, const_cast<ParallelGS::GSInterface&>(gpu_).map_vram_read(offset, size), size);
         if (profile_) { reads_ += Clock::now() - start; ++readCount_; }
+    }
+    // A local->host transfer needs the pages under its source rectangle. Asking for all of VRAM would wait for
+    // every draw of the frame and copy 4 MiB, for a game that samples a few pixels of the screen each frame.
+    void readTransferSource(const GSTransferCommand& command) const {
+        const auto& source = command.bitbltbuf;
+        const auto pages = ps2n_gs_page_span(source.sbp, source.sbw, source.spsm, command.trxpos.ssax,
+                                             command.trxpos.ssay, command.trxreg.rrw, command.trxreg.rrh);
+        if (!pages.count) return;
+        const uint32_t beforeWrap = std::min(pages.count, ps2n_gs_pages - pages.first);
+        readMemory(size_t(pages.first) * ps2n_gs_page_bytes, size_t(beforeWrap) * ps2n_gs_page_bytes);
+        if (beforeWrap < pages.count) readMemory(0, size_t(pages.count - beforeWrap) * ps2n_gs_page_bytes);
     }
     void writeMemory() {
         auto start = profile_ ? Clock::now() : Clock::time_point{};
@@ -496,7 +507,7 @@ public:
         uploadData_.clear();
         localTransfer_ = command.direction == 2;
         // The CPU helper only packs FIFO data and tracks transfer progress; never rasterizes.
-        if (command.direction == 1) readMemory();
+        if (command.direction == 1) readTransferSource(command);
         if (command.direction == 1) stopCapture("GS readback is not implemented by the upstream replayer");
         auto bookkeeping = command;
         if (bookkeeping.direction == 2) bookkeeping.direction = 3;
@@ -755,6 +766,25 @@ uint32_t ps2n_whole_gif_tags(const uint8_t* data, uint32_t size) {
         offset += 16 + payload;
     }
     return offset;
+}
+
+GsPageSpan ps2n_gs_page_span(uint32_t base, uint32_t bufferWidth, uint32_t psm, uint32_t x, uint32_t y,
+                             uint32_t width, uint32_t height) {
+    if (!width || !height) return {};
+    uint32_t pageWidth = 64, pageHeight = 32;
+    switch (psm) {
+    case 0x02: case 0x0a: case 0x32: case 0x3a: pageHeight = 64; break; // 16-bit colour and depth
+    case 0x13: pageWidth = 128; pageHeight = 64; break;                 // PSMT8
+    case 0x14: pageWidth = pageHeight = 128; break;                     // PSMT4
+    default: break;                                                     // 32 and 24 bits, and indices in their top byte
+    }
+    // Coordinates wrap at 2048 inside the buffer: such a rectangle is not one run of pages.
+    if (x + width > 2048 || y + height > 2048) return {0, ps2n_gs_pages};
+    const uint32_t stride = std::max(bufferWidth, 1u) * 64 / pageWidth;
+    const uint32_t first = base / 32 + y / pageHeight * stride + x / pageWidth;
+    const uint32_t last = base / 32 + (y + height - 1) / pageHeight * stride + (x + width - 1) / pageWidth +
+                          (base % 32 ? 1 : 0); // an unaligned base spills into the next page
+    return {first % ps2n_gs_pages, std::min(last - first + 1, ps2n_gs_pages)};
 }
 
 void ps2n_trace_vram(const std::vector<uint8_t>& vram, uint64_t tick) {

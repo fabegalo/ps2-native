@@ -1,0 +1,175 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+index da5f2ba..4ff0b43 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.cpp
+@@ -62,61 +62,85 @@ GSAsyncBackend::~GSAsyncBackend()
+ 
+ void GSAsyncBackend::worker()
+ {
+-    std::unique_lock<std::mutex> lock(m_mutex);
++    // Commands are taken in batches: the mutex is needed to fetch one, not to run or to complete its commands.
++    std::deque<Command> batch;
++    bool failed = false; // only this thread sets m_error
+     for (;;)
+     {
+-        if (m_queue.empty() && !m_stop)
+         {
+-            // The EE posts GS packets in quick bursts; poll briefly before sleeping so each packet does not
+-            // pay a kernel wake on both threads (PCSX2's MTGS spins for the same reason).
+-            lock.unlock();
+-            const auto spinEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+-            while (m_queuedCount.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < spinEnd)
+-                for (int i = 0; i < 64; ++i)
+-                    spinPause();
+-            lock.lock();
+-            m_workerSleeping = true;
+-            m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });
+-            m_workerSleeping = false;
++            std::unique_lock<std::mutex> lock(m_mutex);
++            if (m_queue.empty() && !m_stop)
++            {
++                // The EE posts GS packets in quick bursts; poll briefly before sleeping so each packet does not
++                // pay a kernel wake on both threads (PCSX2's MTGS spins for the same reason).
++                lock.unlock();
++                const auto spinEnd = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
++                while (m_queuedCount.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < spinEnd)
++                    for (int i = 0; i < 64; ++i)
++                        spinPause();
++                lock.lock();
++                m_workerSleeping = true;
++                m_pending.wait(lock, [this] { return m_stop || !m_queue.empty(); });
++                m_workerSleeping = false;
++            }
++            if (m_queue.empty())
++                return;
++            batch.swap(m_queue);
++            m_queuedCount.store(0u, std::memory_order_relaxed);
+         }
+-        if (m_queue.empty())
+-            return;
+-        Command command = std::move(m_queue.front());
+-        m_queue.pop_front();
+-        m_queuedCount.fetch_sub(1u, std::memory_order_relaxed);
+-        const bool failed = static_cast<bool>(m_error);
+-        lock.unlock();
+-        std::exception_ptr error;
+-        if (!failed)
++        for (; !batch.empty(); batch.pop_front())
+         {
+-            try
++            Command &command = batch.front();
++            if (!failed)
+             {
+-                GSCommandFpScope scope(command.environment);
+-                command.run();
++                try
++                {
++                    GSCommandFpScope scope(command.environment);
++                    command.run();
++                }
++                catch (...)
++                {
++                    failed = true;
++                    std::lock_guard<std::mutex> lock(m_mutex);
++                    m_error = std::current_exception();
++                    m_completedChanged.notify_all();
++                    m_markChanged.notify_all();
++                }
+             }
+-            catch (...)
++            command.run = nullptr;
++            m_pendingBytes.fetch_sub(command.bytes);
++            const uint64_t completed = m_completed.fetch_add(1u) + 1u;
++            // A waiter publishes the count it needs, then tests m_completed again under the mutex. Waking it for
++            // every command would only make it compete with this thread for that mutex.
++            if (completed >= m_wakeAt.load())
+             {
+-                error = std::current_exception();
++                std::lock_guard<std::mutex> lock(m_mutex);
++                m_wakeAt.store(kNobodyWaits);
++                m_completedChanged.notify_all();
+             }
+         }
+-        command.run = nullptr;
+-        lock.lock();
+-        if (error && !m_error)
+-            m_error = error;
+-        m_queuedBytes -= command.bytes;
+-        ++m_completed;
+-        m_completedChanged.notify_all();
+-        if (m_error)
+-            m_markChanged.notify_all();
++    }
++}
++
++// Sleeps until the GS thread has completed `target` commands; `lock` holds m_mutex.
++void GSAsyncBackend::waitCompleted(std::unique_lock<std::mutex> &lock, uint64_t target) const
++{
++    for (;;)
++    {
++        if (target < m_wakeAt.load())
++            m_wakeAt.store(target);
++        if (m_completed.load() >= target)
++            return;
++        m_completedChanged.wait(lock);
+     }
+ }
+ 
+ void GSAsyncBackend::post(std::function<void()> run, size_t bytes)
+ {
+     std::unique_lock<std::mutex> lock(m_mutex);
+-    m_completedChanged.wait(lock, [this] {
+-        return m_error || (m_queue.size() < kMaxQueuedCommands && m_queuedBytes < kMaxQueuedBytes);
+-    });
++    // One command more leaves the queue each time until there is room.
++    while (!m_error && (m_posted - m_completed.load() >= kMaxQueuedCommands || m_pendingBytes.load() >= kMaxQueuedBytes))
++        waitCompleted(lock, m_completed.load() + 1u);
+     if (m_error)
+         std::rethrow_exception(m_error);
+     // Flush and image-transfer callbacks can also decode pending GS work under the caller's FP control.
+@@ -125,7 +149,7 @@ void GSAsyncBackend::post(std::function<void()> run, size_t bytes)
+         throw std::runtime_error("Cannot capture GS caller floating-point environment");
+     m_queue.push_back(std::move(command));
+     m_queuedCount.fetch_add(1u, std::memory_order_release);
+-    m_queuedBytes += bytes;
++    m_pendingBytes.fetch_add(bytes);
+     ++m_posted;
+     const bool wake = m_workerSleeping;
+     lock.unlock();
+@@ -136,8 +160,7 @@ void GSAsyncBackend::post(std::function<void()> run, size_t bytes)
+ void GSAsyncBackend::drain() const
+ {
+     std::unique_lock<std::mutex> lock(m_mutex);
+-    const uint64_t target = m_posted;
+-    m_completedChanged.wait(lock, [this, target] { return m_completed >= target; });
++    waitCompleted(lock, m_posted);
+     if (m_error)
+         std::rethrow_exception(m_error);
+ }
+diff --git a/ps2xRuntime/src/lib/gs/gs_async_backend.h b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+index 7a130c1..927ffb6 100644
+--- a/ps2xRuntime/src/lib/gs/gs_async_backend.h
++++ b/ps2xRuntime/src/lib/gs/gs_async_backend.h
+@@ -63,7 +63,9 @@ protected:
+     std::unique_ptr<GSRasterBackend> m_inner;
+ 
+ private:
++    static constexpr uint64_t kNobodyWaits = UINT64_MAX;
+     void worker();
++    void waitCompleted(std::unique_lock<std::mutex> &lock, uint64_t target) const;
+     mutable std::mutex m_mutex;
+     mutable std::condition_variable m_pending;
+     mutable std::condition_variable m_completedChanged;
+@@ -76,8 +78,10 @@ private:
+     std::atomic<uint64_t> m_queuedCount{0};
+     bool m_workerSleeping = false;
+     uint64_t m_posted = 0;
+-    uint64_t m_completed = 0;
+-    size_t m_queuedBytes = 0;
++    // Written by the GS thread without the mutex; m_wakeAt is the lowest count somebody sleeps for.
++    std::atomic<uint64_t> m_completed{0};
++    mutable std::atomic<uint64_t> m_wakeAt{kNobodyWaits};
++    std::atomic<size_t> m_pendingBytes{0};
+     mutable std::exception_ptr m_error;
+     bool m_hasLocalMemory = false;
+     bool m_stop = false;

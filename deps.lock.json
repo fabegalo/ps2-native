@@ -4363,6 +4363,19 @@
           "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "19c9b48fc257e6b6518d70d1d1aeaed7231ed51e4bb1bbfc8ba9d2a1de175c98"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0302-batch-gs-queue-completion.patch",
+        "sha256": "8d3ec934c83e4b6a7cb355cc69300eb61fee3fb05f1d6873a9fb4623c1133a93",
+        "base_files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "f5e82c0f975a3b0208e46f86da99aff644ab5ed7057aa5395fca97943f45c21c",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "9e169e81b0183f95337bce80798769a862cc0b1e642644490a22a69281a47c37"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/gs/gs_async_backend.cpp": "12b0f2c8fed5c408eec86b4d324e84e54763d53ac133f0aff1993982658938ab",
+          "ps2xRuntime/src/lib/gs/gs_async_backend.h": "ce50e2ecd23e406c611f5a314199f16c5b3952071c3a47a355077150870037ba"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
