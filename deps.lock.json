@@ -4330,6 +4330,17 @@
           "ps2xIOP/src/emulator/iop_emulator.cpp": "80f188e79c6f72a11b3a3053622b1d7b1cb095828d3c4b3167e86766d94bd9d6"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0299-simplify-avx2-vu-alignment-mask.patch",
+        "sha256": "05786110c1b6f0a203cbcef1aa7bfbe9b96f8b2b6446bcc8b75d3178007d2949",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "af7d810b6ce3ef24d0834a9e53928cc3a8dd1763898b6017b07e6a057c580269"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "01c9ea6e51e89b83c3b465f7f4d97350fa3ca9ade9506d2467f5b18aa048b2c8"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
