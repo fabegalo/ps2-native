@@ -4376,6 +4376,17 @@
           "ps2xRuntime/src/lib/gs/gs_async_backend.h": "ce50e2ecd23e406c611f5a314199f16c5b3952071c3a47a355077150870037ba"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0303-let-timer-waits-make-up-lateness.patch",
+        "sha256": "1fc4a50d4bf10c0689e5c385df22529c11accdcc7127d152194d4d49e12132db",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "85994b1c6570a29f6a5eca292987c223f5471125fcd7c9bd3f863a279d677a7d"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "e5af51328f4695514bd07a9f2ce0db4046bed6207f020435286d0a061db4be9b"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

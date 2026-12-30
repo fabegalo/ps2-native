@@ -1885,6 +1885,56 @@ static void register_poll_test() {
     require(registerPoll.guestMs > 66.0 && registerPoll.guestMs < 67.5, "A register poll moved the vblank");
 }
 
+// A game that lost host time sleeps from one timer interrupt (or alarm) to the next. Those waits belong to guest time that
+// is already past, so they must not take host time again, and the timer must still fire at its own cycle.
+static struct { bool alarm = false; int semaphore = 0; unsigned waits = 0u; uint32_t count = 0u; double hostMs = 0.0, guestMs = 0.0;
+                std::chrono::steady_clock::time_point start; } lateWait;
+static void late_wait_wake(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    if (!lateWait.alarm) runtime->Store32(ram, context, 0x10000010u, 0x5C2u); // acknowledge the compare interrupt
+    runtime->eeScheduler().signalSemaphore(lateWait.semaphore, true);
+    context->pc = 0;
+}
+static void late_wait_thread(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
+    auto& scheduler = runtime->eeScheduler();
+    if (!lateWait.waits) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        lateWait.semaphore = scheduler.createSemaphore(0, 100, 0u, 0u);
+        lateWait.count = scheduler.readCop0Count();
+        lateWait.start = std::chrono::steady_clock::now();
+        if (!lateWait.alarm) { // bus clock / 256, count to 1152 (2 ms), restart, interrupt
+            runtime->Store32(ram, context, 0x10000020u, 1152u);
+            runtime->Store32(ram, context, 0x10000000u, 0u);
+            runtime->Store32(ram, context, 0x10000010u, 0x1C2u);
+        }
+    }
+    if (lateWait.waits++ == 12u) {
+        lateWait.hostMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lateWait.start).count();
+        lateWait.guestMs = (scheduler.readCop0Count() - lateWait.count) * 1000.0 / EeScheduler::kEeClockHz;
+        return sif_pause(ram, context, runtime);
+    }
+    if (lateWait.alarm) require(scheduler.setAlarm(31, 0x3000, 0, 0, 0) > 0, "Cannot set the late alarm");
+    scheduler.waitSemaphore(lateWait.semaphore);
+}
+static void late_wait_test(bool alarm) {
+    auto runtime = std::make_unique<PS2Runtime>();
+    require(runtime->memory().initialize() && runtime->syncCoreSubsystems(), "Late wait RAM initialization");
+    auto& context = runtime->cpu();
+    auto& scheduler = runtime->eeScheduler();
+    context.pc = 0x2000;
+    scheduler.reset(runtime->memory().getRDRAM(), context);
+    scheduler.setFunctionOverride(0x2000, late_wait_thread);
+    scheduler.setFunctionOverride(0x3000, late_wait_wake);
+    lateWait = {};
+    lateWait.alarm = alarm;
+    if (!alarm) require(scheduler.addIrqHandler(false, 9, 0x3000, false, 0, 0, 0) > 0 &&
+                        scheduler.setIrqCauseEnabled(false, 9, true) >= 0, "Cannot register the timer interrupt");
+    scheduler.run();
+    std::cerr << (alarm ? "alarm" : "timer") << " waits after a late start: host " << lateWait.hostMs << " ms, guest "
+              << lateWait.guestMs << " ms\n";
+    require(lateWait.hostMs < 12.0, "A late game cannot make up time while it waits for a timer");
+    require(lateWait.guestMs > 23.0 && lateWait.guestMs < 26.0, "A late timer interrupt left its cycle");
+}
+
 static unsigned vifIrqCalls = 0;
 static void vif_command_irq(uint8_t* ram, R5900Context* context, PS2Runtime* runtime) {
     require(getRegU32(context, 4) == 5 && vifIrqCalls < 2, "Wrong or repeated VIF interrupt callback");
@@ -2227,6 +2277,8 @@ int main(int argc, char** argv) {
         screen_readback_clock_test(8);
         screen_readback_clock_test(80); // longer than the backlog a late vblank may leave
         register_poll_test();
+        late_wait_test(false);
+        late_wait_test(true);
         pad_test_input_test();
         iop_host_buffer_test();
         native_pad_override_test();

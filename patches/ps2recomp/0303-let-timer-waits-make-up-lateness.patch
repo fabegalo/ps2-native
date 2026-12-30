@@ -1,0 +1,59 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 438f252..bbdff48 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -1550,6 +1550,24 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
+                              EeEventFlagWait{id, bits, mode, resultAddress}});
+ }
+ 
++// When the host reaches a guest cycle, by the line through the next vblank; never later than `cycles` from now. A wait
++// that counted from now instead would cost a late game its full length, and the lateness could not be made up.
++template <typename Events>
++static std::chrono::steady_clock::time_point hostTimeAfter(const Events &deadlines, uint64_t now, uint64_t cycles)
++{
++    auto host = std::chrono::steady_clock::now() + eeCyclesToHostDuration(cycles);
++    for (const auto &item : deadlines)
++    {
++        if (item.event.type != EeEventType::VBlankStart)
++            continue;
++        const uint64_t cycle = now + cycles;
++        host = std::min(host, cycle < item.deadlineCycle
++                                  ? item.hostDeadline - eeCyclesToHostDuration(item.deadlineCycle - cycle)
++                                  : item.hostDeadline + eeCyclesToHostDuration(cycle - item.deadlineCycle));
++    }
++    return host;
++}
++
+ int EeScheduler::setAlarm(uint16_t ticks,
+                           uint32_t handler,
+                           uint32_t argument,
+@@ -1568,8 +1586,12 @@ int EeScheduler::setAlarm(uint16_t ticks,
+     }
+     m_alarms.emplace(id, EeAlarm{id, ticks, handler, argument, gp, sp});
+     const uint64_t tickCount = ticks == 0u ? 1u : static_cast<uint64_t>(ticks);
+-    scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles,
+-                  std::chrono::steady_clock::now() + std::chrono::microseconds(tickCount * kAlarmTickMicroseconds),
++    std::chrono::steady_clock::time_point hostDeadline;
++    {
++        std::lock_guard lock(m_eventMutex);
++        hostDeadline = hostTimeAfter(m_deadlines, m_eeCycle, tickCount * kAlarmTickCycles);
++    }
++    scheduleEvent(m_eeCycle + tickCount * kAlarmTickCycles, hostDeadline,
+                   EeEvent{EeEventType::Alarm, static_cast<uint32_t>(id), 0});
+     return id;
+ }
+@@ -2664,11 +2686,11 @@ void EeScheduler::waitForEvent()
+     }
+     if (hasTimerDeadline)
+     {
+-        const auto timerHostDeadline = std::chrono::steady_clock::now() + eeCyclesToHostDuration(timerCycles);
+-        if (timerHostDeadline < hostDeadline)
++        // The first in guest time comes first, also when both are already late.
++        if (m_deadlines.empty() || m_eeCycle + timerCycles < deadlineCycle)
+         {
+             deadlineCycle = m_eeCycle + timerCycles;
+-            hostDeadline = timerHostDeadline;
++            hostDeadline = hostTimeAfter(m_deadlines, m_eeCycle, timerCycles);
+         }
+     }
+ 
