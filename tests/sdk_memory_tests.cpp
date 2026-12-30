@@ -320,7 +320,8 @@ void native_pad_override_test() {
     auto runtime = std::make_unique<PS2Runtime>();
     PS2IopHostAdapter host(*runtime);
     struct Restore { ~Restore() { ps2_stubs::clearPadOverrideState(); } } restore;
-    ps2_stubs::setPadOverrideState(0xbfff, 0x11, 0x22, 0x33, 0x44);
+    std::istringstream input("bfff 11 22 33 44");
+    ps2native::testing::applyPadInput(ps2native::testing::readPadInput(input));
     std::array<uint8_t, 36> packet;
     packet.fill(0xa5);
     require(host.readPadState(0, 0, packet.data(), packet.size()), "Native IOP pad override disconnected");
@@ -340,26 +341,36 @@ void native_pad_override_test() {
 }
 
 void pad_test_input_test() {
-    ps2native::testing::applyPadButtons(0xbfff);
+    using ps2native::testing::PadInput;
+    ps2native::testing::applyPadInput(PadInput{0xbfff});
     require(ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Test button was not applied");
-    ps2native::testing::applyPadButtons(0xffff);
+    ps2native::testing::applyPadInput(PadInput{0xffff});
     require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Neutral test input blocked the physical controller");
-    ps2native::testing::applyPadButtons(0xffff, true);
+    ps2native::testing::applyPadInput(PadInput{0xffff}, true);
     const auto idle = ps2_stubs::getPadDebugSnapshot();
     require(idle.overrideEnabled && idle.overrideButtons == 0xffff, "Connected test pad did not retain released buttons");
-    ps2native::testing::applyPadButtons(std::nullopt, true);
+    ps2native::testing::applyPadInput(std::nullopt, true);
     require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Invalid connected test input blocked the physical controller");
-    ps2native::testing::applyPadButtons(0xbfff);
-    ps2native::testing::applyPadButtons(std::nullopt);
+    ps2native::testing::applyPadInput(PadInput{0xbfff});
+    ps2native::testing::applyPadInput(std::nullopt);
     require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Invalid test input blocked the physical controller");
     for (const auto& [text, expected] : std::array<std::pair<const char*, uint16_t>, 3>{{
             {"ffff", 0xffff}, {"bfff\n", 0xbfff}, {" 0x7fff ", 0x7fff}}}) {
         std::istringstream input(text);
-        require(ps2native::testing::readPadButtons(input) == expected, "Pad test buttons differ");
+        require(ps2native::testing::readPadInput(input) == PadInput{expected}, "Pad test buttons differ");
     }
-    for (const char* text : {"", "bad-input", "10000", "-1", "-ffffffff", "ffff trailing"}) {
+    std::istringstream move("ffff 00 FF 0x80 7f\n");
+    const auto axes = ps2native::testing::readPadInput(move);
+    require(axes == PadInput{0xffff, 0, 255, 128, 127}, "Pad test axes differ");
+    ps2native::testing::applyPadInput(axes);
+    require(ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Stick-only input released the test pad");
+    ps2native::testing::applyPadInput(PadInput{});
+    require(!ps2_stubs::getPadDebugSnapshot().overrideEnabled, "Neutral sticks kept the test pad active");
+    for (const char* text : {"", "bad-input", "10000", "-1", "-ffffffff", "ffff trailing",
+                             "ffff 00 80 00", "ffff 00 80 80 100", "ffff 80 -1 80 80",
+                             "ffff 00 10 00 90 ff", "ffff 00 80 80 80x"}) {
         std::istringstream input(text);
-        require(!ps2native::testing::readPadButtons(input), "Invalid pad test input accepted");
+        require(!ps2native::testing::readPadInput(input), "Invalid pad test input accepted");
     }
 }
 

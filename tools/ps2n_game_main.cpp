@@ -710,7 +710,7 @@ int run_game(int argc, char** argv) {
                 struct RestorePad {
                     ~RestorePad() { ps2_stubs::clearPadOverrideState(); }
                 } restore;
-                std::optional<uint16_t> previous;
+                std::optional<ps2native::testing::PadInput> previous;
                 bool first = true;
                 while (!stop.stop_requested()) {
                     std::ifstream file(input);
@@ -719,16 +719,18 @@ int run_game(int argc, char** argv) {
                         if (!std::filesystem::exists(input, error) && !error) break;
                         // A writer may briefly deny reads; only removal ends the channel.
                     }
-                    const auto buttons = ps2native::testing::readPadButtons(file);
+                    const auto state = ps2native::testing::readPadInput(file);
                     file.close();
-                    if (first || buttons != previous) {
-                        ps2native::testing::applyPadButtons(buttons, keepConnected);
-                        if (buttons) {
-                            std::fprintf(stderr, "[pad-test] buttons=%04x\n", unsigned(*buttons));
+                    if (first || state != previous) {
+                        ps2native::testing::applyPadInput(state, keepConnected);
+                        if (state) {
+                            std::fprintf(stderr, "[pad-test] buttons=%04x lx=%02x ly=%02x rx=%02x ry=%02x\n",
+                                         unsigned(state->buttons), unsigned(state->lx), unsigned(state->ly),
+                                         unsigned(state->rx), unsigned(state->ry));
                         } else {
                             std::fprintf(stderr, "[pad-test] invalid input; host pad restored\n");
                         }
-                        previous = buttons;
+                        previous = state;
                         first = false;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
