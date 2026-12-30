@@ -1,0 +1,91 @@
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.cpp b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+index 9fcf6e9..faf988a 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.cpp
++++ b/ps2xIOP/src/emulator/services/iop_rpc.cpp
+@@ -23,6 +23,8 @@ namespace ps2x::iop::detail
+         // PS2SDK sifman.h/sifdma.h: transport initialization and command initialization are distinct.
+         constexpr uint32_t kSifInit = 0x10000u;
+         constexpr uint32_t kCommandInit = 0x20000u;
++        // SIFMAN (ps2sdk sifman.c) fills one chain while another is in flight.
++        constexpr uint32_t kSif0Chains = 2u;
+     }
+ 
+     IopRpcBridge::IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept
+@@ -162,6 +164,7 @@ namespace ps2x::iop::detail
+             ServerCall &call = m_calls[in.pod<int>()];
+             in.pod(call.done); in.pod(call.result); loadCpu(in, call.savedCpu);
+             if (in.pod<uint8_t>()) call.request = in.pod<RpcPacket>();
++            if (call.done) call.sif0Left = kSif0Chains;
+         }
+         in.end();
+     }
+@@ -584,7 +587,11 @@ namespace ps2x::iop::detail
+         if (callThread)
+         {
+             constexpr uint64_t kSlice = 4096u;
+-            for (uint64_t ran = 0u; !m_calls.at(callThread).done && ran < kIopClockHz; ran += kSlice)
++            const auto replied = [&] {
++                const ServerCall& call = m_calls.at(callThread);
++                return replyReady(call) || (call.done && sif0Blocked()); // this EE cannot drain its queue here
++            };
++            for (uint64_t ran = 0u; !replied() && ran < kIopClockHz; ran += kSlice)
+                 executor.runThreads(kSlice);
+             const ServerCall call = m_calls.at(callThread);
+             m_calls.erase(callThread);
+@@ -716,7 +723,7 @@ namespace ps2x::iop::detail
+         // Answer finished calls in server-thread order, each from its own result buffer.
+         std::vector<int> finished;
+         for (const auto &[thread, call] : m_calls)
+-            if (call.done && call.request) finished.push_back(thread);
++            if (call.request && replyReady(call)) finished.push_back(thread);
+         std::sort(finished.begin(), finished.end());
+         for (const int thread : finished) {
+             if (m_pendingCommands.size() >= 64u) return;
+@@ -950,6 +957,13 @@ namespace ps2x::iop::detail
+         m_sifRegisters[reg] = value;
+     }
+ 
++    bool IopRpcBridge::replyReady(const ServerCall &call) const
++    {
++        // A reply is itself a SIF0 packet, so it reaches the EE after every transfer the server queued.
++        constexpr uint32_t control = 0x1f801528u, start = 1u << 24;
++        return call.done && (!call.sif0Left || !(m_memory.read32(control) & start));
++    }
++
+     bool IopRpcBridge::completeSif0()
+     {
+         constexpr uint32_t channel = 0x1f801520u, start = 1u << 24;
+@@ -992,6 +1006,8 @@ namespace ps2x::iop::detail
+             // IOP tags end the chain with their IRQ (bit 31) or end-of-transfer (bit 30) flag (PCSX2 Sif0.cpp).
+             if (tag[0] & 0xc0000000u) {
+                 m_memory.write32(channel + 8, control & ~start);
++                for (auto &[thread, call] : m_calls)
++                    if (call.done && call.sif0Left) --call.sif0Left;
+                 return true;
+             }
+         }
+@@ -1095,6 +1111,7 @@ namespace ps2x::iop::detail
+         thread.cpu = call.savedCpu; // back to sceSifRpcLoop
+         thread.state = IopThreadState::Sleep;
+         call.done = true;
++        call.sif0Left = kSif0Chains;
+         return true;
+     }
+ 
+diff --git a/ps2xIOP/src/emulator/services/iop_rpc.h b/ps2xIOP/src/emulator/services/iop_rpc.h
+index 4911997..b1d92e6 100644
+--- a/ps2xIOP/src/emulator/services/iop_rpc.h
++++ b/ps2xIOP/src/emulator/services/iop_rpc.h
+@@ -153,10 +153,12 @@ namespace ps2x::iop::detail
+         struct ServerCall
+         {
+             bool done = false;
++            uint32_t sif0Left = 0; // SIF0 chains the reply must follow, unless the channel goes idle first
+             uint32_t result = 0;
+             IopCpuState savedCpu{};
+             std::optional<RpcPacket> request; // native SIF call to answer when done
+         };
+         std::unordered_map<int, ServerCall> m_calls; // server thread -> call in progress
++        [[nodiscard]] bool replyReady(const ServerCall &call) const;
+     };
+ }

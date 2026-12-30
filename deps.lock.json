@@ -4446,6 +4446,19 @@
           "ps2xRuntime/src/lib/ps2_runtime.cpp": "f2f7e4204057f9e12b3c0821a673530cbb41531427e52c0d2111cc990b08acc7"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0307-keep-rpc-replies-behind-sif0-transfers.patch",
+        "sha256": "a0d92023305e126824370b5ca45efeeeaf4bc41c75d44f793286bf1b6ac09045",
+        "base_files": {
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "1292c920bc135fe631cb32ebbd77f9b8b5b1f05122b05fedf5f2123e8ad4148c",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "688d69be101b2e19c4083509fd1b2559eb4e1a49956bc66c291322604328a536"
+        },
+        "files": {
+          "ps2xIOP/src/emulator/services/iop_rpc.cpp": "b612bb731684374cdc2149a91c6856924931f11f2d57fcb28ff0fc7cf97f88ad",
+          "ps2xIOP/src/emulator/services/iop_rpc.h": "bd987ae51f1f542e20e6ad787a1122bc1942614c273483e16cba59b976f9db0d"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

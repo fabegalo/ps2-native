@@ -980,6 +980,23 @@ int main() {
         threadedRequest.mode=0;
         require(iop.handleRpc(threadedRequest).handled && host.word(0x800)==untouched,
                 "Synchronous null RPC result copied the request buffer into the caller");
+        // A server that starts a SIF0 transfer and returns: its data reaches the EE before the reply.
+        const uint32_t sif0Server[] = {0x3c081f80,0x3c090001,0x35290460,0xad09152c, // tag chain
+            0x3c090100,0x35290701,0xad091528, // start
+            0x3c020001,0x34420400,0x03e00008,0};
+        const uint32_t sif0Chain[] = {0x80010470,4,0x10000001,0xa00,0x5e4d3c2b,2,3,4};
+        require(iop.writeMemory(0x10300,sif0Server,sizeof sif0Server) &&
+                iop.writeMemory(0x10460,sif0Chain,sizeof sif0Chain), "Cannot install SIF0 server fixture");
+        for (const uint32_t mode : {1u,0u}) {
+            require(host.writeGuest(0xa00,&untouched,4), "Cannot seed SIF0 destination");
+            threadedRequest.mode=mode; ++threadedRequest.callToken;
+            const auto before=host.commands.size();
+            require(iop.handleRpc(threadedRequest).handled, "SIF0 server call was not accepted");
+            for (int step=0; mode && host.commands.size()==before && step<100000; ++step) iop.runEeCycles(8);
+            require(host.commands.size()==before+mode && host.word(0xa00)==0x5e4d3c2b,
+                    "RPC reply overtook the server's SIF0 transfer");
+        }
+        host.commands.pop_back();
         threadedRequest.mode=1;
         require(host.writeGuest(0x800,&untouched,4), "Cannot seed reset destination");
         ++threadedRequest.callToken;
