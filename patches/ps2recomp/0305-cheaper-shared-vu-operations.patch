@@ -1,0 +1,49 @@
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+index 4a00945..571fdb2 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h
+@@ -12,6 +12,14 @@
+ #include "runtime/ps2_vu_isa.h"
+ #include "runtime/ps2_vu_ops.h"
+ 
++// How a block calls an operation it shares with others: vectors in host registers, and none of those kept for the
++// block, which has few it needs again. The Windows conventions keep ten, and saving them was a fifth of a call.
++#if defined(_WIN32) && defined(__clang__) && defined(__x86_64__)
++#define PS2_VU_SHARED __attribute__((sysv_abi))
++#else
++#define PS2_VU_SHARED PS2_VU_KERNEL
++#endif
++
+ namespace ps2x::vu::aot
+ {
+ // The DEST components of value, the others of old. components is a constant in generated code: one blend.
+@@ -237,13 +245,13 @@ PS2_VU_INLINE __m128 fmacStore(const FmacResult &result, VuAot::Pending &pd)
+ }
+ 
+ template <uint32_t Op, uint32_t Components, bool Late>
+-PS2_VU_NOINLINE __m128 PS2_VU_KERNEL fmacSharedRare(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
++PS2_VU_NOINLINE __m128 PS2_VU_SHARED fmacSharedRare(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
+ {
+     return fmacStore<Op, Components, Late>(fmacRare<Op>(vs, b, acc, Components), pd);
+ }
+ 
+ template <uint32_t Op, uint32_t Components, bool Late>
+-PS2_VU_NOINLINE __m128 PS2_VU_KERNEL fmacKernel(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
++PS2_VU_NOINLINE __m128 PS2_VU_SHARED fmacKernel(__m128 vs, __m128 b, __m128 acc, VuAot::Pending &pd)
+ {
+     __m128 value, product;
+     uint32_t zero, zeroProduct;
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 4b1f9f5..155f5b0 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -817,6 +817,9 @@ void VU1Interpreter::resume(uint8_t *vuCode, uint32_t codeSize,
+                             GS &gs, PS2Memory *memory,
+                             uint32_t top, uint32_t itop, uint32_t maxCycles)
+ {
++    // The next program of a chain (MSCNT) starts where the last one ended.
++    if (const VuRunCapture capture = g_vuRunCapture.load(std::memory_order_relaxed); capture && m_lastRunEnded)
++        capture(*this, m_unit, vuCode, codeSize, vuData, dataSize, m_state.pc, top, itop, maxCycles);
+     m_state.top = top;
+     m_state.itop = itop;
+     m_state.stoppedByD = false;

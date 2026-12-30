@@ -4414,6 +4414,19 @@
           "ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": "3f4a2850661e7b52fe80087a32294c9569aa9666111592e557e3ae9147763f35"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0305-cheaper-shared-vu-operations.patch",
+        "sha256": "0d5adbd2bd0a89e07bcebc178eb0fea7247e1b94042f94f0d7462791d2edaaaf",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h": "9402225bdea95f26df6571bb74eeb5a6dd7504e015cbaaf4377023da8cbb3081",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "a998aac866a88be85e58d4abd67b8d24938c50c3ccba221eb963963f7e92ddeb"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_vu_aot_kernels.h": "77ab6cbd0b32441a3843d74222675337425191e286e50925d0d00d2275b71242",
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "e8e3d26eb8f932330e9bfa1afacd8438eda829a58972d64224df686d790de503"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },
