@@ -97,6 +97,22 @@ int main(int argc,char** argv) {
             require(!reopened.formatted(),"Unformat did not persist");
             require(reopened.securityKeyset()==identity,"Formatting replaced the virtual-card identity");
             rejects([&] { reopened.stat("/"); });
+            // A format must replace stale data, ECC and reserved spare bytes even on unused pages.
+            constexpr auto last=(ps2card::Image::Pages-1)*ps2card::Image::RawPageBytes;
+            std::array<uint8_t,ps2card::Image::RawPageBytes> page{},blank{};
+            reopened.writeRaw(last,page);
+            reopened.format();
+            reopened.readRaw(last,page);
+            blank.fill(0xff);
+            for(unsigned quarter=0;quarter<4;++quarter) {
+                auto* ecc=blank.data()+ps2card::Image::PageBytes+3*quarter;
+                ecc[0]=0x77; ecc[1]=0x7f; ecc[2]=0x7f;
+            }
+            require(page==blank,"Reformatted blank page has stale data or invalid spare bytes");
+            reopened.create("/first",false);
+            reopened.write("/first",507,blank);
+            page.fill(0);
+            require(reopened.read("/first",507,page)==blank.size()&&page==blank,"First write after reformat changed data");
         }
         std::ifstream original(root / "BASAVE/data"); std::string text; original >> text;
         require(text=="original-save","Migration modified the original save file");

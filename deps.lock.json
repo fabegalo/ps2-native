@@ -4341,6 +4341,17 @@
           "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "01c9ea6e51e89b83c3b465f7f4d97350fa3ca9ade9506d2467f5b18aa048b2c8"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0300-batch-formatted-card-pages.patch",
+        "sha256": "94d96b4740ebb3cd88525e70250bd8a853e0dde27f7f4f5588e2ce953b64221c",
+        "base_files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp": "2fbd250b479760c8f02b486e04b0f1a9b7a52c177a9bd49a5f3e9ce99dbf5ba5"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp": "69af5b8f7b059dde1ca69589c74529a43a3aa84524860fc019256d68020af6ef"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

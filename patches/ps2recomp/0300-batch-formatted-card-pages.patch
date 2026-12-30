@@ -1,0 +1,40 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp
+@@ -318,7 +318,15 @@
+     update(file);
+ }
+ void Image::format(bool enabled) {
+-    std::fill(m_raw.begin(),m_raw.end(),0xff); m_dirty=true; if(!enabled) return;
++    m_dirty=true;
++    if(!enabled) { std::fill(m_raw.begin(),m_raw.end(),0xff); return; }
++    // Blank formatted pages share one spare area. Later writes through data()
++    // regenerate the ECC of each changed page, including partial writes.
++    std::array<uint8_t,RawPageBytes> blank;
++    blank.fill(0xff);
++    for(unsigned quarter=0;quarter<4;++quarter) ecc(blank.data()+PageBytes+quarter*3,blank.data()+quarter*128);
++    for(uint32_t page=0;page<Pages;++page)
++        std::copy(blank.begin(),blank.end(),m_raw.begin()+page*RawPageBytes);
+     std::array<uint8_t,512> header{}; const char magic[]="Sony PS2 Memory Card Format "; std::copy_n(magic,28,header.begin());
+     const char version[]="1.2.0.0"; std::copy_n(version,8,header.begin()+28);
+     put(header.data()+0x28,0x00020200); put(header.data()+0x2c,16); put(header.data()+0x30,8192);
+@@ -326,13 +334,14 @@
+     put(header.data()+0x40,1023); put(header.data()+0x44,1022);
+     std::fill(header.begin()+0x50,header.begin()+0x150,0xff); put(header.data()+0x50,8); header[0x150]=2; header[0x151]=0x52;
+     data(0,std::span<const uint8_t>(header));
+-    for(uint32_t i=0;i<32;++i) { word(8*1024+i*4,9+i); for(uint32_t j=0;j<256;++j) word((9+i)*1024+j*4,0x7fffffff); }
++    std::array<uint8_t,1024> fat;
++    for(uint32_t j=0;j<256;++j) put(fat.data()+j*4,0x7fffffff);
++    for(uint32_t i=0;i<32;++i) {
++        word(8*1024+i*4,9+i);
++        data((9+i)*1024,std::span<const uint8_t>(fat));
++    }
+     word(fatAddress(0),0xffffffff); Entry root; root.address=clusterAddress(0); put(root.bytes.data(),0x8427); put(root.bytes.data()+4,2); put(root.bytes.data()+16,0); root.bytes[64]='.'; stamp(root.bytes.data()+8); stamp(root.bytes.data()+24); update(root);
+     root.address+=512; root.bytes[65]='.'; put(root.bytes.data()+4,0); update(root);
+-    for(uint32_t page=0;page<Pages;++page) {
+-        auto* bytes=m_raw.data()+page*RawPageBytes;
+-        for(unsigned quarter=0;quarter<4;++quarter) ecc(bytes+PageBytes+quarter*3,bytes+quarter*128);
+-    }
+ }
+ void Image::import(const std::filesystem::path& directory,const std::string& path) {
+     for(const auto& item:std::filesystem::directory_iterator(directory)) {
