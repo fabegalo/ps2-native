@@ -27,6 +27,7 @@ void ps2SetHostFieldObserver(std::function<void()>);
 #include "Kernel/Stubs/Pad.h"
 #include "ps2native/bios.hpp"
 #include "ps2native/io.hpp"
+#include "ps2native/process.hpp"
 #include "ps2native/sha256.hpp"
 #include "ps2native/snr.hpp"
 #include "ps2native/xff.hpp"
@@ -602,6 +603,7 @@ int run_game(int argc, char** argv) {
         audio.setFailureHandler(&runtime, [](void* owner) noexcept {
             static_cast<PS2Runtime*>(owner)->requestStop();
         });
+        ps2native::keep_timer_resolution();
         if (!runtime.initialize(("ps2-native | " + elf.filename().string()).c_str())) {
             std::cerr << "PS2Recomp runtime initialization failed\n";
             return 1;

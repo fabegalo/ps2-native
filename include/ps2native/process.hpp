@@ -13,4 +13,7 @@ using ProcessObserver = std::function<bool(std::string_view)>;
 int run_process(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                 const std::filesystem::path& working_directory, const std::filesystem::path& log,
                 const ProcessObserver& observer = {});
+// Keeps short waits precise while the window is covered: Windows 11 otherwise ignores the 1 ms timer period
+// of a process it considers invisible, and 60 Hz pacing falls to about 36.
+void keep_timer_resolution() noexcept;
 } // namespace ps2native

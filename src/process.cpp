@@ -144,4 +144,14 @@ int run_process(const std::filesystem::path& executable, const std::vector<std::
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 #endif
+
+void keep_timer_resolution() noexcept {
+#ifdef _WIN32
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION; // StateMask 0: never ignore it
+    // Windows versions without this rule reject the request and need nothing.
+    (void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+#endif
+}
 } // namespace ps2native
