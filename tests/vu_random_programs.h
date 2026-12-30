@@ -169,10 +169,12 @@ inline Trial makeTrial()
 
 // A program with control flow the plain trials lack: a counted loop with a backward branch, calls to a
 // subroutine by BAL or JALR that returns by JR, and D/T bits. VI 12 (count), 13 (call address) and 15 (link)
-// are written only by the skeleton, so every program ends.
-inline Trial makeControlTrial()
+// are written only by the skeleton, so every program ends. With waits, the pairs a register jump lands on read what
+// the pair of the JALR wrote, over several turns of the loop: the core stalls there, with younger writes in flight.
+inline Trial makeControlTrial(bool waits = false)
 {
     constexpr uint32_t kCount = 12, kAddress = 13, kLink = 15;
+    constexpr uint32_t kAdd = 0x01E00028u; // ADD.xyzw fd, fs, ft
     struct Pair
     {
         uint32_t lower, upper;
@@ -199,13 +201,13 @@ inline Trial makeControlTrial()
     };
     std::vector<Pair> pairs;
     std::vector<size_t> calls; // pairs whose lower word gets the subroutine's address
-    pairs.push_back({iaddiu(kCount, 0, 1u + pick(6)), kUpperNop});
+    pairs.push_back({iaddiu(kCount, 0, waits ? 3u + pick(4) : 1u + pick(6)), kUpperNop});
     const uint32_t loop = static_cast<uint32_t>(pairs.size());
     for (uint32_t count = 1u + pick(8); count; --count)
     {
-        if (pick(4) == 0)
+        if (pick(waits ? 2 : 4) == 0)
         {
-            if (pick(2))
+            if (!waits && pick(2))
             {
                 calls.push_back(pairs.size());
                 pairs.push_back({0x21u << 25 | (kLink << 16), randomUpper()}); // BAL
@@ -214,9 +216,13 @@ inline Trial makeControlTrial()
             {
                 calls.push_back(pairs.size());
                 pairs.push_back({0, randomUpper()}); // IADDIU vi13, vi0, subroutine
-                pairs.push_back({(0x25u << 25) | (kLink << 16) | (kAddress << 11), randomUpper()}); // JALR
+                pairs.push_back({(0x25u << 25) | (kLink << 16) | (kAddress << 11),
+                                 waits ? kAdd | (20u << 6) | (21u << 11) | (22u << 16) : randomUpper()}); // JALR
             }
-            pairs.push_back(body()); // delay slot
+            if (waits && pick(2)) // a clip write, which lands a cycle after the wait
+                pairs.push_back({kLowerNop, 0x01C001FFu | (pick(32) << 11) | (pick(32) << 16)});
+            else
+                pairs.push_back(body()); // delay slot
         }
         else
             pairs.push_back(body());
@@ -234,6 +240,12 @@ inline Trial makeControlTrial()
     pairs.push_back(last);
     pairs.push_back({kLowerNop, kUpperNop});
     const uint32_t subroutine = static_cast<uint32_t>(pairs.size());
+    if (waits)
+    {
+        pairs.push_back({kLowerNop, kAdd | (21u << 6) | (20u << 11) | (pick(32) << 16)});
+        pairs.push_back({(0x1Cu << 25) | (11u << 16), kUpperNop});                              // FCGET vi11
+        pairs.push_back({0x80000030u | (11u << 16) | (10u << 11) | (10u << 6), kUpperNop}); // IADD vi10, vi10, vi11
+    }
     for (uint32_t count = 1u + pick(5); count; --count)
         pairs.push_back(body());
     pairs.push_back({(0x24u << 25) | (kLink << 11), randomUpper()}); // JR

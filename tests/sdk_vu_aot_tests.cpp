@@ -18,11 +18,14 @@ namespace
 constexpr uint32_t kTrials = 2000;
 constexpr uint32_t kControlTrials = 1000; // loops and calls (vu_random::makeControlTrial)
 constexpr uint32_t kComposedTrials = 500; // a compiled body, then code it does not hold (makeComposedTrial)
+constexpr uint32_t kJumpTrials = 300;     // register jumps to a pair that waits for a write in flight
+constexpr uint32_t kAllTrials = kTrials + kControlTrials + kComposedTrials + kJumpTrials;
 inline vu_random::Trial makeAnyTrial(uint32_t index)
 {
     return index < kTrials ? vu_random::makeTrial()
            : index < kTrials + kControlTrials ? vu_random::makeControlTrial()
-                                               : vu_random::makeComposedTrial();
+           : index < kTrials + kControlTrials + kComposedTrials ? vu_random::makeComposedTrial()
+                                                                 : vu_random::makeControlTrial(true);
 }
 constexpr uint32_t kFiles = 8; // translation units the programs are spread over
 }
@@ -37,7 +40,7 @@ int main(int argc, char **argv)
     GS gs;
     std::map<std::string, ps2x::vu::ProgramSource> programs;
     std::map<std::string, std::vector<std::string>> seen;
-    for (uint32_t index = 0; index < kTrials + kControlTrials + kComposedTrials; ++index)
+    for (uint32_t index = 0; index < kAllTrials; ++index)
     {
         const vu_random::Trial trial = makeAnyTrial(index);
         if (trial.bodyPairs)
@@ -140,7 +143,7 @@ int main()
     GS gs;
     int failures = 0;
     uint64_t programs = 0, compiledPairs = 0, interpreted = 0, budget = 0, composedPairs = 0;
-    for (uint32_t index = 0; index < kTrials + kControlTrials + kComposedTrials && failures < 10; ++index)
+    for (uint32_t index = 0; index < kAllTrials && failures < 10; ++index)
     {
         const Trial trial = makeAnyTrial(index);
         const Snapshot reference = run(trial, gs, [](VU1Interpreter &vu) { vu.setAotEnabled(false); });

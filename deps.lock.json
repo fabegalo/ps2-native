@@ -4459,6 +4459,17 @@
           "ps2xIOP/src/emulator/services/iop_rpc.h": "bd987ae51f1f542e20e6ad787a1122bc1942614c273483e16cba59b976f9db0d"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0308-start-vu-programs-without-clearing-clear-state.patch",
+        "sha256": "afab87a4dd9871ef7fc53a7b5511433cafdbbc4cfb293197c8b7dc085e721796",
+        "base_files": {
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "e8e3d26eb8f932330e9bfa1afacd8438eda829a58972d64224df686d790de503"
+        },
+        "files": {
+          "ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp": "799a15cbb29c96b22d2862e60b887800c5b7efe45054f9962cae9ad23882f2d9"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

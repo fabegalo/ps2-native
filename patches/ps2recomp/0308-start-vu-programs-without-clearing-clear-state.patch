@@ -1,0 +1,184 @@
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 155f5b0..5183bb9 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -78,26 +78,31 @@ namespace
+ 
+ void VU1Interpreter::resetScheduler()
+ {
+-    m_flagPipeline = {};
++    // Fast mode leaves the reference scheduler's stores empty, and every VF and ACC ready cycle passed once
++    // m_fastDrain has: a game starts short VU0 programs so often that clearing them each time took longer than running.
++    if (!m_fast || m_referenceQueued || m_fastDrain > m_cycle)
++    {
++        m_flagPipeline = {};
++        m_storePipeline = {};
++        m_vfWritePipeline = {};
++        m_viWritePipeline = {};
++        m_accWritePipeline = {};
++        m_vfReady = {};
++        m_accReady = {};
++        m_vfLatestWrite = {};
++        m_viLatestWrite = {};
++        m_accLatestWrite = {};
++        m_referenceQueued = false;
++    }
+     m_fdiv = {};
+     m_efu = {};
+-    m_storePipeline = {};
+-    m_vfWritePipeline = {};
+-    m_viWritePipeline = {};
+-    m_accWritePipeline = {};
+     resetTransfer(m_xgkick);
+-    m_vfReady = {};
+     m_viReady = {};
+-    m_accReady = {};
+-    m_vfLatestWrite = {};
+-    m_viLatestWrite = {};
+-    m_accLatestWrite = {};
+     m_nextWriteSequence = 0;
+     m_efuResourceReady = 0;
+     // Fast-mode bookkeeping is relative to m_cycle, which reset() rewinds: a drain or flag write left by the last
+     // program would delay the next one that the reference scheduler starts settled.
+     m_fastDrain = 0;
+-    m_fastFlags = {};
+     m_fastFlagHead = 0;
+     m_fastFlagCount = 0;
+     m_workingClip = m_state.clip;
+@@ -115,7 +120,10 @@ void VU1Interpreter::reset()
+     m_state.vf[0][3] = 1.0f;
+     m_state.q = 1.0f;
+     m_state.r = 0x3F800000u;
+-    m_cycle = 0;
++    // The rewound cycle would put past ready cycles ahead again.
++    m_cycle = m_fastDrain = 0;
++    m_vfReady = {};
++    m_accReady = {};
+     resetScheduler();
+ }
+ 
+@@ -1129,6 +1137,8 @@ void VU1Interpreter::fastEnter()
+ 
+ void VU1Interpreter::fastCommit(uint64_t cycle)
+ {
++    if (m_fastFlagCount == 0u && !m_fdiv.valid && !m_efu[0].valid && !m_efu[1].valid)
++        return;
+     // In ready order; within a cycle flags, then Q, then P, as the reference commits them.
+     for (;;)
+     {
+@@ -1286,6 +1296,8 @@ struct VU1Interpreter::Programs
+         const Candidate *candidate; // null: nothing compiled, the core runs it
+         // Writes in flight that land unread, as runProgram found: their last cycle, and the flag writes to apply first.
+         uint8_t drain = 0, flagCount = 0;
++        // Cycles the first pair waits for what it reads, the flag writes landing by then (first in writes) and those left.
++        uint8_t wait = 0, settled = 0, left = 0;
+         uint8_t writes[kFastFlagEntries] = {};
+     };
+     struct Slot
+@@ -1594,10 +1606,14 @@ VU1Interpreter::AotStatus VU1Interpreter::Programs::enter(VU1Interpreter &vu, ui
+                 if (jump.state == c.exitState)
+                 {
+                     next = jump.candidate;
+-                    if (!next)
++                    if (!next || c.cyc + jump.wait >= budgetEnd)
++                    {
++                        next = nullptr;
+                         break;
++                    }
++                    c.cyc += jump.wait;
+                     ps2x::vu::aot::SharedStatus flags{c.pd.statusHeld, c.pd.statusCurrent, c.pd.statusSeen};
+-                    for (uint32_t index = 0; index < jump.flagCount; ++index)
++                    for (uint32_t index = 0; index < jump.settled + jump.flagCount; ++index)
+                     {
+                         const VuAot::Flag &flag = c.pd.flags[index];
+                         ps2x::vu::aot::applyFlags(c.pd.mac, flags, vu.m_state.clip, flag.mac, flag.status, flag.sticky, flag.clip,
+@@ -1605,6 +1621,8 @@ VU1Interpreter::AotStatus VU1Interpreter::Programs::enter(VU1Interpreter &vu, ui
+                     }
+                     c.pd.statusHeld = flags.held;
+                     c.pd.statusCurrent = flags.current;
++                    for (uint32_t index = 0; index < jump.left; ++index)
++                        c.pd.flags[index] = c.pd.flags[jump.settled + index];
+                     landed = c.cyc + jump.drain;
+                     vu.m_fastDrain = std::max(vu.m_fastDrain, landed);
+                     break;
+@@ -1697,21 +1715,49 @@ VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32
+     // The core issues the first pair only once what it reads has landed (fastStep): when a write in flight delays
+     // it, waiting here is what the core does first, and what is still in flight then is the state to look up. A
+     // jump through a register whose delay slot loads that register lands here with nothing else pending.
+-    bool waited = false;
++    bool waited = false, sameExit = false;
++    Programs::Jump afterWait;
+     if (!found && !state.empty() && !slot->candidates.empty())
+     {
+-        const uint64_t ready = fastReadyCycle(decodeInstructionPair(code, pc));
++        const DecodedInstructionPair first = decodeInstructionPair(code, pc);
++        const uint64_t ready = fastReadyCycle(first);
+         if (ready > m_cycle && ready < budgetEnd)
+         {
+             waited = true;
++            // The same exit waits alike every time, except for PATH1, which the state leaves out. The jump keeps the
++            // flag writes that land meanwhile; with a Q or P among them the core does this again.
++            sameExit = exited && ready - m_cycle <= 255u && first.lowerUsage.pipeline != PipelineXgkick &&
++                       state.size() == programs.exitStateSize && std::memcmp(state.data(), programs.exitState, state.size()) == 0;
++            if (sameExit)
++            {
++                ps2x::vu::EntryState before;
++                before.decode(reinterpret_cast<const uint8_t *>(state.data()), state.size());
++                for (uint32_t index = 0; index < before.flagCount; ++index)
++                    afterWait.writes[index] = before.flags[index].writes;
++            }
++            afterWait.state = programs.exitState;
++            afterWait.wait = static_cast<uint8_t>(ready - m_cycle);
++            const uint32_t flagsBefore = m_fastFlagCount;
++            const auto scalars = [this] { return m_fdiv.valid + m_efu[0].valid + m_efu[1].valid; };
++            const int scalarsBefore = scalars();
+             m_cycle = ready;
+             fastCommit(m_cycle);
++            afterWait.settled = static_cast<uint8_t>(flagsBefore - m_fastFlagCount);
++            afterWait.left = static_cast<uint8_t>(m_fastFlagCount);
++            sameExit = sameExit && scalars() == scalarsBefore && slot->jumps.size() < kMaxProgramJumps;
+             entryState(state);
+             found = exact();
+         }
+     }
+     if (found)
++    {
++        if (sameExit)
++        {
++            afterWait.candidate = found;
++            slot->jumps.push_back(afterWait);
++        }
+         return programs.enter(*this, budgetEnd, *found);
++    }
+     // Compiled code leaves out of its states the writes in flight that nothing reads before they land. Entered without
+     // them it runs alike: the values are in the registers already, and VuAot::leave keeps the later ready cycle of each.
+     if (!state.empty() && !slot->candidates.empty())
+@@ -1744,6 +1790,16 @@ VU1Interpreter::AotStatus VU1Interpreter::runProgram(const uint8_t *code, uint32
+                     jump.writes[jump.flagCount] = pending.flags[jump.flagCount].writes;
+                 remember(jump);
+             }
++            else if (sameExit)
++            {
++                afterWait.candidate = &candidate;
++                afterWait.drain = pending.drain;
++                for (const uint8_t ready : pending.vi)
++                    afterWait.drain = std::max(afterWait.drain, ready);
++                if (applyFlags)
++                    afterWait.flagCount = std::exchange(afterWait.left, uint8_t{0});
++                slot->jumps.push_back(afterWait);
++            }
+             // In issue order, as fastCommit would when they land; the program then starts with none in flight.
+             while (applyFlags && m_fastFlagCount != 0u)
+             {
+@@ -1900,8 +1956,9 @@ uint32_t VuAot::leave(VU1Interpreter &vu, uint64_t cycle, uint32_t pc, const uin
+     vu.m_state.cycles = cycle;
+     vu.m_state.pc = pc;
+     // m_fastDrain bounds every VF and ACC ready cycle. With nothing pending before or now, the ready cycles there are
+-    // all past, which every reader (a max with the current cycle, or ready > m_cycle) takes as cycle + 0.
+-    if (entry.drain != 0u || vu.m_fastDrain > cycle)
++    // all past, which every reader (a max with the current cycle, or ready > m_cycle) takes as cycle + 0. So they are
++    // after a program's end, which waits for that bound (fastLeave).
++    if (status != VuAotStatus::Ended && (entry.drain != 0u || vu.m_fastDrain > cycle))
+     {
+         // The later of each: a write in flight when a program was entered settled (runProgram) still lands then.
+         for (uint32_t reg = 1; reg < 32u; ++reg)
