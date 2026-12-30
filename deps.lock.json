@@ -4352,6 +4352,17 @@
           "ps2xRuntime/src/lib/Kernel/Stubs/Ps2CardImage.cpp": "69af5b8f7b059dde1ca69589c74529a43a3aa84524860fc019256d68020af6ef"
         },
         "hash_format": "utf8-lf"
+      },
+      {
+        "file": "patches/ps2recomp/0301-avx2-vu-ftoi-saturation.patch",
+        "sha256": "3c9f2815eeb0dea6d7c7ab2ab41b5d4c60a2374670dfbcf9ed8dccc358468154",
+        "base_files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "01c9ea6e51e89b83c3b465f7f4d97350fa3ca9ade9506d2467f5b18aa048b2c8"
+        },
+        "files": {
+          "ps2xRuntime/include/runtime/ps2_vu_avx2.h": "19c9b48fc257e6b6518d70d1d1aeaed7231ed51e4bb1bbfc8ba9d2a1de175c98"
+        },
+        "hash_format": "utf8-lf"
       }
     ]
   },

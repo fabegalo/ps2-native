@@ -137,6 +137,51 @@ int fmacFormsDiffer(std::mt19937_64 &random)
 }
 
 #if defined(_WIN32) && defined(__clang__) && defined(_M_X64) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
+// The AVX2 converter must present the same finite operands to the host even
+// when a console float would be a host infinity or a signaling NaN.
+template <uint32_t Shift>
+__attribute__((target("avx2"))) int ftoiDiffers()
+{
+    const unsigned int saved = _mm_getcsr();
+    const unsigned int clean = saved & ~0x3Fu;
+    std::mt19937 random(20261230u);
+    constexpr uint32_t edge[] = {0u, 1u, 0x3FFFFFu, 0x400000u, 0x400001u, 0x7FFFFEu, 0x7FFFFFu};
+    for (unsigned sign = 0; sign < 2; ++sign)
+        for (unsigned exponent = 0; exponent < 256; ++exponent)
+            for (unsigned trial = 0; trial < 32; ++trial)
+            {
+                alignas(16) uint32_t in[4], expected[4], out[4];
+                for (unsigned lane = 0; lane < 4; ++lane)
+                {
+                    const uint32_t mantissa = trial < 7 ? edge[trial] : random() & 0x7FFFFFu;
+                    in[lane] = (sign << 31) | (exponent << 23) | mantissa;
+                    expected[lane] = static_cast<uint32_t>(ps2fp::toFixed(in[lane], Shift));
+                }
+                const __m128 x = _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(in)));
+                _mm_setcsr(clean);
+                const auto before = ps2x::vu::ftoi(x, Shift);
+                const unsigned flags = _mm_getcsr();
+                _mm_setcsr(clean);
+                const auto after = ps2x_vu_avx2::ps2x::vu::aot::ftoi(x, Shift);
+                const unsigned now = _mm_getcsr();
+                _mm_store_si128(reinterpret_cast<__m128i *>(out), _mm_castps_si128(after));
+                const __m128 old = _mm_set1_ps(1.5f);
+                const unsigned mask = trial & 15u;
+                if (std::memcmp(expected, out, 16) != 0 || std::memcmp(&before, &after, 16) != 0 ||
+                    flags != now || _mm_movemask_epi8(_mm_cmpeq_epi32(
+                        _mm_castps_si128(ps2x::vu::merge(old, before, mask)),
+                        _mm_castps_si128(ps2x::vu::merge(old, after, mask)))) != 0xFFFF)
+                {
+                    _mm_setcsr(saved);
+                    std::printf("FTOI%u differs at %08x (got %08x, expected %08x, MXCSR %x vs %x)\n",
+                                Shift, in[0], out[0], expected[0], flags, now);
+                    return 1;
+                }
+            }
+    _mm_setcsr(saved);
+    return 0;
+}
+
 // Compare all normal/zero exponent pairs, both orders, four sign combinations
 // and independent gaps per lane. Exponent 255 takes the scalar FMAC fallback.
 __attribute__((target("avx2"))) int adderDiffers()
@@ -182,7 +227,7 @@ int kernelsDiffer()
                    fmacFormsDiffer<3>(random) + fmacFormsDiffer<4>(random);
 #if defined(_WIN32) && defined(__clang__) && defined(_M_X64) && defined(PF_AVX2_INSTRUCTIONS_AVAILABLE)
     if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE))
-        failures += adderDiffers();
+        failures += adderDiffers() + ftoiDiffers<0>() + ftoiDiffers<4>() + ftoiDiffers<12>() + ftoiDiffers<15>();
 #endif
     const auto status = [](uint32_t flags) {
         return ((flags & ps2fp::kInvalid) ? 0x10u : 0u) | ((flags & ps2fp::kDivideByZero) ? 0x20u : 0u);
