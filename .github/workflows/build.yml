@@ -45,6 +45,9 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      - name: Prepare pinned CMake and CTest
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/bootstrap_cmake.py --github-path
+
       - name: Apply locked PS2Recomp patches
         shell: pwsh
         run: |
@@ -98,6 +101,7 @@ jobs:
           $hostArch = if ($env:RUNNER_ARCH -eq "ARM64") { "arm64" } else { "x64" }
           $targetArch = "${{ matrix.arch }}".ToLowerInvariant()
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments "-arch=$targetArch -host_arch=$hostArch"
+          $env:PATH = "$env:PS2N_CMAKE_BIN;$env:PATH"
           cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2N_LAUNCHER=OFF -DPS2X_RELEASE_LTCG=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/build --parallel 2 --target ps2n ps2n-content-tests ps2_runtime kzspu2_test ps2n-spu2-pcm-tests ps2n-sdk-sio2-tests ps2n-sdk-magicgate-tests ps2n-sdk-iop-rpc-tests ps2n-sdk-card-tests ps2n-sdk-memory-card-io-tests ps2n-sdk-iop-sysclib-tests ps2n-audio-device-tests ps2n-sdk-iop-aot-tests ps2n-sdk-iop-codegen-tests ps2n-sdk-vu-aot-tests ps2n-sdk-memory-tests

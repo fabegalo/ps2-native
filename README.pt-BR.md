@@ -35,14 +35,14 @@ Use somente arquivos que você tem autorização para usar. O projeto não inclu
 
 Para compilar com RetroAchievements, use [Native Achievements](https://github.com/fabegalo/native-achievements). O empacotamento para desktop usa as duas revisões de `deps.lock.json`.
 
-Requisitos: **CMake 3.29+**, **Ninja** e, no Windows, **Visual Studio Build Tools** (STL, CRT e Windows SDK do MSVC; o compilador é o LLVM fixado descrito abaixo). Não há exigência de instruções AVX.
+Requisitos: **Python 3.12+** (baixa e verifica o CMake 4.5.2 e o CTest em uma pasta do projeto), **Ninja** e, no Windows, **Visual Studio Build Tools** (STL, CRT e Windows SDK do MSVC; o compilador é o LLVM fixado descrito abaixo). Não há exigência de instruções AVX.
 
 ```sh
 git submodule update --init external/ps2recomp
 pwsh scripts/apply-sdk-patches.ps1
-cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
-cmake --build out/build --parallel
-ctest --test-dir out/build --output-on-failure
+python scripts/bootstrap_cmake.py cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
+python scripts/bootstrap_cmake.py cmake --build out/build --parallel
+python scripts/bootstrap_cmake.py ctest --test-dir out/build --output-on-failure
 ```
 
 O ps2-native tem um único compilador, o mesmo do x360-native: no Windows (x64/ARM64) e no Linux (x64/ARM64), `clang`/`clang++` com `lld` do LLVM oficial 23.1.7 fixado, que o configure instala uma vez (verificado por SHA-256) em `out/dependencies/toolchains`; no macOS, o Apple clang do Xcode. No Windows, execute o CMake no ambiente de desenvolvedor do Visual Studio, que fornece a STL, o CRT e o Windows SDK do MSVC usados pelo compilador. MSVC `cl`, clang-cl, GCC e os geradores Visual Studio não são suportados; uma árvore configurada com eles precisa ser configurada de novo.

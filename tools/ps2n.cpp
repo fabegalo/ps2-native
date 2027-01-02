@@ -104,8 +104,10 @@ fs::path cmake_tool() {
     if (package_root.empty()) return from_utf8(PS2N_CMAKE_COMMAND);
 #ifdef _WIN32
     return package_root / "tools/cmake/bin/cmake.exe";
+#elif defined(__APPLE__)
+    return package_root.parent_path() / "Resources/tools/cmake/bin/cmake";
 #else
-    return host_tool("cmake");
+    return package_root / "tools/cmake/bin/cmake";
 #endif
 }
 fs::path runtime_directory() { return package_root.empty() ? from_utf8(PS2N_RUNTIME_DIR) : build_root() / "bin"; }
@@ -152,9 +154,9 @@ void initialize_package() {
     }
 #endif
     package_data = fs::absolute(package_data).lexically_normal();
-    std::vector<fs::path> required{recompiler(), analyzer(), root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"};
+    std::vector<fs::path> required{recompiler(), analyzer(), cmake_tool(), root / "sdk/CMakeLists.txt", root / "sdk/ps2n-sdk.json"};
 #ifdef _WIN32
-    required.insert(required.end(), {cmake_tool(), root / "tools/ninja.exe", root / "tools/python/python.exe", root / "sdk/scripts/setup-windows.ps1"});
+    required.insert(required.end(), {root / "tools/ninja.exe", root / "tools/python/python.exe", root / "sdk/scripts/setup-windows.ps1"});
 #endif
     for (const auto& file : required)
         if (!fs::is_regular_file(file)) throw std::runtime_error("Incomplete alpha package: " + path_utf8(file));
@@ -611,7 +613,7 @@ void apply_build_environment() {
     }
 #else
     if (!package_root.empty()) {
-        for (const auto* tool : {"cmake", "ninja", "python3", "pkg-config"}) (void)host_tool(tool);
+        for (const auto* tool : {"ninja", "python3", "pkg-config"}) (void)host_tool(tool);
         if (!clang_sdk()) {
             (void)host_tool("c++");  // Xcode's Apple clang
             return;
@@ -620,7 +622,7 @@ void apply_build_environment() {
         static bool installed = false;
         if (installed) return;
         ps2native::create_directories(toolchain_root());
-        run_tool(host_tool("cmake"), {"-DSDK_JSON=" + path_utf8(package_root / "sdk/ps2n-sdk.json"),
+        run_tool(cmake_tool(), {"-DSDK_JSON=" + path_utf8(package_root / "sdk/ps2n-sdk.json"),
             "-DARCH=" + std::string(kHostArchitecture), "-DTOOLCHAIN_ROOT=" + path_utf8(toolchain_root()),
             "-P", path_utf8(package_root / "sdk/cmake/InstallLLVM.cmake")}, toolchain_root(), toolchain_root() / "llvm-setup.log");
         installed = true;

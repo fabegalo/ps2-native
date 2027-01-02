@@ -59,6 +59,8 @@ if windows:
         if separator and name.upper() in {'INCLUDE', 'LIB', 'LIBPATH', 'PATH'}:
             env[name.upper()] = value
 cmake = tool_root / 'tools/cmake/bin' / ('cmake' + suffix)
+if subprocess.check_output([str(cmake), '--version'], env=env, text=True, timeout=15).splitlines()[0] != 'cmake version 4.5.2':
+    raise ValueError('Packaged CMake does not match the toolchain')
 ninja = tool_root / 'tools' / ('ninja' + suffix)
 python = tool_root / ('tools/python/python.exe' if windows else 'tools/python/bin/python3')
 env['PYTHONDONTWRITEBYTECODE'] = '1'

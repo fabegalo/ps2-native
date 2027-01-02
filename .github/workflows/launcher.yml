@@ -62,6 +62,9 @@ jobs:
           printf '%s\n' "$version" > VERSION
           echo "PS2N_VERSION=$version" >> "$GITHUB_ENV"
 
+      - name: Prepare pinned CMake and CTest
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/bootstrap_cmake.py --github-path
+
       - name: Apply locked PS2Recomp patches
         shell: pwsh
         run: ./scripts/apply-sdk-patches.ps1
@@ -214,6 +217,7 @@ jobs:
           Import-Module "$installation\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           $arch = "${{ matrix.arch }}".ToLowerInvariant()
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=$arch"
+          $env:PATH = "$env:PS2N_CMAKE_BIN;$env:PATH"
           $extra = @()
           if ($env:QT_HOST) { $extra += "-DQT_HOST_PATH=$env:QT_HOST" }
           $targets = @("ps2-native", "ps2n-launcher-fixtures", "ps2n-cover-tests", "ps2n-setup-tests")

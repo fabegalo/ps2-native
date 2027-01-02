@@ -35,14 +35,14 @@ Use only files you have permission to use. Games, console firmware and keys are 
 
 To include RetroAchievements in a source build, use [Native Achievements](https://github.com/fabegalo/native-achievements). The desktop packaging workflow selects both commits from `deps.lock.json`.
 
-Requirements: **CMake 3.29+**, **Ninja** and, on Windows, **Visual Studio Build Tools** (MSVC STL, CRT and Windows SDK; the compiler is the pinned LLVM described below). No AVX instruction-set requirement.
+Requirements: **Python 3.12+** (downloads and verifies CMake 4.5.2 and CTest locally), **Ninja** and, on Windows, **Visual Studio Build Tools** (MSVC STL, CRT and Windows SDK; the compiler is the pinned LLVM described below). No AVX instruction-set requirement.
 
 ```sh
 git submodule update --init external/ps2recomp
 pwsh scripts/apply-sdk-patches.ps1
-cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
-cmake --build out/build --parallel
-ctest --test-dir out/build --output-on-failure
+python scripts/bootstrap_cmake.py cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_RELEASE_LTCG=OFF -DPS2N_PARALLEL_GS=ON
+python scripts/bootstrap_cmake.py cmake --build out/build --parallel
+python scripts/bootstrap_cmake.py ctest --test-dir out/build --output-on-failure
 ```
 
 ps2-native has one compiler, the same as x360-native: on Windows (x64/ARM64) and Linux (x64/ARM64) the pinned official LLVM 23.1.7 `clang`/`clang++` with `lld`, which configure installs once (verified by SHA-256) into `out/dependencies/toolchains`; on macOS, Xcode's Apple clang. On Windows, run CMake from the Visual Studio developer environment, which provides the MSVC STL, CRT and Windows SDK the compiler targets. MSVC `cl`, clang-cl, GCC and the Visual Studio generators are not supported; a tree configured with them must be configured anew.

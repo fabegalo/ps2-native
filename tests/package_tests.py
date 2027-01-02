@@ -9,6 +9,9 @@ import zipfile
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
+import bootstrap_cmake
+
 spec = importlib.util.spec_from_file_location('verify_package', Path(__file__).parents[1] / 'scripts/verify-package.py')
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
@@ -23,6 +26,21 @@ compute_spec.loader.exec_module(compute_version)
 
 
 class PortablePreparation(unittest.TestCase):
+    def test_cmake_pins_and_corrupt_cache(self):
+        for host in ('windows', 'linux', 'macos'):
+            for arch in ('x64', 'arm64'):
+                entry = bootstrap_cmake.pin(host, arch)
+                self.assertIn('/v4.5.2/cmake-4.5.2-', entry['url'])
+                self.assertRegex(entry['sha256'], r'^[a-f0-9]{64}$')
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            host, arch = bootstrap_cmake.host_target()
+            archive = cache / Path(bootstrap_cmake.pin(host, arch)['url']).name
+            archive.write_bytes(b'bad digest')
+            with self.assertRaisesRegex(ValueError, 'cache hash mismatch'):
+                bootstrap_cmake.ensure_cmake(cache)
+            self.assertEqual([archive], list(cache.iterdir()))
+
     def test_posix_archives(self):
         import io
         import tarfile
@@ -36,7 +54,8 @@ class PortablePreparation(unittest.TestCase):
                 for tool, paths in {
                         'python': ['bin/python3.15', 'lib/python3.15/LICENSE.txt',
                                    'lib/python3.15/json/__init__.py', 'lib/python3.15/test/test.py'],
-                        'cmake': [prefix + 'bin/cmake', prefix + 'share/cmake-3.31/Modules/CMake.cmake']
+                        'cmake': [prefix + 'bin/cmake', prefix + 'share/cmake-4.5/Modules/CMakeDetermineSystem.cmake',
+                                  prefix + 'doc/cmake/LICENSE.rst', prefix + 'doc/cmake/cmcppdap/NOTICE']
                 }.items():
                     with tarfile.open(root / tool, 'w') as stream:
                         for name in paths:
@@ -48,7 +67,7 @@ class PortablePreparation(unittest.TestCase):
                 def fetch(entry):
                     if entry['url'].endswith('.rst') or entry['url'].endswith('COPYING'):
                         return Path(__file__)
-                    return root / {'3.15.3': 'python', '3.31.12': 'cmake', '1.13.2': 'ninja'}[entry['version']]
+                    return root / {'3.15.3': 'python', '4.5.2': 'cmake', '1.13.2': 'ninja'}[entry['version']]
                 with patch.object(package, 'run') as run, patch.object(Path, 'symlink_to') as link:
                     package.portable_tools(payload, output, target, fetch)
                     link.assert_called_once_with('python3.15')
@@ -59,7 +78,9 @@ class PortablePreparation(unittest.TestCase):
                     self.assertEqual(package.tool_directory(payload, True), tools)
                 self.assertTrue((tools / 'python/lib/python3.15/json/__init__.py').exists())
                 self.assertFalse((tools / 'python/lib/python3.15/test').exists())
-                self.assertTrue((tools / 'cmake/share/cmake-3.31/Modules/CMake.cmake').exists())
+                self.assertTrue((tools / 'cmake/share/cmake-4.5/Modules/CMakeDetermineSystem.cmake').exists())
+                self.assertTrue((tools / 'cmake/doc/cmake/LICENSE.rst').exists())
+                self.assertTrue((tools / 'cmake/doc/cmake/cmcppdap/NOTICE').exists())
                 self.assertEqual((tools / 'ninja').read_bytes(), b'ninja')
 
 

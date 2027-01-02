@@ -15,44 +15,17 @@ import subprocess
 import tarfile
 import tempfile
 import sys
-import urllib.request
 import zipfile
+
+from locked_download import cached_download, sha
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = {'.h', '.hpp', '.hh', '.hxx', '.inc', '.inl'}
 
 
-def sha(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
 def copy(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
-
-
-def cached_download(entry, directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    archive = directory / entry.get('filename', Path(entry['url']).name)
-    if not archive.exists():
-        temporary = archive.with_suffix(archive.suffix + '.pending')
-        try:
-            with urllib.request.urlopen(entry['url'], timeout=60) as source, temporary.open('wb') as output:
-                count = 0
-                while data := source.read(1024 * 1024):
-                    count += len(data)
-                    if count > 256 * 1024 * 1024:
-                        raise ValueError('Dependency download exceeds its size limit')
-                    output.write(data)
-            if sha(temporary) != entry['sha256']:
-                raise ValueError('Dependency download hash mismatch: ' + archive.name)
-            temporary.replace(archive)
-        finally:
-            temporary.unlink(missing_ok=True)
-    if sha(archive) != entry['sha256']:
-        raise ValueError('Dependency cache hash mismatch: ' + archive.name)
-    return archive
 
 
 def run(args, **kwargs):
@@ -331,6 +304,11 @@ def download_python(destination, architecture="x64"):
         files.extractall(destination)
 
 
+def cmake_notice(path):
+    return path.parts[:1] == ('doc',) and 'html' not in path.parts and path.name.lower().startswith(
+        ('copying', 'copyright', 'license', 'notice'))
+
+
 def deploy_build_tools(tools, architecture="x64"):
     entries = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']
     if architecture == 'arm64':
@@ -340,7 +318,7 @@ def deploy_build_tools(tools, architecture="x64"):
         for item in files.infolist():
             relative = Path(*Path(item.filename).parts[1:])
             if item.is_dir() or not (relative.as_posix() == 'bin/cmake.exe' or relative.parts[0] == 'share'
-                                    or relative.name.lower() in {'copyright.txt', 'license.txt'}):
+                                    or cmake_notice(relative)):
                 continue
             destination = tools / 'cmake' / relative
             if not destination.resolve().is_relative_to((tools / 'cmake').resolve()):
@@ -429,9 +407,9 @@ def deploy_sources_and_notices(output, cmake, target_platform="windows-x64"):
                         raise ValueError('Unsafe dependency notice path')
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(archive.extractfile(member).read())
-    for directory in (cmake / 'doc').glob('cmake-*') if cmake else []:
+    for directory in (cmake / 'doc').glob('cmake*') if cmake else []:
         for path in directory.rglob('*'):
-            if path.is_file() and path.name.lower() in {'copyright.txt', 'license.txt', 'copying'}:
+            if path.is_file() and cmake_notice(path.relative_to(cmake)):
                 copy(path, output / 'licenses/CMake' / path.relative_to(directory))
     if (output / 'tools/python/LICENSE.txt').is_file():
         copy(output / 'tools/python/LICENSE.txt', output / 'licenses/Python/LICENSE.txt')
@@ -526,7 +504,7 @@ def deploy_windows(build, output, cache, architecture):
 
 def tool_directory(payload, mac):
     # Under Contents/MacOS, codesign treats dotted directories such as
-    # cmake-3.31 and python3.15 as nested code bundles. Keep the relocatable
+    # cmake-4.5 and python3.15 as nested code bundles. Keep the relocatable
     # trees together in Resources, separate from the native PS2 executables.
     return (payload.parent / 'Resources' if mac else payload) / 'tools'
 
@@ -535,6 +513,7 @@ def portable_tools(payload, output, target, fetch):
     """Stage verified native tools, independently of the build machine's PATH."""
     pins = json.loads((ROOT / 'scripts/posix-tools.json').read_text(encoding='utf-8'))[target]
     tools, licenses = tool_directory(payload, target.startswith('macos-')), output / 'licenses'
+    modules = 'cmake-' + pins['cmake']['version'].rsplit('.', 1)[0]
     library = 'python' + pins['python']['version'].rsplit('.', 1)[0]
     omit = {'test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip',
             'site-packages', '__pycache__'}
@@ -557,9 +536,8 @@ def portable_tools(payload, output, target, fetch):
                     if parts[:2] == ('CMake.app', 'Contents'):
                         parts = parts[2:]
                     if not (parts == ('bin', 'cmake') or
-                            parts[:2] == ('share', 'cmake-3.31') and parts[2:3] != ('Help',) or
-                            parts[:1] == ('doc',) and 'html' not in parts and
-                            path.name.lower().startswith(('copying', 'copyright', 'license'))):
+                            parts[:2] == ('share', modules) and parts[2:3] != ('Help',) or
+                            cmake_notice(Path(*parts))):
                         continue
                 dest = tools / tool / Path(*parts)
                 dest.parent.mkdir(parents=True, exist_ok=True)
