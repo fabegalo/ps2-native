@@ -40,8 +40,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
     steps:
-      # actions/checkout v4.2.2 pinned by commit SHA.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
@@ -74,81 +73,33 @@ jobs:
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/fetch-pcsx2-components.py &&
             ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/fetch-pcsx2-components.py --group host_libraries
 
-      - name: Install Qt 6 (Ubuntu packages)
+      - name: Install Linux platform and media dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build libgl-dev libx11-dev libxrandr-dev \
-            libxinerama-dev libxcursor-dev libxi-dev libasound2-dev \
-            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools qt6-svg-dev \
-            qt6-qpa-plugins qt6-image-formats-plugins qt6-multimedia-dev \
-            qml6-module-qtqml-workerscript qml6-module-qtquick qml6-module-qtquick-controls \
-            qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qtquick-templates \
-            qml6-module-qtquick-window qml6-module-qtquick-shapes qml6-module-qtqml-models \
-            qml6-module-qt-labs-folderlistmodel pkg-config libavcodec-dev libavformat-dev libavutil-dev \
+            libxinerama-dev libxcursor-dev libxi-dev libasound2-dev libxkbcommon-dev libegl-dev \
+            libegl1 libfontconfig1 libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 libgl1 \
+            p7zip-full pkg-config libavcodec-dev libavformat-dev libavutil-dev \
             libswscale-dev libswresample-dev libsecret-1-dev libcurl4-openssl-dev
-          echo "QT_PREFIX=/usr" >> "$GITHUB_ENV"
 
-      - name: Install Qt 6 and media libraries (macOS)
+      - name: Install macOS build and media dependencies
         if: runner.os == 'macOS'
         run: |
           if [ "$RUNNER_ARCH" = X64 ]; then
             brew install ninja pkgconf nasm sevenzip
             bash scripts/setup-intel-ffmpeg.sh
-            python3 scripts/setup-macos-qt.py "$RUNNER_TEMP/qt-native"
-          elif [ "${{ inputs.package_all }}" = "true" ]; then
-            brew install ninja ffmpeg pkgconf sevenzip
-            python3 scripts/setup-macos-qt.py "$RUNNER_TEMP/qt-native"
           else
-            brew install qt ninja ffmpeg pkgconf
-            echo "QT_PREFIX=$(brew --prefix qt)" >> "$GITHUB_ENV"
+            brew install ninja ffmpeg pkgconf sevenzip
           fi
 
-      - name: Install Qt 6.12.1 (official archives, SHA-1 verified)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ProgressPreference = "SilentlyContinue"
-          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-          # Since 6.9 the online repository is split per toolchain.
-          $repo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121"
-          $version = "6.12.1-0-202611180427"
-          $root = Join-Path $env:RUNNER_TEMP "qt"
-          function Get-QtPackage([string]$toolchain, [string]$package, [string]$suffix, [string[]]$modules, [string]$destination) {
-            foreach ($module in $modules) {
-              $name = "$version$module-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-$suffix.7z"
-              $url = "$repo/qt6_6121_$toolchain/$package/$name"
-              $file = Join-Path $env:RUNNER_TEMP "$module-$suffix.7z"
-              Invoke-WebRequest -Uri $url -OutFile $file
-              # The server returns binary Content; read the checksum as text.
-              $checksumFile = "$file.sha1"
-              Invoke-WebRequest -Uri "$url.sha1" -OutFile $checksumFile
-              $expected = (Get-Content -LiteralPath $checksumFile -Raw).Trim().Split(" ")[0]
-              if ($expected -notmatch '^[0-9a-fA-F]{40}$') { throw "Invalid SHA-1 file for $name" }
-              $actual = (Get-FileHash -Algorithm SHA1 $file).Hash
-              if ($actual -ne $expected.ToUpperInvariant()) { throw "SHA-1 mismatch for $name" }
-              New-Item -ItemType Directory -Force $destination | Out-Null
-              if ($sevenZip) { & 7z x -y -bd "-o$destination" $file | Out-Null } else { tar -xf $file -C $destination }
-              if ($LASTEXITCODE -ne 0) { throw "Cannot extract $name" }
-            }
-          }
-          $modules = @("qtbase", "qtdeclarative", "qtsvg")
-          # Official module archives have a flat prefix (bin/, lib/, include/).
-          # Keep host and ARM64 target files in distinct installation roots.
-          $x64 = Join-Path $root "msvc2022_64"
-          $arm64 = Join-Path $root "msvc2022_arm64"
-          # x64 Qt: the target on x64, the host tools (moc, qmlcachegen...) on ARM64.
-          Get-QtPackage "msvc2022_64" "qt.qt6.6121.win64_msvc2022_64" "X86_64" $modules $x64
-          Get-QtPackage "msvc2022_64" "qt.qt6.6121.addons.qtimageformats.win64_msvc2022_64" "X86_64" @("qtimageformats") $x64
-          if ("${{ matrix.arch }}" -eq "ARM64") {
-            Get-QtPackage "msvc2022_arm64_cross_compiled" "qt.qt6.6121.win64_msvc2022_arm64_cross_compiled" "ARM64" $modules $arm64
-            Get-QtPackage "msvc2022_arm64_cross_compiled" "qt.qt6.6121.addons.qtimageformats.win64_msvc2022_arm64_cross_compiled" "ARM64" @("qtimageformats") $arm64
-            "QT_PREFIX=$arm64" >> $env:GITHUB_ENV
-            "QT_HOST=$x64" >> $env:GITHUB_ENV
-          } else {
-            "QT_PREFIX=$x64" >> $env:GITHUB_ENV
-          }
+      - name: Install official Qt 6.12.1 (SHA-256 verified)
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/bootstrap_qt.py
+          ${{ matrix.platform }} --root "${{ runner.temp }}/qt-native"
+          --cache "${{ runner.temp }}/qt-archives" --github-env
 
       - name: Prepare native package inputs
         if: inputs.package_all
@@ -174,7 +125,7 @@ jobs:
 
       - name: Check out Native Achievements
         if: inputs.package_all
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fabegalo/native-achievements
           ref: ${{ steps.achievements.outputs.native-achievements }}
@@ -183,7 +134,7 @@ jobs:
 
       - name: Check out rcheevos
         if: inputs.package_all
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: RetroAchievements/rcheevos
           ref: ${{ steps.achievements.outputs.rcheevos }}

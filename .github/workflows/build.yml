@@ -38,9 +38,9 @@ jobs:
             arch: ARM64
     runs-on: ${{ matrix.os }}
     steps:
-      # actions/checkout v4.2.2 pinned by commit SHA. PS2Recomp is the
+      # actions/checkout pinned by commit SHA. PS2Recomp is the
       # external/ps2recomp submodule, pinned in deps.lock.json.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true

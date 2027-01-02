@@ -1,17 +1,16 @@
 #!/bin/bash
-# Qt must be available before the UI starts. Only the system package manager runs elevated.
+# Qt is bundled with the application. Only the system package manager runs elevated.
 set -eu
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 export PATH="$root/tools/python/bin:$root/tools/cmake/bin:$root/tools:/usr/bin:/bin"
-unset PYTHONHOME PYTHONPATH
+unset PYTHONHOME PYTHONPATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
 export PYTHONDONTWRITEBYTECODE=1
 packages=(
   g++ pkg-config libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libasound2-dev
-  qt6-qpa-plugins qt6-image-formats-plugins libqt6svg6 qt6-multimedia-dev
-  qml6-module-qtqml-workerscript qml6-module-qtquick qml6-module-qtquick-controls
-  qml6-module-qtquick-dialogs qml6-module-qtquick-layouts qml6-module-qtquick-templates
-  qml6-module-qtquick-window qml6-module-qtquick-shapes qml6-module-qtqml-models
-  qml6-module-qt-labs-folderlistmodel libavcodec-dev libavformat-dev libavutil-dev
+  libegl1 libfontconfig1 libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4
+  libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1
+  libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 libgl1
+  libavcodec-dev libavformat-dev libavutil-dev
   libswscale-dev libswresample-dev
 )
 ready() {
@@ -20,7 +19,7 @@ ready() {
   ! grep -qvx installed <<< "$result"
 }
 if [[ -x /usr/bin/apt-get && -x /usr/bin/dpkg-query ]] && ! ready; then
-  prompt="Install missing Qt, C++ and FFmpeg packages for PS2 Native using the system package manager?"
+  prompt="Install missing system graphics, C++ and FFmpeg packages for PS2 Native using the system package manager?"
   if [[ -x /usr/bin/zenity ]]; then
     /usr/bin/zenity --question --title=ps2-native --text="$prompt" || exit 1
   elif [[ -x /usr/bin/kdialog ]]; then

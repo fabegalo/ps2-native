@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 import bootstrap_cmake
+import bootstrap_qt
 
 spec = importlib.util.spec_from_file_location('verify_package', Path(__file__).parents[1] / 'scripts/verify-package.py')
 verify = importlib.util.module_from_spec(spec)
@@ -26,6 +27,45 @@ compute_spec.loader.exec_module(compute_version)
 
 
 class PortablePreparation(unittest.TestCase):
+    def test_qt_kits_and_offline_cache(self):
+        lock = json.loads((package.ROOT / 'scripts/qt.lock.json').read_text())
+        self.assertEqual(lock['version'], '6.12.1')
+        self.assertEqual(set(lock['kits']), {'windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos'})
+        for target, kit in lock['kits'].items():
+            modules = {'qtbase', 'qtdeclarative', 'qtsvg', 'qtimageformats'}
+            if target.startswith('linux-'):
+                modules.add('icu')
+            self.assertEqual(set(kit), modules)
+            for entry in kit.values():
+                self.assertTrue(entry['url'].startswith('https://download.qt.io/'))
+                self.assertRegex(entry['sha256'], r'^[0-9a-f]{64}$')
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            entry = lock['kits']['windows-x64']['qtbase']
+            (cache / Path(entry['url']).name).write_bytes(b'bad')
+            with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+                bootstrap_qt.archive(entry, cache, True)
+
+    def test_linux_qt_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            kit = root / 'kit'
+            output = root / 'portable app'
+            files = ('lib/libQt6Core.so.6.12.1', 'lib/libicuuc.so.73.2', 'lib/libicudata.so.73.2',
+                     'lib/libicui18n.so.73.2', 'plugins/platforms/libqxcb.so', 'plugins/platforms/libqoffscreen.so',
+                     'plugins/imageformats/libqwebp.so', 'qml/QtQuick/Controls/qmldir')
+            for name in files:
+                path = kit / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'test')
+            package.deploy_linux_qt(kit, output)
+            self.assertEqual((output / 'qt/lib/libQt6Core.so.6').read_bytes(), b'test')
+            self.assertEqual((output / 'qt/lib/libicuuc.so.73').read_bytes(), b'test')
+            self.assertIn('Prefix=qt', (output / 'qt.conf').read_text())
+            (kit / 'plugins/imageformats/libqwebp.so').unlink()
+            with self.assertRaisesRegex(ValueError, 'libqwebp'):
+                package.deploy_linux_qt(kit, root / 'incomplete')
+
     def test_cmake_pins_and_corrupt_cache(self):
         for host in ('windows', 'linux', 'macos'):
             for arch in ('x64', 'arm64'):

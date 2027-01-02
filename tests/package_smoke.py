@@ -25,6 +25,15 @@ if windows:
 else:
     env['PATH'] = os.pathsep.join([str(tool_root / x) for x in
                                   ('tools/python/bin', 'tools/cmake/bin', 'tools')] + [env['PATH']])
+if not windows and not mac:
+    for name in ('LD_LIBRARY_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_PREFIX'):
+        env.pop(name, None)
+    for binary in ('ps2-native-ui', 'qt/plugins/platforms/libqxcb.so', 'qt/plugins/imageformats/libqwebp.so'):
+        dependencies = subprocess.check_output(['ldd', str(payload / binary)], env=env, text=True)
+        paths = [line.split(' => ', 1)[1].rsplit(' (', 1)[0] for line in dependencies.splitlines()
+                 if line.strip().startswith('libQt6Core.so.6 => ')]
+        if 'not found' in dependencies or len(paths) != 1 or Path(paths[0]).resolve().parent != payload / 'qt/lib':
+            raise ValueError('Missing or external Qt runtime for ' + binary + ': ' + dependencies)
 env['PS2N_DATA_DIR'] = str(data)
 sdk_metadata = json.loads((payload / 'sdk/ps2n-sdk.json').read_text(encoding='utf-8'))
 compilers = []

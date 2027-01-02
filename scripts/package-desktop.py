@@ -392,7 +392,9 @@ def source_archive(destination, build):
 
 def deploy_sources_and_notices(output, cmake, target_platform="windows-x64"):
     inputs = json.loads((ROOT / 'deps.lock.json').read_text())['windows_alpha_tools']
-    entries = dict(inputs['qt_sources']) if not target_platform.startswith('linux-') else {}
+    entries = dict(inputs['qt_sources'])
+    if target_platform.startswith('linux-'):
+        entries['icu'] = inputs['linux_icu_source']
     if target_platform.startswith('windows-'):
         entries.update(inputs.get('native_sources', {}))
     for module, entry in entries.items():
@@ -561,6 +563,29 @@ def portable_tools(payload, output, target, fetch):
         run([binary, '--version'])
 
 
+def deploy_linux_qt(qt, output):
+    # Preserve the kit layout for the $ORIGIN-relative plugin and QML dependencies.
+    prefix = output / 'qt'
+    version = json.loads((ROOT / 'scripts/qt.lock.json').read_text())['version']
+    if not (qt / 'lib' / ('libQt6Core.so.' + version)).is_file():
+        raise ValueError('Expected Qt ' + version + ' Linux kit')
+    for library in (qt / 'lib').glob('libQt6*.so.' + version):
+        soname = library.name.removesuffix('.' + version) + '.6'
+        copy(library, prefix / 'lib' / soname)
+    for name in ('icui18n', 'icuuc', 'icudata'):
+        library = 'lib' + name + '.so.73'
+        copy(qt / 'lib' / (library + '.2'), prefix / 'lib' / library)
+    for plugin in (qt / 'plugins').glob('*/*.so'):
+        if plugin.parent.name not in {'sqldrivers', 'qmltooling', 'designer'}:
+            copy(plugin, prefix / plugin.relative_to(qt))
+    shutil.copytree(qt / 'qml', prefix / 'qml', ignore=shutil.ignore_patterns('*.qmltypes', '*.a'))
+    for name in ('plugins/platforms/libqxcb.so', 'plugins/platforms/libqoffscreen.so',
+                 'plugins/imageformats/libqwebp.so', 'qml/QtQuick/Controls/qmldir'):
+        if not (prefix / name).is_file():
+            raise ValueError('Missing Qt launcher component: ' + name)
+    (output / 'qt.conf').write_text('[Paths]\nPrefix=qt\n', encoding='utf-8')
+
+
 def deploy_posix(build, output, cache, mac):
     payload = output
     if mac:
@@ -574,7 +599,9 @@ def deploy_posix(build, output, cache, mac):
         payload = app / 'Contents/MacOS'
         copy(ROOT / 'scripts/prepare-macos.sh', app / 'Contents/Resources/prepare-macos.sh')
     else:
-        copy(build / 'ps2-native', output / 'ps2-native-ui')
+        run([cache['CMAKE_COMMAND'], '--install', build, '--component', 'launcher', '--prefix', output])
+        (output / 'ps2-native').rename(output / 'ps2-native-ui')
+        deploy_linux_qt(Path(cache['Qt6_DIR']).parents[2], output)
         copy(ROOT / 'scripts/launch-linux.sh', output / 'ps2-native')
         (output / 'ps2-native').chmod(0o755)
     copy(build / 'ps2n', payload / 'ps2n')

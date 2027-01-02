@@ -2,14 +2,22 @@
 # Qt modules used: Core, Gui, Network, Qml, Quick, QuickControls2 (Basic style), Svg,
 # plus the runtime image-format plugin for the WebP banner when present.
 # No GPL-only Qt module (Charts, Graphs, Quick 3D, Virtual Keyboard...) is used.
+# The universal Qt 6.12.1 frameworks target macOS 14.4 on both architectures.
+# Keep this requirement local to the optional launcher.
+if(APPLE AND "${CMAKE_OSX_DEPLOYMENT_TARGET}" VERSION_LESS "14.4")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4")
+endif()
+file(READ "${PROJECT_SOURCE_DIR}/scripts/qt.lock.json" _qt_lock)
+string(JSON PS2N_QT_VERSION GET "${_qt_lock}" version)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/scripts/qt.lock.json")
 set(PS2N_QT_COMPONENTS Core Gui Network Qml Quick QuickControls2 Svg)
 if(PS2N_LAUNCHER STREQUAL "ON")
-    find_package(Qt6 6.4 REQUIRED COMPONENTS ${PS2N_QT_COMPONENTS})
+    find_package(Qt6 ${PS2N_QT_VERSION} EXACT REQUIRED COMPONENTS ${PS2N_QT_COMPONENTS})
 else()
-    find_package(Qt6 6.4 QUIET COMPONENTS ${PS2N_QT_COMPONENTS})
+    find_package(Qt6 ${PS2N_QT_VERSION} EXACT QUIET COMPONENTS ${PS2N_QT_COMPONENTS})
     if(NOT Qt6_FOUND)
-        message(STATUS "ps2-native launcher: Qt 6.4+ (${PS2N_QT_COMPONENTS}) not found, launcher skipped. "
-                       "Point CMAKE_PREFIX_PATH at a Qt 6 installation, or use -DPS2N_LAUNCHER=ON to require it.")
+        message(STATUS "ps2-native launcher: Qt ${PS2N_QT_VERSION} (${PS2N_QT_COMPONENTS}) not found, launcher skipped. "
+                       "Point CMAKE_PREFIX_PATH at a Qt ${PS2N_QT_VERSION} installation, or use -DPS2N_LAUNCHER=ON to require it.")
         return()
     endif()
 endif()
@@ -101,6 +109,11 @@ if(WIN32)
 endif()
 
 add_dependencies(ps2-native ps2n)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Strip the build tree's absolute Qt RUNPATH when staging the portable launcher.
+    set_target_properties(ps2-native PROPERTIES INSTALL_RPATH "$ORIGIN/qt/lib")
+    install(TARGETS ps2-native RUNTIME DESTINATION . COMPONENT launcher EXCLUDE_FROM_ALL)
+endif()
 if(APPLE)
     # Inside the bundle so the launcher finds it when the .app is moved.
     add_custom_command(TARGET ps2-native POST_BUILD
